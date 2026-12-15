@@ -43,12 +43,31 @@ func build(t *testing.T) string {
 		t.Fatal(buildErr)
 	}
 
-	probe := exec.Command(binary, "run", "--name", "probe", "--", "true")
-	probe.Env = testEnv(t)
+	env := testEnv(t)
+	probe := exec.Command(binary, "configure", "probe")
+	probe.Env = env
 	if out, err := probe.CombinedOutput(); err != nil {
 		t.Skipf("can't create namespaces here: %v: %s", err, out)
 	}
+	remove := exec.Command(binary, "delete", "probe")
+	remove.Env = env
+	_ = remove.Run()
 	return binary
+}
+
+// namespace configures the namespace `name` with `args`, and deletes it when the test ends.
+func namespace(t *testing.T, bin string, env []string, name string, args ...string) {
+	t.Helper()
+	configure := exec.Command(bin, append([]string{"configure", name}, args...)...)
+	configure.Env = env
+	if out, err := configure.CombinedOutput(); err != nil {
+		t.Fatalf("configure %s: %v: %s", name, err, out)
+	}
+	t.Cleanup(func() {
+		remove := exec.Command(bin, "delete", name)
+		remove.Env = env
+		_ = remove.Run()
+	})
 }
 
 func testEnv(t *testing.T) []string {
@@ -116,8 +135,8 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 	env := testEnv(t)
 	for _, name := range []string{"a", "b"} {
 		port := freePort(t)
-		command := exec.CommandContext(ctx, bin, "run", "--name", name,
-			"--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port), "--", "python3", "-c", serve, name)
+		namespace(t, bin, env, name, "--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port))
+		command := exec.CommandContext(ctx, bin, "exec", name, "--", "python3", "-c", serve, name)
 		command.Env = env
 		if err := command.Start(); err != nil {
 			t.Fatal(err)
@@ -158,9 +177,10 @@ func TestInboundIPv6(t *testing.T) {
 	port := freePort(t)
 	serveIPv6 := strings.Replace(serve, `socketserver.TCPServer(("127.0.0.1", 3000), H)`,
 		`type("S", (socketserver.TCPServer,), {"address_family": socket.AF_INET6})(("::1", 3000), H)`, 1)
-	command := exec.CommandContext(ctx, bin, "run", "--name", "v6",
-		"--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port), "--", "python3", "-c", "import socket\n"+serveIPv6, "v6")
-	command.Env = testEnv(t)
+	env := testEnv(t)
+	namespace(t, bin, env, "v6", "--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port))
+	command := exec.CommandContext(ctx, bin, "exec", "v6", "--", "python3", "-c", "import socket\n"+serveIPv6, "v6")
+	command.Env = env
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -247,15 +267,19 @@ func TestOutboundToTheHost(t *testing.T) {
 	}()
 	udpPort := udp.LocalAddr().(*net.UDPAddr).Port
 
+	env := testEnv(t)
+	runs := 0
 	run := func(outbound ...string) map[string]string {
-		args := []string{"run"}
+		runs++
+		name := fmt.Sprintf("outbound-%d", runs)
+		var args []string
 		for _, e := range outbound {
 			args = append(args, "--outbound", e)
 		}
-		args = append(args, "--", "python3", "-c", connect, "192.168.127.1",
+		namespace(t, bin, env, name, args...)
+		command := exec.Command(bin, "exec", name, "--", "python3", "-c", connect, "192.168.127.1",
 			fmt.Sprint(tcpPort), fmt.Sprint(udpPort), fmt.Sprint(shadowed))
-		command := exec.Command(bin, args...)
-		command.Env = testEnv(t)
+		command.Env = env
 		out, err := command.Output()
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
@@ -304,16 +328,25 @@ func TestOutboundToTheHost(t *testing.T) {
 	}
 }
 
-// The command's exit code comes back, and processes it left behind end with it.
+// The command's exit code comes back, and processes it left behind end when the namespace is
+// deleted.
 func TestExitCodeAndCleanup(t *testing.T) {
 	bin := build(t)
 
+	env := testEnv(t)
+	namespace(t, bin, env, "exit")
 	marker := fmt.Sprintf("%d.%d", 300, time.Now().UnixNano()%1000)
-	command := exec.Command(bin, "run", "--", "sh", "-c", "sleep "+marker+" & exit 7")
-	command.Env = testEnv(t)
+	command := exec.Command(bin, "exec", "exit", "--", "sh", "-c", "sleep "+marker+" & exit 7")
+	command.Env = env
 	err := command.Run()
 	if command.ProcessState.ExitCode() != 7 {
 		t.Fatalf("exit code %d (%v), want 7", command.ProcessState.ExitCode(), err)
+	}
+
+	remove := exec.Command(bin, "delete", "exit")
+	remove.Env = env
+	if out, err := remove.CombinedOutput(); err != nil {
+		t.Fatalf("delete: %v: %s", err, out)
 	}
 
 	time.Sleep(500 * time.Millisecond)

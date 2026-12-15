@@ -26,11 +26,13 @@ network-namespace list
 network-namespace delete web                            # ends everything in it
 ```
 
-Or do it all for one command, as two dev servers on port 3000 at once:
+Two dev servers on port 3000 at once, each in a namespace of its own:
 
 ```sh
-network-namespace run --inbound 32001:3000 --outbound internet -- npm run dev &
-network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev &
+network-namespace configure a --inbound 32001:3000 --outbound internet
+network-namespace configure b --inbound 32002:3000 --outbound internet
+network-namespace exec a -- npm run dev &
+network-namespace exec b -- npm run dev &
 ```
 
 ## The namespace
@@ -131,8 +133,7 @@ containers run in the host's Docker daemon, so routes don't limit them.
 
 ## How it works
 
-`configure` starts a daemon in the background, which runs until `delete`. `run` runs the daemon
-itself, for as long as its command runs.
+`configure` starts a daemon in the background, which runs until `delete`.
 
 The daemon starts a helper as pid 1 of new user, network, pid, IPC and UTS namespaces. The user
 namespace maps only the caller's own uid, so it needs no privileges, setuid helpers or subordinate
