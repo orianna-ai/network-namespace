@@ -1,48 +1,34 @@
 package api
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
 )
 
-// Dir is where namespaces serve their APIs and write their logs: under XDG_RUNTIME_DIR, or a
-// directory of the caller's own in the temporary directory.
+// Dir is where namespaces serve their APIs and write their logs: a directory of the caller's own
+// in the temporary directory.
 func Dir() string {
-	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
-		return filepath.Join(dir, "network-namespace")
-	}
-
 	return filepath.Join(os.TempDir(), fmt.Sprintf("network-namespace-%d", os.Getuid()))
 }
 
-// MakeDir creates Dir if it isn't there, and checks it as CheckDir does.
+// MakeDir creates Dir if it isn't there, and checks that only the caller can write to it, so
+// another user can't make it first and stand in for the caller's namespaces.
 func MakeDir() error {
-	if err := os.MkdirAll(Dir(), 0o700); err != nil {
+	dir := Dir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 
-	return CheckDir()
-}
-
-// CheckDir checks that only the caller can put sockets in Dir, if it exists. In a shared temporary
-// directory, another user could otherwise make it first and stand in for the caller's namespaces.
-func CheckDir() error {
-	dir := Dir()
-
 	info, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
 	if err != nil {
 		return err
 	}
 
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !info.IsDir() || !ok || int(stat.Uid) != os.Getuid() || info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s must be a directory only you can write to: remove it, or set XDG_RUNTIME_DIR", dir)
+		return fmt.Errorf("%s must be a directory only you can write to: remove it", dir)
 	}
 
 	return nil

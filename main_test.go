@@ -52,7 +52,7 @@ func build(t *testing.T) string {
 }
 
 func testEnv(t *testing.T) []string {
-	return append(os.Environ(), "XDG_RUNTIME_DIR="+t.TempDir())
+	return append(os.Environ(), "TMPDIR="+t.TempDir())
 }
 
 func python(t *testing.T) {

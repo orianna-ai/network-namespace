@@ -26,7 +26,7 @@ func Serve(name string, d *daemon.Daemon) (func(), error) {
 
 	path := api.SocketPath(name)
 	if len(api.ExecSocketPath(name)) >= len(unix.RawSockaddrUnix{}.Path) {
-		return nil, fmt.Errorf("%s is too long for a socket path: use a shorter name, or set XDG_RUNTIME_DIR to a shorter directory", api.ExecSocketPath(name))
+		return nil, fmt.Errorf("%s is too long for a socket path: use a shorter name, or set TMPDIR to a shorter directory", api.ExecSocketPath(name))
 	}
 
 	if conn, err := net.Dial("unix", path); err == nil {

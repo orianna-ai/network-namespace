@@ -151,8 +151,9 @@ The daemon stays in the caller's namespaces and serves the namespace:
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside the
 namespace on the daemon's behalf and passes them back over a Unix socket.
 
-Each namespace serves its API on `$XDG_RUNTIME_DIR/network-namespace/<name>.sock`, with
-`<name>.exec.sock` for exec and `<name>.log` for what a created namespace logs.
+Each namespace serves its API on `$TMPDIR/network-namespace-<uid>/<name>.sock`, with
+`<name>.exec.sock` for exec and `<name>.log` for what a created namespace logs. Only the caller may
+be able to write to that directory.
 
 ## Requirements
 
