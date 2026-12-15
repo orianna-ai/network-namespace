@@ -56,7 +56,7 @@ var runCmd = &cobra.Command{
 		}
 		defer d.Close()
 
-		closeAPI, err := server.Serve(name, d)
+		closeAPI, err := server.Serve(namespacesDir, name, d)
 		if err != nil {
 			return err
 		}

@@ -36,7 +36,7 @@ var daemonCmd = &cobra.Command{
 		}
 		defer d.Close()
 
-		closeAPI, err := server.Serve(args[0], d)
+		closeAPI, err := server.Serve(namespacesDir, args[0], d)
 		if err != nil {
 			return err
 		}

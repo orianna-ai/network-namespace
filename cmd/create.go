@@ -41,7 +41,7 @@ internet and host can name one port: host:15432:5432 carries port 5432 inside to
 			return err
 		}
 
-		if _, err := client.New(name).Get(); err == nil {
+		if _, err := client.New(namespacesDir, name).Get(); err == nil {
 			return fmt.Errorf("a namespace called %s already exists", name)
 		}
 
@@ -50,11 +50,11 @@ internet and host can name one port: host:15432:5432 carries port 5432 inside to
 			return err
 		}
 
-		if err := os.MkdirAll(api.Dir(), 0o700); err != nil {
+		if err := os.MkdirAll(namespacesDir, 0o700); err != nil {
 			return err
 		}
 
-		logFile, err := os.Create(api.LogPath(name))
+		logFile, err := os.Create(api.LogPath(namespacesDir, name))
 		if err != nil {
 			return err
 		}
@@ -84,17 +84,17 @@ internet and host can name one port: host:15432:5432 carries port 5432 inside to
 			close(exited)
 		}()
 
-		c := client.New(name)
+		c := client.New(namespacesDir, name)
 		deadline := time.After(30 * time.Second)
 
 		for {
 			select {
 			case <-exited:
-				out, _ := os.ReadFile(api.LogPath(name))
+				out, _ := os.ReadFile(api.LogPath(namespacesDir, name))
 				return fmt.Errorf("%s failed to start: %s", name, strings.TrimSpace(string(out)))
 			case <-deadline:
 				_ = serve.Process.Kill()
-				return fmt.Errorf("%s didn't start within 30s; see %s", name, api.LogPath(name))
+				return fmt.Errorf("%s didn't start within 30s; see %s", name, api.LogPath(namespacesDir, name))
 			case <-time.After(20 * time.Millisecond):
 			}
 

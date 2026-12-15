@@ -5,9 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 )
+
+// namespacesDir is where namespaces serve their APIs and write their logs.
+var namespacesDir = func() string {
+	home, err := os.UserHomeDir()
+	cobra.CheckErr(err)
+
+	return filepath.Join(home, ".network-namespace")
+}()
 
 var version = "dev"
 

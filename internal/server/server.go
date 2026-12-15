@@ -18,15 +18,15 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 )
 
-// Serve serves `d`'s API for the namespace `name` until the returned function is called.
-func Serve(name string, d *daemon.Daemon) (func(), error) {
-	if err := os.MkdirAll(api.Dir(), 0o700); err != nil {
+// Serve serves `d`'s API for the namespace `name` in `dir` until the returned function is called.
+func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 
-	path := api.SocketPath(name)
-	if len(api.ExecSocketPath(name)) >= len(unix.RawSockaddrUnix{}.Path) {
-		return nil, fmt.Errorf("%s is too long for a socket path: use a shorter name", api.ExecSocketPath(name))
+	path := api.SocketPath(dir, name)
+	if len(api.ExecSocketPath(dir, name)) >= len(unix.RawSockaddrUnix{}.Path) {
+		return nil, fmt.Errorf("%s is too long for a socket path: use a shorter name", api.ExecSocketPath(dir, name))
 	}
 
 	if conn, err := net.Dial("unix", path); err == nil {
@@ -35,9 +35,9 @@ func Serve(name string, d *daemon.Daemon) (func(), error) {
 	}
 
 	_ = os.Remove(path)
-	_ = os.Remove(api.ExecSocketPath(name))
+	_ = os.Remove(api.ExecSocketPath(dir, name))
 
-	execListener, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: api.ExecSocketPath(name), Net: "unixpacket"})
+	execListener, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: api.ExecSocketPath(dir, name), Net: "unixpacket"})
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +86,7 @@ func Serve(name string, d *daemon.Daemon) (func(), error) {
 		server.Close()
 		execListener.Close()
 		_ = os.Remove(path)
-		_ = os.Remove(api.ExecSocketPath(name))
+		_ = os.Remove(api.ExecSocketPath(dir, name))
 	}, nil
 }
 

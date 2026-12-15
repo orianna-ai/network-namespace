@@ -23,15 +23,16 @@ import (
 
 // Client calls a running namespace's API.
 type Client struct {
+	dir  string
 	name string
 	http *http.Client
 }
 
-// New returns a client for the namespace `name`.
-func New(name string) *Client {
-	path := api.SocketPath(name)
+// New returns a client for the namespace `name` serving in `dir`.
+func New(dir, name string) *Client {
+	path := api.SocketPath(dir, name)
 
-	return &Client{name: name, http: &http.Client{Transport: &http.Transport{
+	return &Client{dir: dir, name: name, http: &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
 			return dialer.DialContext(ctx, "unix", path)
@@ -59,7 +60,7 @@ func (c *Client) Delete() error {
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(api.SocketPath(c.name)); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(api.SocketPath(c.dir, c.name)); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -71,7 +72,7 @@ func (c *Client) Delete() error {
 // Exec runs `command` in the namespace on the caller's stdin, stdout and stderr, passes on the
 // caller's signals, and returns its exit code.
 func (c *Client) Exec(command []string) (int, error) {
-	conn, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: api.ExecSocketPath(c.name), Net: "unixpacket"})
+	conn, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: api.ExecSocketPath(c.dir, c.name), Net: "unixpacket"})
 	if err != nil {
 		return 0, notRunning(c.name, err)
 	}
@@ -162,9 +163,9 @@ func notRunning(name string, err error) error {
 	return err
 }
 
-// List lists the namespaces running, by name, and removes what's left of ones that aren't.
-func List() ([]api.Namespace, error) {
-	paths, err := filepath.Glob(filepath.Join(api.Dir(), "*.sock"))
+// List lists the namespaces running in `dir`, by name, and removes what's left of ones that aren't.
+func List(dir string) ([]api.Namespace, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.sock"))
 	if err != nil {
 		return nil, err
 	}
@@ -177,10 +178,10 @@ func List() ([]api.Namespace, error) {
 			continue
 		}
 
-		namespace, err := New(name).Get()
+		namespace, err := New(dir, name).Get()
 		if errors.Is(err, ErrNotRunning) {
 			_ = os.Remove(path)
-			_ = os.Remove(api.ExecSocketPath(name))
+			_ = os.Remove(api.ExecSocketPath(dir, name))
 			continue
 		}
 		if err != nil {

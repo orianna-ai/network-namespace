@@ -16,7 +16,7 @@ var deleteCmd = &cobra.Command{
 		var errs []error
 
 		for _, name := range args {
-			errs = append(errs, client.New(name).Delete())
+			errs = append(errs, client.New(namespacesDir, name).Delete())
 		}
 
 		return errors.Join(errs...)
