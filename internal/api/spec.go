@@ -28,10 +28,10 @@ type Spec struct {
 
 // Defaults for a spec's fixed fields.
 const (
-	DefaultSubnet         = "192.168.127.0/24"
-	DefaultMTU            = 65520
-	DefaultDockerUpstream = "127.0.0.1:2375"
-	DefaultDockerPort     = 2375
+	DefaultSubnet                = "192.168.127.0/24"
+	DefaultMTU                   = 65520
+	DefaultDockerExternalAddress = "127.0.0.1:2375"
+	DefaultDockerPort            = 2375
 )
 
 // WithDefaults fills in the spec's empty fields that have defaults.
@@ -52,7 +52,7 @@ func (s Spec) WithDefaults() Spec {
 	for i, route := range s.Routes {
 		if route.ToDocker != nil {
 			docker := *route.ToDocker
-			docker.Upstream = cmp.Or(docker.Upstream, DefaultDockerUpstream)
+			docker.ExternalAddress = cmp.Or(docker.ExternalAddress, DefaultDockerExternalAddress)
 			docker.InternalPort = cmp.Or(docker.InternalPort, DefaultDockerPort)
 			s.Routes[i].ToDocker = &docker
 		}
@@ -113,8 +113,8 @@ func (r Route) validate() error {
 		}
 
 	case r.ToDocker != nil:
-		if _, err := netip.ParseAddr(r.ToDocker.Address); err != nil {
-			return fmt.Errorf("docker address: %w", err)
+		if _, err := netip.ParseAddr(r.ToDocker.ExternalIP); err != nil {
+			return fmt.Errorf("docker external_ip: %w", err)
 		}
 	}
 

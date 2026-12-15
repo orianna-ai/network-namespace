@@ -87,7 +87,7 @@ func (p Policy) hostPort(port uint16) (uint16, bool) {
 // internetPort reports whether a route to the internet reaches `port`.
 func (p Policy) internetPort(port uint16) bool {
 	return slices.ContainsFunc(p.Routes, func(route api.Route) bool {
-		return route.ToInternet != nil && (route.ToInternet.Port == 0 || route.ToInternet.Port == port)
+		return route.ToInternet != nil && (route.ToInternet.ExternalPort == 0 || route.ToInternet.ExternalPort == port)
 	})
 }
 

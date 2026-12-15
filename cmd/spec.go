@@ -24,7 +24,7 @@ type specFlags struct {
 func (f *specFlags) register(flags *pflag.FlagSet) {
 	flags.StringVarP(&f.file, "filename", "f", "", "a namespace as JSON, as get prints it, or - for stdin")
 	flags.StringArrayVar(&f.inbound, "inbound", nil, "route a host port to a port inside, as [[external_ip:]external_port:]internal_port, repeated for each one")
-	flags.StringSliceVar(&f.outbound, "outbound", nil, "route out to internet[:port], host[:[external_port:]internal_port] or docker:ADDRESS, repeated for each one")
+	flags.StringSliceVar(&f.outbound, "outbound", nil, "route out to internet[:external_port], host[:[external_port:]internal_port] or docker:EXTERNAL_IP, repeated for each one")
 	flags.StringVar(&f.subnet, "subnet", "", "the subnet between the namespace and its gateway (default "+api.DefaultSubnet+")")
 	flags.IntVar(&f.mtu, "mtu", 0, "the namespace's MTU (default "+strconv.Itoa(api.DefaultMTU)+")")
 }
