@@ -14,11 +14,11 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/daemon"
 )
 
-// serveCommand is the hidden command create runs in the background to serve a namespace.
-const serveCommand = "__serve"
+// daemonCommand is the hidden command create runs in the background: the namespace's daemon.
+const daemonCommand = "__daemon"
 
-var serveCmd = &cobra.Command{
-	Use:    serveCommand + " NAME SPEC",
+var daemonCmd = &cobra.Command{
+	Use:    daemonCommand + " NAME SPEC",
 	Hidden: true,
 	Args:   cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -55,5 +55,5 @@ var serveCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.AddCommand(serveCmd)
+	rootCmd.AddCommand(daemonCmd)
 }

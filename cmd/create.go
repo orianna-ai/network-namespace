@@ -67,7 +67,7 @@ Private and link-local addresses, like the pod network and the cloud's metadata 
 			return err
 		}
 
-		serve := exec.Command(self, serveCommand, name, string(specJSON))
+		serve := exec.Command(self, daemonCommand, name, string(specJSON))
 		serve.Stdout, serve.Stderr = logFile, logFile
 		serve.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
