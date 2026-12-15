@@ -12,19 +12,22 @@ host reaches their ports, and they reach the host's, only where you ask.
 go install github.com/orianna-ai/network-namespace@latest
 ```
 
-Run two dev servers on port 3000 at once, published on different host ports:
+Run two dev servers on port 3000 at once, forwarded from different host ports:
 
 ```sh
-network-namespace run --name a --publish 32001:3000 -- npm run dev &
-network-namespace run --name b --publish 32002:3000 -- npm run dev &
+network-namespace run --name a --forward 32001:3000 -- npm run dev &
+network-namespace run --name b --forward 32002:3000 -- npm run dev &
 ```
 
-Inspect and change a running namespace:
+Route the ports of a running namespace:
 
 ```sh
-network-namespace ports --name a          # ports the command listens on inside
-network-namespace publish --name a 0:8081 # publish another port on a free host port, and print it
-network-namespace unpublish --name a 32001
+network-namespace port list --name a              # ports the command listens on inside
+network-namespace port forward --name a 0:8081    # forward a free host port to 8081, and print it
+network-namespace port forward --name a --list
+network-namespace port forward --name a --remove 32001
+network-namespace port reverse --name a 5432      # reach the host's 5432 at localhost:5432 inside
+network-namespace port reverse --name a --list
 network-namespace status --name a
 ```
 
@@ -42,20 +45,21 @@ exits with its code, and every process left in the namespace ends with it.
   UDP flow the command opens and carries it on over an ordinary socket, so the command reaches
   whatever the caller can. The gateway's own address (`192.168.127.1` by default) reaches the
   caller's loopback.
-- **Publications** (`--publish`, `publish`) listen on a host port and carry each connection to
-  `localhost:<port>` inside.
-- **Mirrors** (`--mirror`, `--mirror-all`) make the caller's listening ports reachable at the same
-  ports on `localhost` inside.
+- **Forwards** (`--forward`, `port forward`) listen on a host port and carry each connection to
+  `localhost:<port>` inside, for reaching the command from the host.
+- **Reverses** (`--reverse`, `port reverse`) listen on a port on `localhost` inside and carry each
+  connection to a host port, for reaching the host from the command. `--reverse-all` reverses
+  every port the host listens on locally, as it opens and closes them.
 - **Docker** (`--docker`) serves `DOCKER_HOST` inside. Ports the command's containers publish on
   the host's wildcard or loopback addresses are published on `--docker-address`, the namespace's
-  own address on the host, instead, and forwarded to the same ports on `localhost` inside. Two
+  own address on the host, instead, and reversed to the same ports on `localhost` inside. Two
   namespaces can both run a container on port 5432.
 
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside the
 namespace on `run`'s behalf and passes them back over a Unix socket.
 
 While it runs, a namespace serves its API on `$XDG_RUNTIME_DIR/network-namespace/<name>.sock`,
-which the `ports`, `publish`, `unpublish` and `status` commands call.
+which the `port` and `status` commands call.
 
 ## Requirements
 

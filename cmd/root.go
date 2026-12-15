@@ -2,6 +2,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -11,19 +12,32 @@ import (
 var version = "dev"
 
 var rootCmd = &cobra.Command{
-	Use:     "network-namespace",
-	Version: version,
-	Short:   "Run commands in their own network namespace, and route ports in and out of it",
-	Long: `network-namespace runs a command in a network namespace of its own, without root: the
-command and everything it starts get a private localhost, so two commands can listen on the same
-port. They reach the internet through a user-space TCP/IP stack, and reach the host's ports and
-the host reaches theirs only where you ask.`,
-	SilenceUsage: true,
+	Use:           "network-namespace",
+	Short:         "Run commands in their own network namespace, and route ports in and out of it",
+	Long:          "Run commands in their own network namespace, without root, so each gets a private localhost and several can listen on the same port. Run a command with run, and route its ports with port while it runs.",
+	SilenceErrors: true,
+	SilenceUsage:  true,
+	Version:       version,
 }
 
-// Execute runs the command line.
+// exitError is the exit status of the command run ran.
+type exitError struct {
+	code int
+}
+
+func (e *exitError) Error() string {
+	return fmt.Sprintf("exit status %d", e.code)
+}
+
+// Execute runs the command line, and exits with a non-zero status if it fails: the status of the
+// command run ran, if that's why it failed, and otherwise 125.
 func Execute() {
-	if err := rootCmd.Execute(); err != nil {
+	err := rootCmd.Execute()
+
+	var exit *exitError
+	if errors.As(err, &exit) {
+		os.Exit(exit.code)
+	} else if err != nil {
 		fmt.Fprintln(os.Stderr, "network-namespace:", err)
 		os.Exit(125)
 	}

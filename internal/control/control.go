@@ -18,18 +18,24 @@ import (
 
 // Status describes a running namespace.
 type Status struct {
-	Name         string                `json:"name"`
-	Pid          int                   `json:"pid"`
-	Address      string                `json:"address"`
-	Publications []forward.Publication `json:"publications"`
-	Forwards     []forward.Inward      `json:"forwards"`
+	Name     string            `json:"name"`
+	Pid      int               `json:"pid"`
+	Address  string            `json:"address"`
+	Forwards []forward.Forward `json:"forwards"`
+	Reverses []forward.Reverse `json:"reverses"`
 }
 
-// PublishRequest asks for a host port that reaches Port inside the namespace.
-type PublishRequest struct {
+// ForwardRequest asks for a host port that reaches Port inside the namespace.
+type ForwardRequest struct {
 	HostAddress string `json:"host_address,omitempty"`
 	HostPort    uint16 `json:"host_port,omitempty"`
 	Port        uint16 `json:"port"`
+}
+
+// ReverseRequest asks for Port inside the namespace to reach HostPort on the host.
+type ReverseRequest struct {
+	Port     uint16 `json:"port"`
+	HostPort uint16 `json:"host_port"`
 }
 
 // Ports lists the ports listening inside the namespace.
@@ -41,8 +47,10 @@ type Ports struct {
 type Backend interface {
 	Status() Status
 	Ports() ([]uint16, error)
-	Publish(PublishRequest) (forward.Publication, error)
-	Unpublish(hostPort uint16) error
+	AddForward(ForwardRequest) (forward.Forward, error)
+	RemoveForward(hostPort uint16) error
+	AddReverse(ReverseRequest) (forward.Reverse, error)
+	RemoveReverse(port uint16) error
 }
 
 // SocketPath is where the namespace called name serves its API.
@@ -78,22 +86,45 @@ func Serve(path string, backend Backend) (func(), error) {
 		ports, err := backend.Ports()
 		reply(w, Ports{Ports: ports}, err)
 	})
-	mux.HandleFunc("POST /v1/publications", func(w http.ResponseWriter, r *http.Request) {
-		var request PublishRequest
+	mux.HandleFunc("GET /v1/forwards", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, backend.Status().Forwards, nil)
+	})
+	mux.HandleFunc("POST /v1/forwards", func(w http.ResponseWriter, r *http.Request) {
+		var request ForwardRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		publication, err := backend.Publish(request)
-		reply(w, publication, err)
+		forward, err := backend.AddForward(request)
+		reply(w, forward, err)
 	})
-	mux.HandleFunc("DELETE /v1/publications/{host_port}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /v1/forwards/{host_port}", func(w http.ResponseWriter, r *http.Request) {
 		hostPort, err := strconv.ParseUint(r.PathValue("host_port"), 10, 16)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		reply(w, struct{}{}, backend.Unpublish(uint16(hostPort)))
+		reply(w, struct{}{}, backend.RemoveForward(uint16(hostPort)))
+	})
+	mux.HandleFunc("GET /v1/reverses", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, backend.Status().Reverses, nil)
+	})
+	mux.HandleFunc("POST /v1/reverses", func(w http.ResponseWriter, r *http.Request) {
+		var request ReverseRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		reverse, err := backend.AddReverse(request)
+		reply(w, reverse, err)
+	})
+	mux.HandleFunc("DELETE /v1/reverses/{port}", func(w http.ResponseWriter, r *http.Request) {
+		port, err := strconv.ParseUint(r.PathValue("port"), 10, 16)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		reply(w, struct{}{}, backend.RemoveReverse(uint16(port)))
 	})
 
 	server := &http.Server{Handler: mux}
@@ -141,15 +172,26 @@ func (c *Client) Ports() ([]uint16, error) {
 	return ports.Ports, c.call(http.MethodGet, "/v1/ports", nil, &ports)
 }
 
-// Publish adds a publication.
-func (c *Client) Publish(request PublishRequest) (forward.Publication, error) {
-	var publication forward.Publication
-	return publication, c.call(http.MethodPost, "/v1/publications", request, &publication)
+// AddForward adds a forward.
+func (c *Client) AddForward(request ForwardRequest) (forward.Forward, error) {
+	var f forward.Forward
+	return f, c.call(http.MethodPost, "/v1/forwards", request, &f)
 }
 
-// Unpublish removes the publication on hostPort.
-func (c *Client) Unpublish(hostPort uint16) error {
-	return c.call(http.MethodDelete, "/v1/publications/"+strconv.Itoa(int(hostPort)), nil, nil)
+// RemoveForward removes the forward on `hostPort`.
+func (c *Client) RemoveForward(hostPort uint16) error {
+	return c.call(http.MethodDelete, "/v1/forwards/"+strconv.Itoa(int(hostPort)), nil, nil)
+}
+
+// AddReverse adds a reverse.
+func (c *Client) AddReverse(request ReverseRequest) (forward.Reverse, error) {
+	var r forward.Reverse
+	return r, c.call(http.MethodPost, "/v1/reverses", request, &r)
+}
+
+// RemoveReverse removes the reverse of `port`.
+func (c *Client) RemoveReverse(port uint16) error {
+	return c.call(http.MethodDelete, "/v1/reverses/"+strconv.Itoa(int(port)), nil, nil)
 }
 
 func (c *Client) call(method, path string, body, result any) error {

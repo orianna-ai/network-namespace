@@ -116,7 +116,7 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 	for _, name := range []string{"a", "b"} {
 		port := freePort(t)
 		command := exec.CommandContext(ctx, bin, "run", "--name", name,
-			"--publish", fmt.Sprintf("127.0.0.1:%d:3000", port), "--", "python3", "-c", serve, name)
+			"--forward", fmt.Sprintf("127.0.0.1:%d:3000", port), "--", "python3", "-c", serve, name)
 		command.Env = env
 		if err := command.Start(); err != nil {
 			t.Fatal(err)
@@ -129,11 +129,11 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 		t.Errorf("port 3000 on the host answered %q: a namespace's port leaked", got)
 	}
 
-	ports := exec.Command(bin, "ports", "--name", "a")
+	ports := exec.Command(bin, "port", "list", "--name", "a")
 	ports.Env = env
 	out, err := ports.Output()
 	if err != nil || strings.TrimSpace(string(out)) != "3000" {
-		t.Errorf("ports --name a = %q, %v; want 3000", out, err)
+		t.Errorf("port list --name a = %q, %v; want 3000", out, err)
 	}
 }
 
@@ -155,15 +155,15 @@ def udp(host, port):
         return s.recvfrom(100)[0].decode()
     except Exception as e:
         return "error: %s" % type(e).__name__
-gateway, tcp_port, udp_port, mirrored, unmirrored = sys.argv[1:]
+gateway, tcp_port, udp_port, reversed, unreversed = sys.argv[1:]
 print("gateway-tcp", tcp(gateway, tcp_port))
 print("gateway-udp", udp(gateway, udp_port))
-print("mirrored", tcp("127.0.0.1", mirrored))
-print("unmirrored", tcp("127.0.0.1", unmirrored))
+print("reversed", tcp("127.0.0.1", reversed))
+print("unreversed", tcp("127.0.0.1", unreversed))
 `
 
 // The command reaches the host through the gateway over TCP and UDP, and at localhost only the
-// ports that are mirrored.
+// ports that are reversed.
 func TestReachingTheHost(t *testing.T) {
 	bin := build(t)
 	python(t)
@@ -186,7 +186,7 @@ func TestReachingTheHost(t *testing.T) {
 		}()
 		return l.Addr().(*net.TCPAddr).Port
 	}
-	tcpPort, mirrored, unmirrored := listen("tcp"), listen("mirror"), listen("leak")
+	tcpPort, reversed, unreversed := listen("tcp"), listen("reverse"), listen("leak")
 
 	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -205,9 +205,9 @@ func TestReachingTheHost(t *testing.T) {
 	}()
 	udpPort := udp.LocalAddr().(*net.UDPAddr).Port
 
-	command := exec.Command(bin, "run", "--mirror", fmt.Sprint(mirrored), "--",
+	command := exec.Command(bin, "run", "--reverse", fmt.Sprint(reversed), "--",
 		"python3", "-c", connect, "192.168.127.1", fmt.Sprint(tcpPort), fmt.Sprint(udpPort),
-		fmt.Sprint(mirrored), fmt.Sprint(unmirrored))
+		fmt.Sprint(reversed), fmt.Sprint(unreversed))
 	command.Env = testEnv(t)
 	out, err := command.CombinedOutput()
 	if err != nil {
@@ -224,8 +224,8 @@ func TestReachingTheHost(t *testing.T) {
 	want := map[string]string{
 		"gateway-tcp": "tcp",
 		"gateway-udp": "udp-ping",
-		"mirrored":    "mirror",
-		"unmirrored":  "error: ConnectionRefusedError",
+		"reversed":    "reverse",
+		"unreversed":  "error: ConnectionRefusedError",
 	}
 	for key, value := range want {
 		if got[key] != value {
