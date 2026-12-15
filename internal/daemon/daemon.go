@@ -212,8 +212,8 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	}
 
 	d.docker = &dockerproxy.Proxy{
-		Address:          netip.MustParseAddr(route.Address),
-		Upstream:         route.Upstream,
+		Address:          netip.MustParseAddr(route.ExternalIP),
+		Upstream:         route.ExternalAddress,
 		ReverseForwarder: d.reverseForwarder,
 	}
 	d.docker.Start(listener)

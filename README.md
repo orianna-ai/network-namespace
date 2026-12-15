@@ -45,7 +45,7 @@ network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev &
       {"from_host": {"external_port": 32001, "internal_port": 3000}},
       {"to_internet": {}},
       {"to_host": {"internal_port": 5432, "external_port": 15432}},
-      {"to_docker": {"address": "127.0.0.2"}}
+      {"to_docker": {"external_ip": "127.0.0.2"}}
     ],
     "subnet": "192.168.127.0/24",
     "mtu": 65520
@@ -81,9 +81,9 @@ connection goes through when any route matches it, and nothing does without one.
 | Route | Flag | Lets |
 |---|---|---|
 | `from_host` | `--inbound [[external_ip:]external_port:]internal_port` | connections to `external_port` on the host reach `internal_port` inside |
-| `to_internet` | `--outbound internet[:port]` | commands inside reach public addresses, and the host's DNS resolvers |
+| `to_internet` | `--outbound internet[:external_port]` | commands inside reach public addresses, and the host's DNS resolvers |
 | `to_host` | `--outbound host[:[external_port:]internal_port]` | commands inside reach the host's `localhost` |
-| `to_docker` | `--outbound docker:ADDRESS` | commands inside use the host's Docker daemon: see [Docker](#docker) |
+| `to_docker` | `--outbound docker:EXTERNAL_IP` | commands inside use the host's Docker daemon: see [Docker](#docker) |
 
 Kinds such as domains or address ranges can come later, each as its own type.
 
@@ -96,7 +96,7 @@ port on the host. A route that stays across an update keeps listening, with its 
 
 ### Out of the namespace
 
-`to_internet` allows every port, or only `port`, and `to_host` every port, or only
+`to_internet` allows every port, or only `external_port`, and `to_host` every port, or only
 `internal_port`. `to_host` reaches the host's `localhost` at the gateway address, and at
 `127.0.0.1` on any port nothing inside listens on: a port a command inside listens on stays its
 own, and any other reaches the host's. With `external_port` it maps a port to another one:
@@ -114,13 +114,13 @@ the namespace's log. Changes apply to new connections.
 `internal_port`, and sets `DOCKER_HOST` to it for commands `exec` starts:
 
 ```json
-{"to_docker": {"address": "127.0.0.2", "upstream": "127.0.0.1:2375", "internal_port": 2375}}
+{"to_docker": {"internal_port": 2375, "external_address": "127.0.0.1:2375", "external_ip": "127.0.0.2"}}
 ```
 
-The API passes through to `upstream`, the host's Docker daemon, except that ports a container
-publishes on the host's wildcard or loopback addresses are published on `address`, the namespace's
-own address on the host, instead, and reach `localhost` inside. Two namespaces with their own
-addresses can both run a container on port 5432.
+The API passes through to `external_address`, the host's Docker daemon, except that ports a
+container publishes on the host's wildcard or loopback addresses are published on `external_ip`,
+the namespace's own address on the host, instead, and reach `localhost` inside. Two namespaces with
+their own addresses can both run a container on port 5432.
 
 A namespace has at most one route to Docker. Updating it starts, moves or stops the API. The
 containers run in the host's Docker daemon, so routes don't limit them.

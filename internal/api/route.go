@@ -24,7 +24,7 @@ type FromHost struct {
 
 // ToInternet lets commands inside reach public addresses, and the host's DNS resolvers.
 type ToInternet struct {
-	Port uint16 `json:"port,omitempty"` // every port if 0
+	ExternalPort uint16 `json:"external_port,omitempty"` // every port if 0
 }
 
 // ToHost lets commands inside reach the host's localhost: at the gateway address, and at 127.0.0.1
@@ -35,11 +35,11 @@ type ToHost struct {
 }
 
 // ToDocker serves a Docker daemon's API inside, at DOCKER_HOST. Containers publish their ports on
-// `address` on the host, and those ports reach localhost inside.
+// `external_ip` on the host, and those ports reach localhost inside.
 type ToDocker struct {
-	Address      string `json:"address"`
-	Upstream     string `json:"upstream,omitempty"`      // 127.0.0.1:2375 if empty
-	InternalPort uint16 `json:"internal_port,omitempty"` // 2375 if 0
+	InternalPort    uint16 `json:"internal_port,omitempty"`    // the API inside: 2375 if 0
+	ExternalAddress string `json:"external_address,omitempty"` // the daemon on the host: 127.0.0.1:2375 if empty
+	ExternalIP      string `json:"external_ip"`                // where containers publish their ports on the host
 }
 
 // The kinds of route, by their field's name.
@@ -77,7 +77,7 @@ func (r Route) Kind() string {
 	return kinds[0]
 }
 
-// String writes the route as the command line does: [external_ip:]external_port:internal_port in, and internet[:port],
+// String writes the route as the command line does: [external_ip:]external_port:internal_port in, and internet[:external_port],
 // host[:[external_port:]internal_port] or docker:address out.
 func (r Route) String() string {
 	switch {
@@ -90,13 +90,13 @@ func (r Route) String() string {
 		return "in " + s
 
 	case r.ToInternet != nil:
-		return "out " + withPorts("internet", 0, r.ToInternet.Port)
+		return "out " + withPorts("internet", 0, r.ToInternet.ExternalPort)
 
 	case r.ToHost != nil:
 		return "out " + withPorts("host", r.ToHost.ExternalPort, r.ToHost.InternalPort)
 
 	case r.ToDocker != nil:
-		return "out docker:" + r.ToDocker.Address
+		return "out docker:" + r.ToDocker.ExternalIP
 
 	default:
 		return "?"
@@ -149,7 +149,7 @@ func ParseInboundRoute(s string) (Route, error) {
 	return Route{FromHost: route}, nil
 }
 
-// ParseOutboundRoute parses a route out of the namespace, as where it goes: internet[:port],
+// ParseOutboundRoute parses a route out of the namespace, as where it goes: internet[:external_port],
 // host[:[external_port:]internal_port] or docker:address. host:15432:5432 takes localhost:5432 inside to the
 // host's 15432.
 func ParseOutboundRoute(s string) (Route, error) {
@@ -165,7 +165,7 @@ func ParseOutboundRoute(s string) (Route, error) {
 				return Route{}, err
 			}
 
-			route.Port = port
+			route.ExternalPort = port
 		}
 
 		return Route{ToInternet: route}, nil
@@ -200,7 +200,7 @@ func ParseOutboundRoute(s string) (Route, error) {
 			return Route{}, fmt.Errorf("%q: docker needs an address, as docker:address", s)
 		}
 
-		return Route{ToDocker: &ToDocker{Address: options}}, nil
+		return Route{ToDocker: &ToDocker{ExternalIP: options}}, nil
 
 	default:
 		return Route{}, fmt.Errorf("%q: want internet, host or docker:address", s)

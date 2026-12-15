@@ -28,9 +28,9 @@ Routes decide what reaches what, and nothing does without one.
 An inbound route listens on a host port and carries connections to a port inside, as [[external_ip:]external_port:]internal_port. Host port 0 picks a free one.
 
 An outbound route lets commands inside reach:
-  internet        public addresses, and the host's DNS resolvers
-  host            the host's localhost: 127.0.0.1 inside reaches the host on any port nothing inside listens on, and the gateway address always does
-  docker:ADDRESS  the host's Docker daemon, at DOCKER_HOST inside; containers publish their ports on ADDRESS, and those ports reach localhost inside
+  internet            public addresses, and the host's DNS resolvers
+  host                the host's localhost: 127.0.0.1 inside reaches the host on any port nothing inside listens on, and the gateway address always does
+  docker:EXTERNAL_IP  the host's Docker daemon, at DOCKER_HOST inside; containers publish their ports on EXTERNAL_IP, and those ports reach localhost inside
 internet and host can name one port: host:15432:5432 carries port 5432 inside to the host's 15432. Private and link-local addresses, like the pod network and the cloud's metadata server, are never reachable.`,
 	Example: `  network-namespace create web --inbound 32001:3000 --outbound internet
   network-namespace create web -f web.json`,

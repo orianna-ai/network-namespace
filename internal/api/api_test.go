@@ -56,7 +56,7 @@ func TestValidate(t *testing.T) {
 	}
 
 	docker := valid.Docker()
-	if docker == nil || docker.Upstream != DefaultDockerUpstream || docker.InternalPort != DefaultDockerPort {
+	if docker == nil || docker.ExternalAddress != DefaultDockerExternalAddress || docker.InternalPort != DefaultDockerPort {
 		t.Errorf("Docker() = %+v", docker)
 	}
 
@@ -65,7 +65,7 @@ func TestValidate(t *testing.T) {
 		"two kinds":                 {ToInternet: &ToInternet{}, ToHost: &ToHost{}},
 		"no port inside":            {FromHost: &FromHost{ExternalPort: 80}},
 		"a host port from any port": {ToHost: &ToHost{ExternalPort: 80}},
-		"a bad docker address":      {ToDocker: &ToDocker{Address: "nowhere"}},
+		"a bad docker external_ip":  {ToDocker: &ToDocker{ExternalIP: "nowhere"}},
 	}
 	for name, route := range invalid {
 		if (Spec{Routes: []Route{route}}).Validate() == nil {
