@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/orianna-ai/network-namespace/internal/portforward"
+	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
 var (
@@ -31,9 +31,9 @@ var (
 	startPath  = regexp.MustCompile(`^(/v[0-9.]+)?/containers/([^/]+)/start$`)
 )
 
-// ReverseForwarder carry ports inside the namespace to the host.
-type ReverseForwarder interface {
-	Add(port uint16, target netip.AddrPort, owner string) (portforward.Reverse, error)
+// Outbound carry ports inside the namespace to the host.
+type Outbound interface {
+	Add(port uint16, target netip.AddrPort, owner string) (tcpproxy.OutboundPort, error)
 	RemoveOwner(owner string)
 	Close()
 }
@@ -46,7 +46,7 @@ type Proxy struct {
 	// Upstream is the Docker daemon, as host:port.
 	Upstream string
 
-	ReverseForwarder ReverseForwarder
+	Outbound Outbound
 
 	listener net.Listener
 	ctx      context.Context
@@ -249,7 +249,7 @@ func (p *Proxy) forwardContainer(id string) {
 			n, err := strconv.ParseUint(binding.HostPort, 10, 16)
 			if err == nil && binding.HostIp == p.Address.String() {
 				target := netip.AddrPortFrom(p.Address, uint16(n))
-				if _, err := p.ReverseForwarder.Add(uint16(n), target, inspect.ID); err != nil {
+				if _, err := p.Outbound.Add(uint16(n), target, inspect.ID); err != nil {
 					log.Printf("forward port %d: %v", n, err)
 				}
 			}
@@ -280,7 +280,7 @@ func (p *Proxy) watchEvents() {
 				if event.Action == "start" {
 					p.forwardContainer(event.Actor.ID)
 				} else {
-					p.ReverseForwarder.RemoveOwner(event.Actor.ID)
+					p.Outbound.RemoveOwner(event.Actor.ID)
 				}
 			}
 			response.Body.Close()
@@ -293,7 +293,7 @@ func (p *Proxy) watchEvents() {
 func (p *Proxy) Close() {
 	p.cancel()
 	_ = p.listener.Close()
-	p.ReverseForwarder.Close()
+	p.Outbound.Close()
 }
 
 func (p *Proxy) get(path string, v any) error {
