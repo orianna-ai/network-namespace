@@ -53,7 +53,7 @@ func (s Spec) WithDefaults() Spec {
 		if route.ToDocker != nil {
 			docker := *route.ToDocker
 			docker.Upstream = cmp.Or(docker.Upstream, DefaultDockerUpstream)
-			docker.Port = cmp.Or(docker.Port, DefaultDockerPort)
+			docker.NamespacePort = cmp.Or(docker.NamespacePort, DefaultDockerPort)
 			s.Routes[i].ToDocker = &docker
 		}
 	}
@@ -97,7 +97,7 @@ func (r Route) validate() error {
 		return fmt.Errorf("set exactly one of %s, %s, %s and %s", KindFromHost, KindToInternet, KindToHost, KindToDocker)
 
 	case r.FromHost != nil:
-		if r.FromHost.Port == 0 {
+		if r.FromHost.NamespacePort == 0 {
 			return fmt.Errorf("a route from the host needs its port inside")
 		}
 
@@ -108,7 +108,7 @@ func (r Route) validate() error {
 		}
 
 	case r.ToHost != nil:
-		if r.ToHost.Port == 0 && r.ToHost.HostPort != 0 {
+		if r.ToHost.NamespacePort == 0 && r.ToHost.HostPort != 0 {
 			return fmt.Errorf("a route to a host port needs the port inside it maps to")
 		}
 

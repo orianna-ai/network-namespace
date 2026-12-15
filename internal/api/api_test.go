@@ -56,7 +56,7 @@ func TestValidate(t *testing.T) {
 	}
 
 	docker := valid.Docker()
-	if docker == nil || docker.Upstream != DefaultDockerUpstream || docker.Port != DefaultDockerPort {
+	if docker == nil || docker.Upstream != DefaultDockerUpstream || docker.NamespacePort != DefaultDockerPort {
 		t.Errorf("Docker() = %+v", docker)
 	}
 

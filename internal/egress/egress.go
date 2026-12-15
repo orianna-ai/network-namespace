@@ -76,7 +76,7 @@ func (p Policy) hostPort(port uint16) (uint16, bool) {
 			continue
 		}
 
-		if route.ToHost.Port == 0 || route.ToHost.Port == port {
+		if route.ToHost.NamespacePort == 0 || route.ToHost.NamespacePort == port {
 			return cmp.Or(route.ToHost.HostPort, port), true
 		}
 	}

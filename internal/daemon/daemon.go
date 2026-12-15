@@ -153,7 +153,7 @@ func (d *Daemon) Update(spec api.Spec) error {
 			mappings = append(mappings, portforward.Mapping{
 				HostIP:        route.FromHost.HostIP,
 				HostPort:      route.FromHost.HostPort,
-				NamespacePort: route.FromHost.Port,
+				NamespacePort: route.FromHost.NamespacePort,
 			})
 		}
 	}
@@ -211,7 +211,7 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 		return nil
 	}
 
-	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.Port))
+	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.NamespacePort))
 	if err != nil {
 		return fmt.Errorf("listen for Docker inside: %w", err)
 	}
@@ -249,7 +249,7 @@ func (d *Daemon) fixed(spec api.Spec) error {
 // Exec starts `command` inside, with `env` naming the namespace, in `dir`, on `stdio`.
 func (d *Daemon) Exec(command, env []string, dir string, stdio [3]*os.File) (*netns.Process, error) {
 	d.mu.Lock()
-	dockerPort := d.dockerRoute.Port
+	dockerPort := d.dockerRoute.NamespacePort
 	d.mu.Unlock()
 
 	return d.ns.Exec(command, d.env(env, dockerPort), dir, stdio)
@@ -367,8 +367,8 @@ func (d *Daemon) listening() []uint16 {
 	}
 
 	d.mu.Lock()
-	if d.dockerRoute.Port != 0 {
-		ours[d.dockerRoute.Port] = true
+	if d.dockerRoute.NamespacePort != 0 {
+		ours[d.dockerRoute.NamespacePort] = true
 	}
 	d.mu.Unlock()
 

@@ -7,8 +7,7 @@ import (
 )
 
 // Route is one way connections go into or out of the namespace. Exactly one field is set, and each
-// kind has its own type with only the options that mean something for it. In every kind, `port` is
-// a port as commands inside see it, and `host_port` a port on the host.
+// kind has its own type with only the options that mean something for it.
 type Route struct {
 	FromHost   *FromHost   `json:"from_host,omitempty"`
 	ToInternet *ToInternet `json:"to_internet,omitempty"`
@@ -18,9 +17,9 @@ type Route struct {
 
 // FromHost listens on a host port and carries each connection to a port inside.
 type FromHost struct {
-	HostIP   string `json:"host_ip,omitempty"` // every address if empty
-	HostPort uint16 `json:"host_port"`         // a free port if 0, which status shows
-	Port     uint16 `json:"port"`
+	HostIP        string `json:"host_ip,omitempty"` // every address if empty
+	HostPort      uint16 `json:"host_port"`         // a free port if 0, which status shows
+	NamespacePort uint16 `json:"namespace_port"`
 }
 
 // ToInternet lets commands inside reach public addresses, and the host's DNS resolvers.
@@ -31,16 +30,16 @@ type ToInternet struct {
 // ToHost lets commands inside reach the host's localhost: at the gateway address, and at 127.0.0.1
 // on any port nothing inside listens on.
 type ToHost struct {
-	Port     uint16 `json:"port,omitempty"`      // every port if 0
-	HostPort uint16 `json:"host_port,omitempty"` // the same as port if 0
+	NamespacePort uint16 `json:"namespace_port,omitempty"` // every port if 0
+	HostPort      uint16 `json:"host_port,omitempty"`      // the same as namespace_port if 0
 }
 
 // ToDocker serves a Docker daemon's API inside, at DOCKER_HOST. Containers publish their ports on
 // `address` on the host, and those ports reach localhost inside.
 type ToDocker struct {
-	Address  string `json:"address"`
-	Upstream string `json:"upstream,omitempty"` // 127.0.0.1:2375 if empty
-	Port     uint16 `json:"port,omitempty"`     // 2375 if 0
+	Address       string `json:"address"`
+	Upstream      string `json:"upstream,omitempty"`       // 127.0.0.1:2375 if empty
+	NamespacePort uint16 `json:"namespace_port,omitempty"` // 2375 if 0
 }
 
 // The kinds of route, by their field's name.
@@ -79,11 +78,11 @@ func (r Route) Kind() string {
 }
 
 // String writes the route as the command line does: [ip:]host_port:port in, and internet[:port],
-// host[:[host_port:]port] or docker:address out.
+// host[:[host_port:]namespace_port] or docker:address out.
 func (r Route) String() string {
 	switch {
 	case r.FromHost != nil:
-		s := fmt.Sprintf("%d:%d", r.FromHost.HostPort, r.FromHost.Port)
+		s := fmt.Sprintf("%d:%d", r.FromHost.HostPort, r.FromHost.NamespacePort)
 		if r.FromHost.HostIP != "" {
 			s = r.FromHost.HostIP + ":" + s
 		}
@@ -94,7 +93,7 @@ func (r Route) String() string {
 		return "out " + withPorts("internet", 0, r.ToInternet.Port)
 
 	case r.ToHost != nil:
-		return "out " + withPorts("host", r.ToHost.HostPort, r.ToHost.Port)
+		return "out " + withPorts("host", r.ToHost.HostPort, r.ToHost.NamespacePort)
 
 	case r.ToDocker != nil:
 		return "out docker:" + r.ToDocker.Address
@@ -116,10 +115,10 @@ func withPorts(name string, hostPort, port uint16) string {
 	return name
 }
 
-// ParseInboundRoute parses a route from the host, as [[ip:]host_port:]port. A lone port listens on
+// ParseInboundRoute parses a route from the host, as [[host_ip:]host_port:]namespace_port. A lone port listens on
 // the same port on the host.
 func ParseInboundRoute(s string) (Route, error) {
-	invalid := fmt.Errorf("%q isn't [[ip:]host_port:]port", s)
+	invalid := fmt.Errorf("%q isn't [[host_ip:]host_port:]namespace_port", s)
 
 	parts := strings.Split(s, ":")
 	if len(parts) > 3 {
@@ -137,13 +136,13 @@ func ParseInboundRoute(s string) (Route, error) {
 		ports = append(ports, port)
 	}
 
-	route := &FromHost{HostPort: ports[0], Port: ports[len(ports)-1]}
+	route := &FromHost{HostPort: ports[0], NamespacePort: ports[len(ports)-1]}
 
 	if len(parts) == 3 {
 		route.HostIP = parts[0]
 	}
 
-	if route.Port == 0 {
+	if route.NamespacePort == 0 {
 		return Route{}, invalid
 	}
 
@@ -151,7 +150,7 @@ func ParseInboundRoute(s string) (Route, error) {
 }
 
 // ParseOutboundRoute parses a route out of the namespace, as where it goes: internet[:port],
-// host[:[host_port:]port] or docker:address. host:15432:5432 takes localhost:5432 inside to the
+// host[:[host_port:]namespace_port] or docker:address. host:15432:5432 takes localhost:5432 inside to the
 // host's 15432.
 func ParseOutboundRoute(s string) (Route, error) {
 	name, options, _ := strings.Cut(s, ":")
@@ -177,7 +176,7 @@ func ParseOutboundRoute(s string) (Route, error) {
 		if options != "" {
 			ports := strings.Split(options, ":")
 			if len(ports) > 2 {
-				return Route{}, fmt.Errorf("%q isn't host[:[host_port:]port]", s)
+				return Route{}, fmt.Errorf("%q isn't host[:[host_port:]namespace_port]", s)
 			}
 
 			for i, part := range ports {
@@ -187,7 +186,7 @@ func ParseOutboundRoute(s string) (Route, error) {
 				}
 
 				if i == len(ports)-1 {
-					route.Port = port
+					route.NamespacePort = port
 				} else {
 					route.HostPort = port
 				}
