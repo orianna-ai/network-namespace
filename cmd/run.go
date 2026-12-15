@@ -9,8 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/orianna-ai/network-namespace/internal/control"
-	"github.com/orianna-ai/network-namespace/internal/server"
+	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/apiserver"
+	"github.com/orianna-ai/network-namespace/internal/daemon"
 )
 
 var (
@@ -35,7 +36,7 @@ var runCmd = &cobra.Command{
 			name = "run-" + strconv.Itoa(os.Getpid())
 		}
 
-		if err := control.ValidateName(name); err != nil {
+		if err := api.ValidateName(name); err != nil {
 			return err
 		}
 
@@ -49,13 +50,13 @@ var runCmd = &cobra.Command{
 			return err
 		}
 
-		srv, err := server.Start(name, spec)
+		srv, err := daemon.Start(name, spec)
 		if err != nil {
 			return err
 		}
 		defer srv.Close()
 
-		closeAPI, err := control.Serve(name, srv)
+		closeAPI, err := apiserver.Serve(name, srv)
 		if err != nil {
 			return err
 		}

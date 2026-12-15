@@ -12,7 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/orianna-ai/network-namespace/internal/control"
+	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
 var createFlags specFlags
@@ -33,11 +34,11 @@ Private and link-local addresses, like the pod network and the cloud's metadata 
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
-		if err := control.ValidateName(name); err != nil {
+		if err := api.ValidateName(name); err != nil {
 			return err
 		}
 
-		if _, err := control.NewClient(name).Get(); err == nil {
+		if _, err := client.New(name).Get(); err == nil {
 			return fmt.Errorf("a namespace called %s already exists", name)
 		}
 
@@ -46,11 +47,11 @@ Private and link-local addresses, like the pod network and the cloud's metadata 
 			return err
 		}
 
-		if err := os.MkdirAll(control.Dir(), 0o700); err != nil {
+		if err := os.MkdirAll(api.Dir(), 0o700); err != nil {
 			return err
 		}
 
-		logFile, err := os.Create(control.LogPath(name))
+		logFile, err := os.Create(api.LogPath(name))
 		if err != nil {
 			return err
 		}
@@ -80,22 +81,22 @@ Private and link-local addresses, like the pod network and the cloud's metadata 
 			close(exited)
 		}()
 
-		client := control.NewClient(name)
+		c := client.New(name)
 		deadline := time.After(30 * time.Second)
 
 		for {
 			select {
 			case <-exited:
-				out, _ := os.ReadFile(control.LogPath(name))
+				out, _ := os.ReadFile(api.LogPath(name))
 				return fmt.Errorf("%s failed to start: %s", name, strings.TrimSpace(string(out)))
 			case <-deadline:
 				_ = serve.Process.Kill()
-				return fmt.Errorf("%s didn't start within 30s; see %s", name, control.LogPath(name))
+				return fmt.Errorf("%s didn't start within 30s; see %s", name, api.LogPath(name))
 			case <-time.After(20 * time.Millisecond):
 			}
 
-			namespace, err := client.Get()
-			if errors.Is(err, control.ErrNotRunning) {
+			namespace, err := c.Get()
+			if errors.Is(err, client.ErrNotRunning) {
 				continue
 			}
 

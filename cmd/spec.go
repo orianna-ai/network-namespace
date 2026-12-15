@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"strconv"
-	"strings"
 
 	"github.com/spf13/pflag"
 
@@ -52,16 +51,16 @@ func (f *specFlags) spec(name string) (api.Spec, error) {
 	}
 
 	for _, s := range f.ingress {
-		rule, err := parseIngress(s)
+		rule, err := api.ParseIngressRule(s)
 		if err != nil {
 			return api.Spec{}, err
 		}
 
-		spec.Ingress = append(spec.Ingress, rule)
+		spec.IngressRules = append(spec.IngressRules, rule)
 	}
 
 	for _, to := range f.egress {
-		spec.Egress = allow(spec.Egress, to)
+		spec.AllowEgress(to)
 	}
 
 	if f.dockerAddress != "" {
@@ -81,86 +80,22 @@ func (f *specFlags) spec(name string) (api.Spec, error) {
 
 // readNamespace reads a namespace as JSON from `path`, or stdin if it's -.
 func readNamespace(path string) (api.NetworkNamespace, error) {
-	var data []byte
-	var err error
+	file := os.Stdin
 
-	if path == "-" {
-		data, err = io.ReadAll(os.Stdin)
-	} else {
-		data, err = os.ReadFile(path)
+	if path != "-" {
+		var err error
+		if file, err = os.Open(path); err != nil {
+			return api.NetworkNamespace{}, err
+		}
+		defer file.Close()
 	}
 
+	namespace, err := api.DecodeNetworkNamespace(file)
 	if err != nil {
-		return api.NetworkNamespace{}, err
-	}
-
-	var namespace api.NetworkNamespace
-
-	decoder := json.NewDecoder(strings.NewReader(string(data)))
-	decoder.DisallowUnknownFields()
-
-	if err := decoder.Decode(&namespace); err != nil {
 		return api.NetworkNamespace{}, fmt.Errorf("%s: %w", path, err)
 	}
 
 	return namespace, nil
-}
-
-// parseIngress parses an ingress rule, [[host_address:]host_port:]port. A lone port is carried from
-// the same host port.
-func parseIngress(s string) (api.IngressRule, error) {
-	invalid := fmt.Errorf("%q isn't [[host_address:]host_port:]port", s)
-
-	parts := strings.Split(s, ":")
-	if len(parts) > 3 {
-		return api.IngressRule{}, invalid
-	}
-
-	var ports []uint16
-
-	for _, part := range parts[max(len(parts)-2, 0):] {
-		port, err := strconv.ParseUint(part, 10, 16)
-		if err != nil {
-			return api.IngressRule{}, invalid
-		}
-
-		ports = append(ports, uint16(port))
-	}
-
-	rule := api.IngressRule{HostPort: ports[0], Port: ports[len(ports)-1]}
-	if len(parts) == 3 {
-		rule.HostAddress = parts[0]
-	}
-
-	if rule.Port == 0 {
-		return api.IngressRule{}, invalid
-	}
-
-	return rule, nil
-}
-
-// allow adds an egress rule to `to`, if there isn't one.
-func allow(rules []api.EgressRule, to string) []api.EgressRule {
-	for _, rule := range rules {
-		if rule.To == to {
-			return rules
-		}
-	}
-
-	return append(rules, api.EgressRule{To: to})
-}
-
-// deny removes the egress rules to `to`.
-func deny(rules []api.EgressRule, to string) []api.EgressRule {
-	var kept []api.EgressRule
-
-	for _, rule := range rules {
-		if rule.To != to {
-			kept = append(kept, rule)
-		}
-	}
-
-	return kept
 }
 
 // printJSON prints `v` as indented JSON.

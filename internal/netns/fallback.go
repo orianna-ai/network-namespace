@@ -1,4 +1,4 @@
-package namespace
+package netns
 
 import (
 	"encoding/binary"

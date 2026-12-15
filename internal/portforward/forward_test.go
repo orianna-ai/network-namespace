@@ -1,4 +1,4 @@
-package forward
+package portforward
 
 import (
 	"errors"
@@ -14,7 +14,7 @@ func (noNamespace) Dial(uint16) (net.Conn, error)       { return nil, errors.New
 func (noNamespace) Listen(string) (net.Listener, error) { return nil, errors.New("no namespace") }
 
 func TestSetKeepsAndRetargets(t *testing.T) {
-	f := NewForwards(noNamespace{})
+	f := NewForwarder(noNamespace{})
 	defer f.Close()
 
 	if err := f.Set([]api.IngressRule{{HostAddress: "127.0.0.1", Port: 3000}}); err != nil {

@@ -1,8 +1,8 @@
-// Package namespace runs network namespaces. The calling process, the supervisor, stays in its own
+// Package netns runs network namespaces. The calling process, the supervisor, stays in its own
 // namespaces; a helper it starts as pid 1 of new ones sets up the network, runs commands, and opens
 // sockets inside for the supervisor on request. A multithreaded Go process can't enter a user
 // namespace itself, so this is how the supervisor reaches inside.
-package namespace
+package netns
 
 import (
 	"encoding/json"

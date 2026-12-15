@@ -39,8 +39,8 @@ network-namespace run --ingress 32002:3000 --egress internet -- npm run dev &
 {
   "name": "web",
   "spec": {
-    "ingress": [{"host_address": "0.0.0.0", "host_port": 32001, "port": 3000}],
-    "egress": [{"to": "internet"}, {"to": "host"}],
+    "ingress_rules": [{"host_address": "0.0.0.0", "host_port": 32001, "port": 3000}],
+    "egress_rules": [{"to": "internet"}, {"to": "host"}],
     "docker": {"address": "198.18.0.2"},
     "subnet": "192.168.127.0/24",
     "mtu": 65520
@@ -49,8 +49,8 @@ network-namespace run --ingress 32002:3000 --egress internet -- npm run dev &
     "pid": 4123,
     "address": "192.168.127.2",
     "gateway": "192.168.127.1",
-    "ingress": [{"host_address": "0.0.0.0", "host_port": 32001, "port": 3000}],
-    "listening": [3000]
+    "ingress_rules": [{"host_address": "0.0.0.0", "host_port": 32001, "port": 3000}],
+    "listening_ports": [3000]
   }
 }
 ```
@@ -60,7 +60,7 @@ the namespace is created. To script a change, edit the JSON and update from it, 
 flags:
 
 ```sh
-network-namespace get web | jq '.spec.egress += [{"to": "host"}]' | network-namespace update web -f -
+network-namespace get web | jq '.spec.egress_rules += [{"to": "host"}]' | network-namespace update web -f -
 network-namespace update web --remove-ingress 32001 --deny internet
 ```
 
@@ -68,7 +68,7 @@ network-namespace update web --remove-ingress 32001 --deny internet
 
 Each rule listens on a host port, on every address unless `host_address` names one, and carries
 each connection to `localhost:<port>` inside. A `host_port` of 0 takes a free one, which
-`status.ingress` shows and later updates keep. Ingress that stays across an update keeps listening,
+`status.ingress_rules` shows and later updates keep. Ingress that stays across an update keeps listening,
 with its connections. Nothing else reaches commands inside.
 
 ### Egress
@@ -96,29 +96,29 @@ daemon, so egress doesn't limit them.
 
 ## How it works
 
-`create` starts a server in the background, which runs until `delete`. `run` serves the namespace
+`create` starts a daemon in the background, which runs until `delete`. `run` runs the daemon
 itself, for as long as its command runs.
 
-The server starts a helper as pid 1 of new user, network, pid, IPC and UTS namespaces. The user
+The daemon starts a helper as pid 1 of new user, network, pid, IPC and UTS namespaces. The user
 namespace maps only the caller's own uid, so it needs no privileges, setuid helpers or subordinate
 ids. The helper keeps `CAP_NET_ADMIN` inside to bring up loopback and a TAP device routed through a
-gateway, and starts commands without it. When the server ends, so does the helper, and every
+gateway, and starts commands without it. When the daemon ends, so does the helper, and every
 process in the namespace with it.
 
-The server stays in the caller's namespaces and serves the namespace:
+The daemon stays in the caller's namespaces and serves the namespace:
 
 - **Egress.** gVisor's TCP/IP stack serves the TAP device. It terminates each TCP connection and UDP
   flow a command opens, checks it against egress, and carries it on over an ordinary socket.
 - **Localhost.** With egress to `host`, an nftables rule inside sends TCP connections to `127.0.0.1`
   on ports nothing inside listens on out through the TAP device. The helper keeps the set of ports
-  listening inside, and the server checks again as each connection arrives, so a port a command has
+  listening inside, and the daemon checks again as each connection arrives, so a port a command has
   just started listening on still reaches it.
 - **Ingress** listens on host ports and carries each connection to `localhost:<port>` inside.
 - **Exec** passes the caller's stdin, stdout and stderr to the helper, which starts the command on
   them, and passes back its exit status.
 
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside the
-namespace on the server's behalf and passes them back over a Unix socket.
+namespace on the daemon's behalf and passes them back over a Unix socket.
 
 Each namespace serves its API on `$XDG_RUNTIME_DIR/network-namespace/<name>.sock`, with
 `<name>.exec.sock` for exec and `<name>.log` for what a created namespace logs.

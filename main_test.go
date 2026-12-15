@@ -133,7 +133,7 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 	get := exec.Command(bin, "get", "a")
 	get.Env = env
 	out, err := get.Output()
-	if err != nil || !strings.Contains(strings.Join(strings.Fields(string(out)), ""), `"listening":[3000]`) {
+	if err != nil || !strings.Contains(strings.Join(strings.Fields(string(out)), ""), `"listening_ports":[3000]`) {
 		t.Errorf("get a = %s, %v; want listening on 3000", out, err)
 	}
 }
@@ -364,16 +364,16 @@ func TestLifecycle(t *testing.T) {
 		t.Helper()
 		var namespace struct {
 			Status struct {
-				Ingress []struct {
+				IngressRules []struct {
 					HostPort int `json:"host_port"`
-				} `json:"ingress"`
+				} `json:"ingress_rules"`
 			} `json:"status"`
 		}
 		if err := json.Unmarshal([]byte(out), &namespace); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
 		var ports []int
-		for _, rule := range namespace.Status.Ingress {
+		for _, rule := range namespace.Status.IngressRules {
 			ports = append(ports, rule.HostPort)
 		}
 		return ports

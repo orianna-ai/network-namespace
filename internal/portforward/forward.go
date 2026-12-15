@@ -1,6 +1,6 @@
-// Package forward carries connections across the namespace's boundary: forwards carry a port on
+// Package portforward carries connections across the namespace's boundary: forwards carry a port on
 // the host to a port inside the namespace, and reverses carry a port inside to a port on the host.
-package forward
+package portforward
 
 import (
 	"errors"
@@ -27,22 +27,22 @@ type forward struct {
 	listener net.Listener
 }
 
-// Forwards carry a namespace's ingress: host ports that reach ports inside.
-type Forwards struct {
+// Forwarder carries a namespace's ingress: host ports that reach ports inside.
+type Forwarder struct {
 	namespace Namespace
 	mu        sync.Mutex
 	forwards  map[uint16]*forward
 }
 
-// NewForwards returns the forwards of `namespace`.
-func NewForwards(namespace Namespace) *Forwards {
-	return &Forwards{namespace: namespace, forwards: map[uint16]*forward{}}
+// NewForwarder returns a forwarder for `namespace`.
+func NewForwarder(namespace Namespace) *Forwarder {
+	return &Forwarder{namespace: namespace, forwards: map[uint16]*forward{}}
 }
 
 // Set makes the forwards `rules`. A forward that stays keeps listening, with its connections; a
 // rule with no host port keeps the one an existing forward to the same port was given. When a new
 // one can't listen, nothing changes.
-func (f *Forwards) Set(rules []api.IngressRule) error {
+func (f *Forwarder) Set(rules []api.IngressRule) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -109,7 +109,7 @@ func (f *Forwards) Set(rules []api.IngressRule) error {
 
 // match finds the existing forward `rule` describes that isn't already kept: the one on its host
 // port and address, or with no host port, one on its address to the same port.
-func (f *Forwards) match(rule api.IngressRule, kept map[uint16]bool) *forward {
+func (f *Forwarder) match(rule api.IngressRule, kept map[uint16]bool) *forward {
 	if rule.HostPort != 0 {
 		if existing, ok := f.forwards[rule.HostPort]; ok && existing.rule.HostAddress == rule.HostAddress && !kept[rule.HostPort] {
 			return existing
@@ -128,7 +128,7 @@ func (f *Forwards) match(rule api.IngressRule, kept map[uint16]bool) *forward {
 }
 
 // dialer dials the port inside that the forward on `hostPort` reaches now.
-func (f *Forwards) dialer(hostPort uint16) func() (net.Conn, error) {
+func (f *Forwarder) dialer(hostPort uint16) func() (net.Conn, error) {
 	return func() (net.Conn, error) {
 		f.mu.Lock()
 		existing, ok := f.forwards[hostPort]
@@ -143,7 +143,7 @@ func (f *Forwards) dialer(hostPort uint16) func() (net.Conn, error) {
 }
 
 // List lists the forwards' rules, with the host ports they listen on, by host port.
-func (f *Forwards) List() []api.IngressRule {
+func (f *Forwarder) List() []api.IngressRule {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -158,7 +158,7 @@ func (f *Forwards) List() []api.IngressRule {
 }
 
 // Close closes every forward.
-func (f *Forwards) Close() {
+func (f *Forwarder) Close() {
 	_ = f.Set(nil)
 }
 

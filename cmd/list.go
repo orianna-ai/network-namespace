@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/orianna-ai/network-namespace/internal/control"
+	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
 var listCmd = &cobra.Command{
@@ -15,7 +15,7 @@ var listCmd = &cobra.Command{
 	Short: "List the network namespaces running",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		namespaces, err := control.List()
+		namespaces, err := client.List()
 		if err != nil {
 			return err
 		}
@@ -26,11 +26,11 @@ var listCmd = &cobra.Command{
 		for _, namespace := range namespaces {
 			var ingress, egress []string
 
-			for _, rule := range namespace.Status.Ingress {
+			for _, rule := range namespace.Status.IngressRules {
 				ingress = append(ingress, fmt.Sprintf("%d->%d", rule.HostPort, rule.Port))
 			}
 
-			for _, rule := range namespace.Spec.Egress {
+			for _, rule := range namespace.Spec.EgressRules {
 				egress = append(egress, rule.To)
 			}
 

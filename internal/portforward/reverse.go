@@ -1,4 +1,4 @@
-package forward
+package portforward
 
 import (
 	"fmt"
@@ -19,21 +19,21 @@ type Reverse struct {
 	listener net.Listener
 }
 
-// Reverses are a namespace's reverses, by port.
-type Reverses struct {
+// ReverseForwarder carries ports inside a namespace to ports on the host.
+type ReverseForwarder struct {
 	namespace Namespace
 	mu        sync.Mutex
 	reverses  map[uint16]*Reverse
 }
 
-// NewReverses returns the reverses of `namespace`.
-func NewReverses(namespace Namespace) *Reverses {
-	return &Reverses{namespace: namespace, reverses: map[uint16]*Reverse{}}
+// NewReverseForwarder returns a reverse forwarder for `namespace`.
+func NewReverseForwarder(namespace Namespace) *ReverseForwarder {
+	return &ReverseForwarder{namespace: namespace, reverses: map[uint16]*Reverse{}}
 }
 
 // Add listens on `port` on localhost inside the namespace, and carries each connection to `target`
 // on the host, for `owner`. A port another owner reverses can't be taken.
-func (r *Reverses) Add(port uint16, target netip.AddrPort, owner string) (Reverse, error) {
+func (r *ReverseForwarder) Add(port uint16, target netip.AddrPort, owner string) (Reverse, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -59,7 +59,7 @@ func (r *Reverses) Add(port uint16, target netip.AddrPort, owner string) (Revers
 }
 
 // RemoveOwner closes every reverse of `owner`.
-func (r *Reverses) RemoveOwner(owner string) {
+func (r *ReverseForwarder) RemoveOwner(owner string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -72,7 +72,7 @@ func (r *Reverses) RemoveOwner(owner string) {
 }
 
 // List lists the reverses, by port.
-func (r *Reverses) List() []Reverse {
+func (r *ReverseForwarder) List() []Reverse {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

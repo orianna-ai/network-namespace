@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
-	"github.com/orianna-ai/network-namespace/internal/control"
+	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
 var (
@@ -30,9 +30,9 @@ Ingress that stays keeps listening, with its connections, and egress applies to 
   network-namespace get web > web.json && $EDITOR web.json && network-namespace update web -f web.json`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client := control.NewClient(args[0])
+		c := client.New(args[0])
 
-		namespace, err := client.Get()
+		namespace, err := c.Get()
 		if err != nil {
 			return err
 		}
@@ -52,36 +52,36 @@ Ingress that stays keeps listening, with its connections, and egress applies to 
 			spec = file.Spec
 		} else if len(updateRemoveIngress) > 0 {
 			// Remove by the host ports the rules were given.
-			spec.Ingress = namespace.Status.Ingress
+			spec.IngressRules = namespace.Status.IngressRules
 		}
 
 		for _, hostPort := range updateRemoveIngress {
-			before := len(spec.Ingress)
-			spec.Ingress = slices.DeleteFunc(spec.Ingress, func(rule api.IngressRule) bool { return uint(rule.HostPort) == hostPort })
+			before := len(spec.IngressRules)
+			spec.IngressRules = slices.DeleteFunc(spec.IngressRules, func(rule api.IngressRule) bool { return uint(rule.HostPort) == hostPort })
 
-			if len(spec.Ingress) == before {
+			if len(spec.IngressRules) == before {
 				return fmt.Errorf("no ingress listens on host port %d", hostPort)
 			}
 		}
 
 		for _, s := range updateAddIngress {
-			rule, err := parseIngress(s)
+			rule, err := api.ParseIngressRule(s)
 			if err != nil {
 				return err
 			}
 
-			spec.Ingress = append(spec.Ingress, rule)
+			spec.IngressRules = append(spec.IngressRules, rule)
 		}
 
 		for _, to := range updateAllow {
-			spec.Egress = allow(spec.Egress, to)
+			spec.AllowEgress(to)
 		}
 
 		for _, to := range updateDeny {
-			spec.Egress = deny(spec.Egress, to)
+			spec.DenyEgress(to)
 		}
 
-		updated, err := client.Update(spec)
+		updated, err := c.Update(spec)
 		if err != nil {
 			return err
 		}

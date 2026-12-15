@@ -3,7 +3,7 @@ package cmd
 import (
 	"github.com/spf13/cobra"
 
-	"github.com/orianna-ai/network-namespace/internal/control"
+	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
 var execCmd = &cobra.Command{
@@ -12,7 +12,7 @@ var execCmd = &cobra.Command{
 	Long:  "Run a command in a running network namespace, on this terminal's stdin, stdout and stderr, in this directory, with this environment, and exit with its exit status. Signals to exec are passed on to the command.",
 	Args:  cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		code, err := control.NewClient(args[0]).Exec(args[1:])
+		code, err := client.New(args[0]).Exec(args[1:])
 		if err != nil {
 			return err
 		}

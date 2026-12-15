@@ -10,8 +10,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
-	"github.com/orianna-ai/network-namespace/internal/control"
-	"github.com/orianna-ai/network-namespace/internal/server"
+	"github.com/orianna-ai/network-namespace/internal/apiserver"
+	"github.com/orianna-ai/network-namespace/internal/daemon"
 )
 
 // serveCommand is the hidden command create runs in the background to serve a namespace.
@@ -30,13 +30,13 @@ var serveCmd = &cobra.Command{
 			return err
 		}
 
-		srv, err := server.Start(args[0], spec)
+		srv, err := daemon.Start(args[0], spec)
 		if err != nil {
 			return err
 		}
 		defer srv.Close()
 
-		closeAPI, err := control.Serve(args[0], srv)
+		closeAPI, err := apiserver.Serve(args[0], srv)
 		if err != nil {
 			return err
 		}

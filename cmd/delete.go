@@ -5,7 +5,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/orianna-ai/network-namespace/internal/control"
+	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
 var deleteCmd = &cobra.Command{
@@ -16,7 +16,7 @@ var deleteCmd = &cobra.Command{
 		var errs []error
 
 		for _, name := range args {
-			errs = append(errs, control.NewClient(name).Delete())
+			errs = append(errs, client.New(name).Delete())
 		}
 
 		return errors.Join(errs...)
