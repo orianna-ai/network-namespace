@@ -121,12 +121,12 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 }
 
 // Get describes the namespace.
-func (d *Daemon) Get() api.NetworkNamespace {
+func (d *Daemon) Get() api.Namespace {
 	d.mu.Lock()
 	spec := d.spec
 	d.mu.Unlock()
 
-	return api.NetworkNamespace{
+	return api.Namespace{
 		Name: d.name,
 		Spec: spec,
 		Status: &api.Status{

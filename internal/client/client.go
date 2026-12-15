@@ -40,14 +40,14 @@ func New(name string) *Client {
 }
 
 // Get describes the namespace.
-func (c *Client) Get() (api.NetworkNamespace, error) {
-	var namespace api.NetworkNamespace
+func (c *Client) Get() (api.Namespace, error) {
+	var namespace api.Namespace
 	return namespace, c.call(http.MethodGet, "/v1/namespace", nil, &namespace)
 }
 
 // Update changes the namespace's spec, and returns the namespace as it is then.
-func (c *Client) Update(spec api.Spec) (api.NetworkNamespace, error) {
-	var namespace api.NetworkNamespace
+func (c *Client) Update(spec api.Spec) (api.Namespace, error) {
+	var namespace api.Namespace
 	return namespace, c.call(http.MethodPut, "/v1/namespace/spec", spec, &namespace)
 }
 
@@ -163,13 +163,13 @@ func notRunning(name string, err error) error {
 }
 
 // List lists the namespaces running, by name, and removes what's left of ones that aren't.
-func List() ([]api.NetworkNamespace, error) {
+func List() ([]api.Namespace, error) {
 	paths, err := filepath.Glob(filepath.Join(api.Dir(), "*.sock"))
 	if err != nil {
 		return nil, err
 	}
 
-	namespaces := []api.NetworkNamespace{}
+	namespaces := []api.Namespace{}
 
 	for _, path := range paths {
 		name := strings.TrimSuffix(filepath.Base(path), ".sock")
@@ -190,7 +190,7 @@ func List() ([]api.NetworkNamespace, error) {
 		namespaces = append(namespaces, namespace)
 	}
 
-	slices.SortFunc(namespaces, func(a, b api.NetworkNamespace) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(namespaces, func(a, b api.Namespace) int { return strings.Compare(a.Name, b.Name) })
 
 	return namespaces, nil
 }

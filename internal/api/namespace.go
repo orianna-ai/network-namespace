@@ -9,8 +9,8 @@ import (
 	"regexp"
 )
 
-// NetworkNamespace is a network namespace.
-type NetworkNamespace struct {
+// Namespace is a network namespace.
+type Namespace struct {
 	// Name names the namespace on this host.
 	Name string `json:"name"`
 
@@ -33,15 +33,15 @@ func ValidateName(name string) error {
 	return nil
 }
 
-// DecodeNetworkNamespace decodes a namespace from JSON, refusing fields it doesn't know.
-func DecodeNetworkNamespace(r io.Reader) (NetworkNamespace, error) {
-	var namespace NetworkNamespace
+// DecodeNamespace decodes a namespace from JSON, refusing fields it doesn't know.
+func DecodeNamespace(r io.Reader) (Namespace, error) {
+	var namespace Namespace
 
 	decoder := json.NewDecoder(r)
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(&namespace); err != nil {
-		return NetworkNamespace{}, err
+		return Namespace{}, err
 	}
 
 	return namespace, nil
