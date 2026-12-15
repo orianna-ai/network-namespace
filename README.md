@@ -40,7 +40,7 @@ network-namespace run --ingress 32002:3000 --egress internet -- npm run dev &
   "name": "web",
   "spec": {
     "ingress_rules": [{"host_address": "0.0.0.0", "host_port": 32001, "port": 3000}],
-    "egress_rules": [{"to": "internet"}, {"to": "host"}],
+    "egress_rules": [{"internet": {}}, {"host": {}}],
     "docker": {"address": "198.18.0.2"},
     "subnet": "192.168.127.0/24",
     "mtu": 65520
@@ -60,7 +60,7 @@ the namespace is created. To script a change, edit the JSON and update from it, 
 flags:
 
 ```sh
-network-namespace get web | jq '.spec.egress_rules += [{"to": "host"}]' | network-namespace update web -f -
+network-namespace get web | jq '.spec.egress_rules += [{"host": {}}]' | network-namespace update web -f -
 network-namespace update web --remove-ingress 32001 --deny internet
 ```
 
@@ -73,12 +73,13 @@ with its connections. Nothing else reaches commands inside.
 
 ### Egress
 
-Egress is nothing unless a rule allows it:
+Egress is nothing unless a rule allows it. Each rule sets one kind of destination, so a kind can
+take options of its own later:
 
-| `to` | Commands inside reach |
+| Rule | Commands inside reach |
 |---|---|
-| `internet` | public addresses, and the host's DNS resolvers |
-| `host` | the host's `localhost`: at the gateway address, and at `127.0.0.1` on any port nothing inside listens on |
+| `{"internet": {}}` | public addresses, and the host's DNS resolvers |
+| `{"host": {}}` | the host's `localhost`: at the gateway address, and at `127.0.0.1` on any port nothing inside listens on |
 
 Private and link-local addresses, such as the pod network and the cloud's metadata server, are never
 reachable. A refused connection fails at once and is logged, once a minute for each destination, to

@@ -31,7 +31,7 @@ var listCmd = &cobra.Command{
 			}
 
 			for _, rule := range namespace.Spec.EgressRules {
-				egress = append(egress, rule.To)
+				egress = append(egress, rule.Kind())
 			}
 
 			fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n", namespace.Name, namespace.Status.Pid, namespace.Status.Address,

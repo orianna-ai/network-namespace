@@ -73,12 +73,21 @@ Ingress that stays keeps listening, with its connections, and egress applies to 
 			spec.IngressRules = append(spec.IngressRules, rule)
 		}
 
-		for _, to := range updateAllow {
-			spec.AllowEgress(to)
+		for _, kind := range updateAllow {
+			rule, err := api.ParseEgressRule(kind)
+			if err != nil {
+				return err
+			}
+
+			spec.AllowEgress(rule)
 		}
 
-		for _, to := range updateDeny {
-			spec.DenyEgress(to)
+		for _, kind := range updateDeny {
+			if _, err := api.ParseEgressRule(kind); err != nil {
+				return err
+			}
+
+			spec.DenyEgress(kind)
 		}
 
 		updated, err := c.Update(spec)

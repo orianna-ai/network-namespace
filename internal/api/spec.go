@@ -73,9 +73,9 @@ func (s Spec) Validate() error {
 		}
 	}
 
-	for _, rule := range s.EgressRules {
-		if rule.To != Internet && rule.To != Host {
-			errs = append(errs, fmt.Errorf("egress rule to %q: want %q or %q", rule.To, Internet, Host))
+	for i, rule := range s.EgressRules {
+		if rule.Kind() == "" {
+			errs = append(errs, fmt.Errorf("egress rule %d: set exactly one of %q or %q", i, Internet, Host))
 		}
 	}
 
@@ -95,19 +95,19 @@ func (s Spec) Validate() error {
 	return errors.Join(errs...)
 }
 
-// AllowsEgress reports whether an egress rule allows `to`.
-func (s Spec) AllowsEgress(to string) bool {
-	return slices.ContainsFunc(s.EgressRules, func(rule EgressRule) bool { return rule.To == to })
+// AllowsEgress reports whether an egress rule of the kind `kind` is in the spec.
+func (s Spec) AllowsEgress(kind string) bool {
+	return slices.ContainsFunc(s.EgressRules, func(rule EgressRule) bool { return rule.Kind() == kind })
 }
 
-// AllowEgress adds an egress rule to `to`, if there isn't one.
-func (s *Spec) AllowEgress(to string) {
-	if !s.AllowsEgress(to) {
-		s.EgressRules = append(s.EgressRules, EgressRule{To: to})
+// AllowEgress adds `rule`, unless the spec has a rule of its kind.
+func (s *Spec) AllowEgress(rule EgressRule) {
+	if !s.AllowsEgress(rule.Kind()) {
+		s.EgressRules = append(s.EgressRules, rule)
 	}
 }
 
-// DenyEgress removes the egress rules to `to`.
-func (s *Spec) DenyEgress(to string) {
-	s.EgressRules = slices.DeleteFunc(s.EgressRules, func(rule EgressRule) bool { return rule.To == to })
+// DenyEgress removes the egress rules of the kind `kind`.
+func (s *Spec) DenyEgress(kind string) {
+	s.EgressRules = slices.DeleteFunc(s.EgressRules, func(rule EgressRule) bool { return rule.Kind() == kind })
 }

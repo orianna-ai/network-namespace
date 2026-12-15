@@ -59,8 +59,13 @@ func (f *specFlags) spec(name string) (api.Spec, error) {
 		spec.IngressRules = append(spec.IngressRules, rule)
 	}
 
-	for _, to := range f.egress {
-		spec.AllowEgress(to)
+	for _, kind := range f.egress {
+		rule, err := api.ParseEgressRule(kind)
+		if err != nil {
+			return api.Spec{}, err
+		}
+
+		spec.AllowEgress(rule)
 	}
 
 	if f.dockerAddress != "" {
