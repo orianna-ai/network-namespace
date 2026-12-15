@@ -11,235 +11,227 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/orianna-ai/network-namespace/internal/control"
 	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
+	"github.com/orianna-ai/network-namespace/internal/egress"
 	"github.com/orianna-ai/network-namespace/internal/forward"
 	"github.com/orianna-ai/network-namespace/internal/namespace"
 	"github.com/orianna-ai/network-namespace/internal/netstack"
 	"github.com/orianna-ai/network-namespace/internal/procnet"
 )
 
-var runFlags struct {
-	name           string
-	publish        []string
-	mirror         []uint
-	mirrorAll      bool
-	docker         bool
-	dockerAddress  string
-	dockerUpstream string
-	subnet         string
-	mtu            int
-}
+var (
+	runName           string
+	runIngress        []string
+	runEgress         []string
+	runDocker         bool
+	runDockerAddress  string
+	runDockerUpstream string
+	runSubnet         string
+	runMTU            int
+)
 
 var runCmd = &cobra.Command{
-	Use:   "run [flags] -- command [args...]",
+	Use:   "run [--name NAME] [--ingress RULE...] [--egress internet,host] -- COMMAND [ARG...]",
 	Short: "Run a command in its own network namespace",
-	Long: `Run a command in its own network namespace, and exit with its exit code.
+	Long: `Run a command in its own network namespace, with a private localhost, and exit with its exit status.
 
-The command gets a private localhost and reaches the internet through a user-space TCP/IP stack.
-The host's own localhost is at the namespace's gateway address. Nothing reaches the command from
-outside unless it's published (--publish, or the publish command while it runs), and the command
-reaches the host's ports on localhost only where they're mirrored (--mirror).
+Ingress rules carry a host port to a port inside, as [[host_address:]host_port:]port. Nothing else reaches the command.
 
-While it runs, the namespace serves its API on a socket named after --name, which the ports,
-publish, unpublish and status commands use.`,
-	Example: `  # serve a dev server on the host's port 32000
-  network-namespace run --name preview-1 --publish 32000:3000 -- npm run dev
+Egress decides what the command reaches, and is nothing unless allowed:
+  internet  public addresses, and the host's DNS resolvers
+  host      the host's localhost: a connection to 127.0.0.1 inside reaches the host when nothing inside listens on its port, and the namespace's gateway address always does
+Private and link-local addresses, like the pod network and the cloud's metadata server, are never reachable.
 
-  # keep the host's build cache reachable at localhost:12321, and give containers their own ports
-  network-namespace run --name phone-2 --mirror 12321 --docker --docker-address 198.18.0.2 -- ./boot.sh`,
+While it runs, the namespace serves the ingress and status commands under --name.`,
+	Example: `  # two dev servers on port 3000, on host ports 32001 and 32002
+  network-namespace run --name a --ingress 32001:3000 --egress internet -- npm run dev
+  network-namespace run --name b --ingress 32002:3000 --egress internet -- npm run dev
+
+  # reach the host's database at localhost:5432, and give containers their own ports
+  network-namespace run --name c --egress internet,host --docker --docker-address 198.18.0.2 -- ./boot.sh`,
 	Args: cobra.MinimumNArgs(1),
-	RunE: run,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runNamespace(args)
+	},
 }
 
 func init() {
-	flags := runCmd.Flags()
-	flags.StringVar(&runFlags.name, "name", "", "name for the namespace's API socket (default: the process id)")
-	flags.StringArrayVarP(&runFlags.publish, "publish", "p", nil,
-		"publish a port inside on the host, as [[host_address:]host_port:]port; repeatable")
-	flags.UintSliceVar(&runFlags.mirror, "mirror", nil, "a host port to reach at the same port on localhost inside; repeatable")
-	flags.BoolVar(&runFlags.mirrorAll, "mirror-all", false, "mirror every host port listening on loopback or a wildcard address")
-	flags.BoolVar(&runFlags.docker, "docker", false, "serve DOCKER_HOST inside, publishing containers' ports on --docker-address")
-	flags.StringVar(&runFlags.dockerAddress, "docker-address", "", "the namespace's own host address for containers' ports, with --docker")
-	flags.StringVar(&runFlags.dockerUpstream, "docker-upstream", "127.0.0.1:2375", "the Docker daemon, with --docker")
-	flags.StringVar(&runFlags.subnet, "subnet", "192.168.127.0/24", "the subnet between the namespace and its gateway")
-	flags.IntVar(&runFlags.mtu, "mtu", 65520, "the namespace's MTU")
-	flags.SetInterspersed(false)
 	rootCmd.AddCommand(runCmd)
+
+	flags := runCmd.Flags()
+	flags.SetInterspersed(false)
+	flags.StringVar(&runName, "name", "", "name to serve ingress and status under (default: the process id)")
+	flags.StringArrayVar(&runIngress, "ingress", nil, "carry a host port to a port inside, as [[host_address:]host_port:]port, repeated for each one")
+	flags.StringSliceVar(&runEgress, "egress", nil, "what the command may reach: internet, host, or both")
+	flags.BoolVar(&runDocker, "docker", false, "serve DOCKER_HOST inside, publishing containers' ports on --docker-address and carrying them in")
+	flags.StringVar(&runDockerAddress, "docker-address", "", "the namespace's own host address for its containers' ports, with --docker")
+	flags.StringVar(&runDockerUpstream, "docker-upstream", "127.0.0.1:2375", "the Docker daemon, with --docker")
+	flags.StringVar(&runSubnet, "subnet", "192.168.127.0/24", "the subnet between the namespace and its gateway")
+	flags.IntVar(&runMTU, "mtu", 65520, "the namespace's MTU")
 }
 
-type publishSpec struct {
-	hostAddress string
-	hostPort    uint16
-	port        uint16
-}
-
-func parsePublish(spec string) (publishSpec, error) {
-	parts := strings.Split(spec, ":")
-	var p publishSpec
-	var err error
-	parse := func(s string) uint16 {
-		n, e := strconv.ParseUint(s, 10, 16)
-		if e != nil && err == nil {
-			err = fmt.Errorf("bad port %q in %q", s, spec)
-		}
-		return uint16(n)
-	}
-	switch len(parts) {
-	case 1:
-		p.port = parse(parts[0])
-		p.hostPort = p.port
-	case 2:
-		p.hostPort, p.port = parse(parts[0]), parse(parts[1])
-	case 3:
-		p.hostAddress, p.hostPort, p.port = parts[0], parse(parts[1]), parse(parts[2])
-	default:
-		return p, fmt.Errorf("bad publication %q: want [[host_address:]host_port:]port", spec)
-	}
-	return p, err
-}
-
-func run(cmd *cobra.Command, args []string) error {
+// runNamespace runs `args` in a new namespace and returns its exit status as an exitError.
+func runNamespace(args []string) error {
 	log.SetFlags(0)
 	log.SetPrefix("network-namespace: ")
 
-	subnet, err := netip.ParsePrefix(runFlags.subnet)
-	if err != nil || !subnet.Addr().Is4() || subnet.Bits() > 30 {
-		return fmt.Errorf("bad --subnet %q: want an IPv4 subnet of at least 4 addresses", runFlags.subnet)
+	subnet, err := netip.ParsePrefix(runSubnet)
+	if err != nil || !subnet.Addr().Is4() || subnet.Bits() > 29 {
+		return fmt.Errorf("%q isn't an IPv4 subnet of at least 8 addresses", runSubnet)
 	}
+
 	subnet = subnet.Masked()
 	gateway := subnet.Addr().Next()
 	address := gateway.Next()
+	localhost := address.Next()
 
-	var publications []publishSpec
-	for _, spec := range runFlags.publish {
-		p, err := parsePublish(spec)
+	var ingress []control.IngressRequest
+
+	for _, spec := range runIngress {
+		request, err := parseIngress(spec)
 		if err != nil {
 			return err
 		}
-		publications = append(publications, p)
+
+		ingress = append(ingress, request)
 	}
 
-	var dockerAddress netip.Addr
-	if runFlags.docker {
-		if dockerAddress, err = netip.ParseAddr(runFlags.dockerAddress); err != nil {
-			return fmt.Errorf("--docker needs --docker-address, the namespace's own address on the host: %v", err)
+	policy := egress.Policy{Gateway: gateway, Localhost: localhost, Resolvers: egress.Resolvers("/etc/resolv.conf")}
+
+	for _, destination := range runEgress {
+		switch destination {
+		case egress.Internet:
+			policy.Internet = true
+		case egress.Host:
+			policy.Host = true
+		default:
+			return fmt.Errorf("--egress %q isn't internet or host", destination)
 		}
 	}
 
-	name := runFlags.name
+	var dockerAddress netip.Addr
+	if runDocker {
+		if dockerAddress, err = netip.ParseAddr(runDockerAddress); err != nil {
+			return fmt.Errorf("--docker needs --docker-address, the namespace's own address on the host: %w", err)
+		}
+	}
+
+	name := runName
 	if name == "" {
 		name = strconv.Itoa(os.Getpid())
 	}
 
-	dir, _ := os.Getwd()
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+
+	var fallback netip.Addr
+	if policy.Host {
+		fallback = localhost
+	}
+
 	ns, err := namespace.Start(namespace.Options{
-		Command: args,
-		Dir:     dir,
-		Address: netip.PrefixFrom(address, subnet.Bits()),
-		Gateway: gateway,
-		MTU:     runFlags.mtu,
+		Command:  args,
+		Dir:      dir,
+		Address:  netip.PrefixFrom(address, subnet.Bits()),
+		Gateway:  gateway,
+		MTU:      runMTU,
+		Fallback: fallback,
 	})
 	if err != nil {
 		return err
 	}
+
 	fail := func(err error) error {
 		_ = ns.Signal(syscall.SIGKILL)
 		<-ns.Done()
+
 		return err
 	}
 
 	tap, err := ns.Tap()
 	if err != nil {
-		return fail(fmt.Errorf("take the TAP device: %w", err))
+		return fail(fmt.Errorf("failed to take the TAP device: %w", err))
 	}
+
 	stack, err := netstack.Start(tap, netstack.Config{
-		Gateway: netip.PrefixFrom(gateway, subnet.Bits()),
-		MTU:     uint32(runFlags.mtu),
+		Gateway:   netip.PrefixFrom(gateway, subnet.Bits()),
+		Addresses: []netip.Addr{localhost},
+		MTU:       uint32(runMTU),
+		Dial:      (&dialer{policy: policy, ns: ns}).dial,
 	})
 	if err != nil {
-		return fail(fmt.Errorf("start the network stack: %w", err))
+		return fail(fmt.Errorf("failed to start the network stack: %w", err))
 	}
 	defer stack.Close()
 
-	publisher := forward.NewPublisher(ns)
-	for _, p := range publications {
-		if _, err := publisher.Publish(p.hostAddress, p.hostPort, p.port); err != nil {
-			return fail(fmt.Errorf("publish %d: %w", p.port, err))
+	b := &backend{
+		name:     name,
+		ns:       ns,
+		address:  address,
+		egress:   runEgress,
+		forwards: forward.NewForwards(ns),
+		reverses: forward.NewReverses(ns),
+	}
+
+	for _, request := range ingress {
+		if _, err := b.AddIngress(request); err != nil {
+			return fail(fmt.Errorf("failed to carry host port %d in: %w", request.HostPort, err))
 		}
 	}
 
-	inwards := forward.NewInwards(ns)
 	env := commandEnv(name, gateway)
 
-	if runFlags.docker {
+	if runDocker {
 		listener, err := ns.Listen("127.0.0.1:2375")
 		if err != nil {
-			return fail(fmt.Errorf("listen for Docker inside: %w", err))
+			return fail(fmt.Errorf("failed to listen for Docker inside: %w", err))
 		}
-		proxy := &dockerproxy.Proxy{Address: dockerAddress, Upstream: runFlags.dockerUpstream, Forwarder: inwards}
+
+		b.docker = true
+		proxy := &dockerproxy.Proxy{Address: dockerAddress, Upstream: runDockerUpstream, Reverses: b.reverses}
+
 		go func() { log.Printf("docker proxy: %v", proxy.Serve(listener)) }()
+
 		env = setEnv(env, "DOCKER_HOST", "tcp://127.0.0.1:2375")
 	}
 
-	stop := make(chan struct{})
-	defer close(stop)
-	if runFlags.mirrorAll || len(runFlags.mirror) > 0 {
-		mirror := &forward.Mirror{All: runFlags.mirrorAll, Ports: map[uint16]bool{}, Proc: "/proc/self/net"}
-		for _, port := range runFlags.mirror {
-			if port == 0 || port > 65535 {
-				return fail(fmt.Errorf("bad --mirror port %d", port))
-			}
-			mirror.Ports[uint16(port)] = true
-		}
-		mirror.Exclude = func() map[uint16]bool {
-			excluded := publisher.HostPorts()
-			if runFlags.docker {
-				if _, port, err := net.SplitHostPort(runFlags.dockerUpstream); err == nil {
-					n, _ := strconv.ParseUint(port, 10, 16)
-					excluded[uint16(n)] = true
-				}
-			}
-			return excluded
-		}
-		// Mirror once before the command starts, so the ports are there from its first moment.
-		mirror.Sync(inwards)
-		go mirror.Run(inwards, stop)
-	}
-
-	closeAPI, err := control.Serve(control.SocketPath(name), &backend{
-		name: name, ns: ns, address: address, publisher: publisher, inwards: inwards,
-	})
+	closeAPI, err := control.Serve(control.SocketPath(name), b)
 	if err != nil {
 		return fail(err)
 	}
 	defer closeAPI()
 
 	if err := ns.Run(env); err != nil {
-		return fail(fmt.Errorf("start %s: %w", args[0], err))
+		return fail(fmt.Errorf("failed to start %s: %w", args[0], err))
 	}
 
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+
 	for {
 		select {
 		case sig := <-signals:
 			_ = ns.Signal(sig)
 		case <-ns.Done():
-			closeAPI()
-			os.Exit(ns.ExitCode())
+			return &exitError{code: ns.ExitCode()}
 		}
 	}
 }
 
 // commandEnv is the command's environment: the caller's, naming the namespace, with a DOCKER_HOST
-// on the host's loopback moved to the gateway, where the host's loopback is.
+// on the host's loopback moved to `gateway`, where the host's loopback is.
 func commandEnv(name string, gateway netip.Addr) []string {
 	env := setEnv(os.Environ(), "NETWORK_NAMESPACE", name)
+
 	if dockerHost, ok := os.LookupEnv("DOCKER_HOST"); ok {
 		if u, err := url.Parse(dockerHost); err == nil && u.Scheme == "tcp" {
 			if ip, err := netip.ParseAddr(u.Hostname()); (err == nil && ip.IsLoopback()) || u.Hostname() == "localhost" {
@@ -248,66 +240,126 @@ func commandEnv(name string, gateway netip.Addr) []string {
 			}
 		}
 	}
+
 	return env
 }
 
-func setEnv(env []string, key, value string) []string {
+// setEnv sets `key` to `value` in `env`.
+func setEnv(env []string, key string, value string) []string {
 	var result []string
+
 	for _, kv := range env {
 		if !strings.HasPrefix(kv, key+"=") {
 			result = append(result, kv)
 		}
 	}
+
 	return append(result, key+"="+value)
 }
 
+// dialer opens the connections the command opens out of the namespace, as the policy allows.
+type dialer struct {
+	policy egress.Policy
+	ns     *namespace.Namespace
+	denied sync.Map
+}
+
+func (d *dialer) dial(network string, destination netip.AddrPort) (net.Conn, error) {
+	target, err := d.policy.Target(destination)
+	if err != nil {
+		// Log each refused destination once a minute.
+		last, _ := d.denied.Load(destination)
+		if last, ok := last.(time.Time); !ok || time.Since(last) > time.Minute {
+			d.denied.Store(destination, time.Now())
+			log.Printf("refused a connection: %v", err)
+		}
+
+		return nil, err
+	}
+
+	// A connection to 127.0.0.1 inside comes here when the helper hadn't seen anything listen on
+	// its port. Something may have started to since, and comes first.
+	if network == "tcp" && destination.Addr() == d.policy.Localhost && d.listeningInside(destination.Port()) {
+		return d.ns.Dial(destination.Port())
+	}
+
+	return net.DialTimeout(network, target.String(), 10*time.Second)
+}
+
+// listeningInside reports whether something listens on `port` at 127.0.0.1 or a wildcard address
+// inside the namespace.
+func (d *dialer) listeningInside(port uint16) bool {
+	listeners, err := d.ns.Listeners()
+	if err != nil {
+		return false
+	}
+
+	for _, l := range listeners {
+		if l.Port == port && (l.Address.IsUnspecified() || l.Address == netip.AddrFrom4([4]byte{127, 0, 0, 1})) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// backend serves a running namespace's API.
 type backend struct {
-	name      string
-	ns        *namespace.Namespace
-	address   netip.Addr
-	publisher *forward.Publisher
-	inwards   *forward.Inwards
+	name     string
+	ns       *namespace.Namespace
+	address  netip.Addr
+	egress   []string
+	forwards *forward.Forwards
+	reverses *forward.Reverses
+	docker   bool
 }
 
 func (b *backend) Status() control.Status {
 	return control.Status{
-		Name:         b.name,
-		Pid:          b.ns.Pid(),
-		Address:      b.address.String(),
-		Publications: b.publisher.Publications(),
-		Forwards:     b.inwards.Forwards(),
+		Name:      b.name,
+		Pid:       b.ns.Pid(),
+		Address:   b.address.String(),
+		Egress:    b.egress,
+		Ingress:   b.forwards.List(),
+		Listening: b.listening(),
 	}
 }
 
-func (b *backend) Ports() ([]uint16, error) {
+// listening lists the ports the command listens on inside, leaving out the namespace's own.
+func (b *backend) listening() []uint16 {
 	listeners, err := b.ns.Listeners()
 	if err != nil {
-		return nil, err
+		return nil
 	}
-	// Leave out what this process listens on inside: mirrors and container forwards.
+
 	ours := map[uint16]bool{}
-	for _, f := range b.inwards.Forwards() {
-		ours[f.Port] = true
+	for _, r := range b.reverses.List() {
+		ours[r.Port] = true
 	}
-	if runFlags.docker {
+
+	if b.docker {
 		ours[2375] = true
 	}
-	var mine []procnet.Listener
+
+	var theirs []procnet.Listener
+
 	for _, l := range listeners {
 		if !ours[l.Port] {
-			mine = append(mine, l)
+			theirs = append(theirs, l)
 		}
 	}
-	return procnet.Ports(mine), nil
+
+	return procnet.Ports(theirs)
 }
 
-func (b *backend) Publish(request control.PublishRequest) (forward.Publication, error) {
+func (b *backend) AddIngress(request control.IngressRequest) (forward.Forward, error) {
 	if request.Port == 0 {
-		return forward.Publication{}, errors.New("no port to publish")
+		return forward.Forward{}, errors.New("no port to carry the host port to")
 	}
-	return b.publisher.Publish(request.HostAddress, request.HostPort, request.Port)
+
+	return b.forwards.Add(request.HostAddress, request.HostPort, request.Port)
 }
 
-func (b *backend) Unpublish(hostPort uint16) error {
-	return b.publisher.Unpublish(hostPort)
+func (b *backend) RemoveIngress(hostPort uint16) error {
+	return b.forwards.Remove(hostPort)
 }

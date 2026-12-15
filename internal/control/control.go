@@ -18,31 +18,26 @@ import (
 
 // Status describes a running namespace.
 type Status struct {
-	Name         string                `json:"name"`
-	Pid          int                   `json:"pid"`
-	Address      string                `json:"address"`
-	Publications []forward.Publication `json:"publications"`
-	Forwards     []forward.Inward      `json:"forwards"`
+	Name      string            `json:"name"`
+	Pid       int               `json:"pid"`
+	Address   string            `json:"address"`
+	Egress    []string          `json:"egress"`
+	Ingress   []forward.Forward `json:"ingress"`
+	Listening []uint16          `json:"listening"`
 }
 
-// PublishRequest asks for a host port that reaches Port inside the namespace.
-type PublishRequest struct {
+// IngressRequest asks for a host port that reaches Port inside the namespace.
+type IngressRequest struct {
 	HostAddress string `json:"host_address,omitempty"`
 	HostPort    uint16 `json:"host_port,omitempty"`
 	Port        uint16 `json:"port"`
 }
 
-// Ports lists the ports listening inside the namespace.
-type Ports struct {
-	Ports []uint16 `json:"ports"`
-}
-
 // Backend is what the API serves.
 type Backend interface {
 	Status() Status
-	Ports() ([]uint16, error)
-	Publish(PublishRequest) (forward.Publication, error)
-	Unpublish(hostPort uint16) error
+	AddIngress(IngressRequest) (forward.Forward, error)
+	RemoveIngress(hostPort uint16) error
 }
 
 // SocketPath is where the namespace called name serves its API.
@@ -74,26 +69,25 @@ func Serve(path string, backend Backend) (func(), error) {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, backend.Status(), nil)
 	})
-	mux.HandleFunc("GET /v1/ports", func(w http.ResponseWriter, r *http.Request) {
-		ports, err := backend.Ports()
-		reply(w, Ports{Ports: ports}, err)
+	mux.HandleFunc("GET /v1/ingress", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, backend.Status().Ingress, nil)
 	})
-	mux.HandleFunc("POST /v1/publications", func(w http.ResponseWriter, r *http.Request) {
-		var request PublishRequest
+	mux.HandleFunc("POST /v1/ingress", func(w http.ResponseWriter, r *http.Request) {
+		var request IngressRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		publication, err := backend.Publish(request)
-		reply(w, publication, err)
+		ingress, err := backend.AddIngress(request)
+		reply(w, ingress, err)
 	})
-	mux.HandleFunc("DELETE /v1/publications/{host_port}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /v1/ingress/{host_port}", func(w http.ResponseWriter, r *http.Request) {
 		hostPort, err := strconv.ParseUint(r.PathValue("host_port"), 10, 16)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		reply(w, struct{}{}, backend.Unpublish(uint16(hostPort)))
+		reply(w, struct{}{}, backend.RemoveIngress(uint16(hostPort)))
 	})
 
 	server := &http.Server{Handler: mux}
@@ -135,21 +129,21 @@ func (c *Client) Status() (Status, error) {
 	return status, c.call(http.MethodGet, "/v1/status", nil, &status)
 }
 
-// Ports lists the ports listening inside the namespace.
-func (c *Client) Ports() ([]uint16, error) {
-	var ports Ports
-	return ports.Ports, c.call(http.MethodGet, "/v1/ports", nil, &ports)
+// Ingress lists the ingress rules.
+func (c *Client) Ingress() ([]forward.Forward, error) {
+	var ingress []forward.Forward
+	return ingress, c.call(http.MethodGet, "/v1/ingress", nil, &ingress)
 }
 
-// Publish adds a publication.
-func (c *Client) Publish(request PublishRequest) (forward.Publication, error) {
-	var publication forward.Publication
-	return publication, c.call(http.MethodPost, "/v1/publications", request, &publication)
+// AddIngress adds an ingress rule.
+func (c *Client) AddIngress(request IngressRequest) (forward.Forward, error) {
+	var f forward.Forward
+	return f, c.call(http.MethodPost, "/v1/ingress", request, &f)
 }
 
-// Unpublish removes the publication on hostPort.
-func (c *Client) Unpublish(hostPort uint16) error {
-	return c.call(http.MethodDelete, "/v1/publications/"+strconv.Itoa(int(hostPort)), nil, nil)
+// RemoveIngress removes the ingress rule on `hostPort`.
+func (c *Client) RemoveIngress(hostPort uint16) error {
+	return c.call(http.MethodDelete, "/v1/ingress/"+strconv.Itoa(int(hostPort)), nil, nil)
 }
 
 func (c *Client) call(method, path string, body, result any) error {
