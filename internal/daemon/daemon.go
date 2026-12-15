@@ -36,8 +36,7 @@ type Daemon struct {
 	forwarder        *portforward.Forwarder
 	routes           []api.Route
 	docker           *dockerproxy.Proxy
-	dockerEndpoint   api.DockerEndpoint
-	dockerPort       uint16
+	dockerRoute      api.ToDocker
 	reverseForwarder *portforward.ReverseForwarder
 	policy           atomic.Pointer[egress.Policy]
 	denied           sync.Map
@@ -150,11 +149,11 @@ func (d *Daemon) Update(spec api.Spec) error {
 
 	var mappings []portforward.Mapping
 	for _, route := range spec.Routes {
-		if route.Inbound() {
+		if route.FromHost != nil {
 			mappings = append(mappings, portforward.Mapping{
-				HostIP:        route.From.Host.IP,
-				HostPort:      route.From.Host.Port,
-				NamespacePort: route.To.Namespace.Port,
+				HostIP:        route.FromHost.HostIP,
+				HostPort:      route.FromHost.HostPort,
+				NamespacePort: route.FromHost.Port,
 			})
 		}
 	}
@@ -166,16 +165,16 @@ func (d *Daemon) Update(spec api.Spec) error {
 
 	routes := make([]api.Route, len(spec.Routes))
 	for i, route := range spec.Routes {
-		if route.Inbound() {
-			host := *route.From.Host
-			host.IP, host.Port = listening[0].HostIP, listening[0].HostPort
-			route.From.Host, listening = &host, listening[1:]
+		if route.FromHost != nil {
+			from := *route.FromHost
+			from.HostIP, from.HostPort = listening[0].HostIP, listening[0].HostPort
+			route.FromHost, listening = &from, listening[1:]
 		}
 
 		routes[i] = route
 	}
 
-	if host := spec.HasRouteTo(api.KindHost); host != d.fallback {
+	if host := spec.HasRoute(api.KindToHost); host != d.fallback {
 		if err := d.ns.SetFallback(host); err != nil {
 			return fmt.Errorf("turn the localhost fallback %s: %w", onOff(host), err)
 		}
@@ -196,34 +195,34 @@ func (d *Daemon) Update(spec api.Spec) error {
 	return nil
 }
 
-// setDocker serves the Docker API inside for `endpoint` on `port`, or stops serving it if `endpoint` is
-// nil. A proxy that stays the same keeps serving.
-func (d *Daemon) setDocker(endpoint *api.DockerEndpoint, port uint16) error {
-	if endpoint != nil && d.docker != nil && *endpoint == d.dockerEndpoint && port == d.dockerPort {
+// setDocker serves the Docker API inside as `route` says, or stops serving it if `route` is nil. A
+// proxy that stays the same keeps serving.
+func (d *Daemon) setDocker(route *api.ToDocker) error {
+	if route != nil && d.docker != nil && *route == d.dockerRoute {
 		return nil
 	}
 
 	if d.docker != nil {
 		d.docker.Close()
-		d.docker, d.dockerEndpoint, d.dockerPort = nil, api.DockerEndpoint{}, 0
+		d.docker, d.dockerRoute = nil, api.ToDocker{}
 	}
 
-	if endpoint == nil {
+	if route == nil {
 		return nil
 	}
 
-	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", port))
+	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.Port))
 	if err != nil {
 		return fmt.Errorf("listen for Docker inside: %w", err)
 	}
 
 	d.docker = &dockerproxy.Proxy{
-		Address:          netip.MustParseAddr(endpoint.Address),
-		Upstream:         endpoint.Upstream,
+		Address:          netip.MustParseAddr(route.Address),
+		Upstream:         route.Upstream,
 		ReverseForwarder: d.reverseForwarder,
 	}
 	d.docker.Start(listener)
-	d.dockerEndpoint, d.dockerPort = *endpoint, port
+	d.dockerRoute = *route
 
 	return nil
 }
@@ -250,14 +249,14 @@ func (d *Daemon) fixed(spec api.Spec) error {
 // Exec starts `command` inside, with `env` naming the namespace, in `dir`, on `stdio`.
 func (d *Daemon) Exec(command, env []string, dir string, stdio [3]*os.File) (*netns.Process, error) {
 	d.mu.Lock()
-	dockerPort := d.dockerPort
+	dockerPort := d.dockerRoute.Port
 	d.mu.Unlock()
 
 	return d.ns.Exec(command, d.env(env, dockerPort), dir, stdio)
 }
 
 // env is a command's environment inside: `env`, naming the namespace, with DOCKER_HOST served
-// inside on `dockerPort` with egress to Docker, or moved from the host's loopback to the gateway
+// inside on `dockerPort` with a route to Docker, or moved from the host's loopback to the gateway
 // without.
 func (d *Daemon) env(env []string, dockerPort uint16) []string {
 	env = setEnv(env, "NETWORK_NAMESPACE", d.name)
@@ -368,8 +367,8 @@ func (d *Daemon) listening() []uint16 {
 	}
 
 	d.mu.Lock()
-	if d.dockerPort != 0 {
-		ours[d.dockerPort] = true
+	if d.dockerRoute.Port != 0 {
+		ours[d.dockerRoute.Port] = true
 	}
 	d.mu.Unlock()
 

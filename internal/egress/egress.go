@@ -15,7 +15,8 @@ import (
 
 // Policy is where a namespace's command may connect.
 type Policy struct {
-	// Routes are the namespace's routes; those out of it decide where commands may connect.
+	// Routes are the namespace's routes; those to the internet and the host decide where commands
+	// may connect.
 	Routes []api.Route
 
 	// Gateway is the namespace's gateway address, and Localhost the address the namespace sends
@@ -50,7 +51,7 @@ func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 		return netip.AddrPortFrom(loopback, port), nil
 
 	case destination.Port() == 53 && slices.Contains(p.Resolvers, address):
-		if !slices.ContainsFunc(p.Routes, func(route api.Route) bool { return route.Outbound() && route.To.Internet != nil }) {
+		if !slices.ContainsFunc(p.Routes, func(route api.Route) bool { return route.ToInternet != nil }) {
 			return netip.AddrPort{}, fmt.Errorf("%s is a DNS resolver, which needs a route to the internet", destination)
 		}
 
@@ -71,12 +72,12 @@ func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 // hostPort is the host port a route to the host carries `port` inside to, if one does.
 func (p Policy) hostPort(port uint16) (uint16, bool) {
 	for _, route := range p.Routes {
-		if !route.Outbound() || route.To.Host == nil {
+		if route.ToHost == nil {
 			continue
 		}
 
-		if inside := route.From.Namespace.Port; inside == 0 || inside == port {
-			return cmp.Or(route.To.Host.Port, port), true
+		if route.ToHost.Port == 0 || route.ToHost.Port == port {
+			return cmp.Or(route.ToHost.HostPort, port), true
 		}
 	}
 
@@ -86,7 +87,7 @@ func (p Policy) hostPort(port uint16) (uint16, bool) {
 // internetPort reports whether a route to the internet reaches `port`.
 func (p Policy) internetPort(port uint16) bool {
 	return slices.ContainsFunc(p.Routes, func(route api.Route) bool {
-		return route.Outbound() && route.To.Internet != nil && (route.To.Internet.Port == 0 || route.To.Internet.Port == port)
+		return route.ToInternet != nil && (route.ToInternet.Port == 0 || route.ToInternet.Port == port)
 	})
 }
 

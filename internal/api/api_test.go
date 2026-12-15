@@ -8,17 +8,17 @@ func TestParseRoutes(t *testing.T) {
 		s       string
 		want    string
 	}{
-		{true, "3000", "host:3000->namespace:3000"},
-		{true, "0:3000", "host->namespace:3000"},
-		{true, "127.0.0.1:32001:3000", "host:127.0.0.1:32001->namespace:3000"},
+		{true, "3000", "in 3000:3000"},
+		{true, "0:3000", "in 0:3000"},
+		{true, "127.0.0.1:32001:3000", "in 127.0.0.1:32001:3000"},
 		{true, "32001:0", ""},
 		{true, "a:b:c:d", ""},
-		{false, "internet", "namespace->internet"},
-		{false, "internet:443", "namespace->internet:443"},
-		{false, "host", "namespace->host"},
-		{false, "host:5432", "namespace:5432->host"},
-		{false, "host:15432:5432", "namespace:5432->host:15432"},
-		{false, "docker:127.0.0.2", "namespace->docker:127.0.0.2"},
+		{false, "internet", "out internet"},
+		{false, "internet:443", "out internet:443"},
+		{false, "host", "out host"},
+		{false, "host:5432", "out host:5432"},
+		{false, "host:15432:5432", "out host:15432:5432"},
+		{false, "docker:127.0.0.2", "out docker:127.0.0.2"},
 		{false, "docker", ""},
 		{false, "everywhere", ""},
 	}
@@ -55,16 +55,17 @@ func TestValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	docker, port := valid.Docker()
-	if docker == nil || docker.Upstream != DefaultDockerUpstream || port != DefaultDockerPort {
-		t.Errorf("Docker() = %+v, %d", docker, port)
+	docker := valid.Docker()
+	if docker == nil || docker.Upstream != DefaultDockerUpstream || docker.Port != DefaultDockerPort {
+		t.Errorf("Docker() = %+v", docker)
 	}
 
 	invalid := map[string]Route{
-		"internet to the namespace": {From: Endpoint{Internet: &InternetEndpoint{}}, To: Endpoint{Namespace: &NamespaceEndpoint{Port: 80}}},
-		"two kinds at one end":      {From: Endpoint{Namespace: &NamespaceEndpoint{}, Host: &HostEndpoint{}}, To: Endpoint{Internet: &InternetEndpoint{}}},
-		"no port inside":            {From: Endpoint{Host: &HostEndpoint{Port: 80}}, To: Endpoint{Namespace: &NamespaceEndpoint{}}},
-		"a host port from any port": {From: Endpoint{Namespace: &NamespaceEndpoint{}}, To: Endpoint{Host: &HostEndpoint{Port: 80}}},
+		"no kind":                   {},
+		"two kinds":                 {ToInternet: &ToInternet{}, ToHost: &ToHost{}},
+		"no port inside":            {FromHost: &FromHost{HostPort: 80}},
+		"a host port from any port": {ToHost: &ToHost{HostPort: 80}},
+		"a bad docker address":      {ToDocker: &ToDocker{Address: "nowhere"}},
 	}
 	for name, route := range invalid {
 		if (Spec{Routes: []Route{route}}).Validate() == nil {
@@ -78,8 +79,8 @@ func TestValidate(t *testing.T) {
 
 	spec := Spec{Routes: []Route{parse("internet"), parse("host")}}
 	spec.AddRoute(parse("host"))
-	spec.RemoveRoutesTo(KindHost)
-	if len(spec.Routes) != 1 || spec.HasRouteTo(KindHost) || !spec.HasRouteTo(KindInternet) {
+	spec.RemoveRoutes(KindToHost)
+	if len(spec.Routes) != 1 || spec.HasRoute(KindToHost) || !spec.HasRoute(KindToInternet) {
 		t.Errorf("after adding and removing host: %v", spec.Routes)
 	}
 }
