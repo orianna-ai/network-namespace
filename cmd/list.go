@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"fmt"
 	"strings"
 	"text/tabwriter"
@@ -22,30 +21,16 @@ var listCmd = &cobra.Command{
 		}
 
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "NAME\tPID\tADDRESS\tINGRESS\tEGRESS")
+		fmt.Fprintln(w, "NAME\tPID\tADDRESS\tROUTES")
 
 		for _, namespace := range namespaces {
-			var ingress, egress []string
-
-			for _, rule := range namespace.Status.IngressRules {
-				for _, port := range rule.Ports {
-					ingress = append(ingress, fmt.Sprintf("%d->%d", port.ExternalPort, port.InternalPort))
-				}
+			var routes []string
+			for _, route := range namespace.Status.Routes {
+				routes = append(routes, route.String())
 			}
 
-			for _, rule := range namespace.Spec.EgressRules {
-				var peers, ports []string
-				for _, peer := range rule.To {
-					peers = append(peers, peer.Kind())
-				}
-				for _, port := range rule.Ports {
-					ports = append(ports, fmt.Sprintf("%d->%d", port.InternalPort, cmp.Or(port.ExternalPort, port.InternalPort)))
-				}
-				egress = append(egress, strings.Join(append([]string{strings.Join(peers, "+")}, ports...), ":"))
-			}
-
-			fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n", namespace.Name, namespace.Status.Pid, namespace.Status.Address,
-				orNone(strings.Join(ingress, ",")), orNone(strings.Join(egress, ",")))
+			fmt.Fprintf(w, "%s\t%d\t%s\t%s\n", namespace.Name, namespace.Status.Pid, namespace.Status.Address,
+				orNone(strings.Join(routes, ",")))
 		}
 
 		return w.Flush()

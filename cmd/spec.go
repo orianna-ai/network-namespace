@@ -14,17 +14,17 @@ import (
 
 // specFlags are the flags that describe a namespace to create.
 type specFlags struct {
-	file    string
-	ingress []string
-	egress  []string
-	subnet  string
-	mtu     int
+	file     string
+	inbound  []string
+	outbound []string
+	subnet   string
+	mtu      int
 }
 
 func (f *specFlags) register(flags *pflag.FlagSet) {
 	flags.StringVarP(&f.file, "filename", "f", "", "a namespace as JSON, as get prints it, or - for stdin")
-	flags.StringArrayVar(&f.ingress, "ingress", nil, "carry an external port to an internal port, as [[external_ip:]external_port:]internal_port, repeated for each one")
-	flags.StringSliceVar(&f.egress, "egress", nil, "allow egress to internet, host or docker=ADDRESS, optionally on one port as host:[external_port:]internal_port, repeated for each rule")
+	flags.StringArrayVar(&f.inbound, "inbound", nil, "route a host port to a port inside, as [[ip:]host_port:]port, repeated for each one")
+	flags.StringSliceVar(&f.outbound, "outbound", nil, "route out to internet[:port], host[:[host_port:]port] or docker:ADDRESS, repeated for each one")
 	flags.StringVar(&f.subnet, "subnet", "", "the subnet between the namespace and its gateway (default "+api.DefaultSubnet+")")
 	flags.IntVar(&f.mtu, "mtu", 0, "the namespace's MTU (default "+strconv.Itoa(api.DefaultMTU)+")")
 }
@@ -46,22 +46,22 @@ func (f *specFlags) spec(name string) (api.Spec, error) {
 		spec = namespace.Spec
 	}
 
-	for _, s := range f.ingress {
-		rule, err := api.ParseIngressRule(s)
+	for _, s := range f.inbound {
+		route, err := api.ParseInboundRoute(s)
 		if err != nil {
 			return api.Spec{}, err
 		}
 
-		spec.IngressRules = append(spec.IngressRules, rule)
+		spec.Routes = append(spec.Routes, route)
 	}
 
-	for _, kind := range f.egress {
-		rule, err := api.ParseEgressRule(kind)
+	for _, s := range f.outbound {
+		route, err := api.ParseOutboundRoute(s)
 		if err != nil {
 			return api.Spec{}, err
 		}
 
-		spec.AddEgressRule(rule)
+		spec.AddRoute(route)
 	}
 
 	if f.subnet != "" {

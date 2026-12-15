@@ -1,10 +1,12 @@
 # network-namespace
 
-Create network namespaces without root, run commands in them, and control their ingress and egress.
+Create network namespaces without root, run commands in them, and control what reaches them and
+what they reach.
 
 Each namespace has a private `localhost`, so several commands can listen on the same port side by
-side. Ingress rules carry external ports in. Egress rules decide what commands inside reach: the
-internet, the host, or nothing.
+side. Routes decide what gets in and out: an inbound route carries a host port to a port inside,
+and an outbound route lets commands inside reach the internet, the host or Docker. Without a route,
+nothing does.
 
 ## Getting started
 
@@ -15,10 +17,10 @@ go install github.com/orianna-ai/network-namespace@latest
 Create a namespace, run commands in it, change it, and delete it:
 
 ```sh
-network-namespace create web --ingress 32001:3000 --egress internet
+network-namespace create web --inbound 32001:3000 --outbound internet
 network-namespace exec web -- npm run dev &
 network-namespace exec web -- npm test                  # exits with the command's status
-network-namespace update web --add-ingress 0:9229 --allow host:15432:5432
+network-namespace update web --add-inbound 0:9229 --add-outbound host:15432:5432
 network-namespace get web                               # the namespace as JSON
 network-namespace list
 network-namespace delete web                            # ends everything in it
@@ -27,8 +29,8 @@ network-namespace delete web                            # ends everything in it
 Or do it all for one command, as two dev servers on port 3000 at once:
 
 ```sh
-network-namespace run --ingress 32001:3000 --egress internet -- npm run dev &
-network-namespace run --ingress 32002:3000 --egress internet -- npm run dev &
+network-namespace run --inbound 32001:3000 --outbound internet -- npm run dev &
+network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev &
 ```
 
 ## The namespace
@@ -39,11 +41,11 @@ network-namespace run --ingress 32002:3000 --egress internet -- npm run dev &
 {
   "name": "web",
   "spec": {
-    "ingress_rules": [{"ports": [{"external_port": 32001, "internal_port": 3000}]}],
-    "egress_rules": [
-      {"to": [{"internet": {}}]},
-      {"to": [{"host": {}}], "ports": [{"internal_port": 5432, "external_port": 15432}]},
-      {"to": [{"docker": {"address": "127.0.0.2"}}]}
+    "routes": [
+      {"from": {"host": {"port": 32001}}, "to": {"namespace": {"port": 3000}}},
+      {"from": {"namespace": {}}, "to": {"internet": {}}},
+      {"from": {"namespace": {"port": 5432}}, "to": {"host": {"port": 15432}}},
+      {"from": {"namespace": {}}, "to": {"docker": {"address": "127.0.0.2"}}}
     ],
     "subnet": "192.168.127.0/24",
     "mtu": 65520
@@ -52,77 +54,84 @@ network-namespace run --ingress 32002:3000 --egress internet -- npm run dev &
     "pid": 4123,
     "address": "192.168.127.2",
     "gateway": "192.168.127.1",
-    "ingress_rules": [{"ports": [{"external_ip": "0.0.0.0", "external_port": 32001, "internal_port": 3000}]}],
+    "routes": [
+      {"from": {"host": {"port": 32001, "ip": "0.0.0.0"}}, "to": {"namespace": {"port": 3000}}},
+      …
+    ],
     "listening_ports": [3000]
   }
 }
 ```
 
-`update` changes ingress and egress while commands run; `subnet` and `mtu` are fixed when the
-namespace is created. To script a change, edit the JSON and update from it, or use `update`'s
-flags:
+`update` changes routes while commands run; `subnet` and `mtu` are fixed when the namespace is
+created. To script a change, edit the JSON and update from it, or use `update`'s flags:
 
 ```sh
-network-namespace get web | jq '.spec.egress_rules += [{"to": [{"host": {}}]}]' | network-namespace update web -f -
-network-namespace update web --remove-ingress 32001 --deny internet
+network-namespace get web | jq '.spec.routes += [{"from": {"namespace": {}}, "to": {"host": {}}}]' | network-namespace update web -f -
+network-namespace update web --remove-inbound 32001 --remove-outbound internet
 ```
 
-### Rules
+### Routes
 
-Rules are built from two pieces, the same for ingress and egress:
+A route goes `from` one endpoint `to` another, and the namespace is at exactly one end. An endpoint
+is one of:
 
-- A **port** pairs an `internal_port`, inside the namespace, with an `external_port` outside it.
-- A **peer** is the other end of a connection: `{"internet": {}}`, `{"host": {}}` or
-  `{"docker": {"address": …}}`. Each kind has its own type, with options of its own, so kinds such as
-  domains or address ranges can come later.
-
-Rules only allow. A connection goes through when any rule matches it.
-
-### Ingress
-
-Each rule's `ports` listen on their `external_port`, on every address unless `external_ip` names
-one, and carry each connection to `localhost:<internal_port>` inside. An `external_port` of 0 takes a
-free one, which `status.ingress_rules` shows and later updates keep. Ingress that stays across an
-update keeps listening, with its connections. Nothing else reaches commands inside.
-
-### Egress
-
-Egress is nothing unless a rule allows it. A rule allows its peers in `to`, on its `ports`, or on
-every port if it has none:
-
-| Peer | Commands inside reach |
+| Endpoint | Is |
 |---|---|
-| `internet` | public addresses, and the host's DNS resolvers |
-| `host` | the host's `localhost`: at the gateway address, and at `127.0.0.1` on any port nothing inside listens on |
-| `docker` | the host's Docker daemon, at `DOCKER_HOST` inside: see [Docker](#docker) |
+| `{"namespace": {"port": …}}` | the namespace itself |
+| `{"host": {"port": …, "ip": …}}` | the host the namespace runs on |
+| `{"internet": {"port": …}}` | public addresses, and the host's DNS resolvers |
+| `{"docker": {"address": …, "upstream": …}}` | the host's Docker daemon: see [Docker](#docker) |
 
-A port to the host can map to another one: `{"internal_port": 5432, "external_port": 15432}` takes
-`localhost:5432` inside to the host's `15432`. On the command line that's `--egress host:15432:5432`.
-A rule to the internet with ports still lets names resolve.
+Each kind has its own type, with options of its own, so kinds such as domains or address ranges can
+come later. Routes only allow: a connection goes through when any route matches it.
+
+### Inbound
+
+A route from `host` to `namespace` listens on the host port, on every address unless `ip` names
+one, and carries each connection to that port inside. Host port 0 takes a free one, which
+`status.routes` shows and later updates keep. On the command line, `--inbound
+[[ip:]host_port:]port`; a lone port listens on the same port on the host. A route that stays across
+an update keeps listening, with its connections.
+
+### Outbound
+
+A route from `namespace` lets commands inside reach its `to`, on every port unless it names one:
+
+| Flag | Commands inside reach |
+|---|---|
+| `--outbound internet[:port]` | public addresses, and the host's DNS resolvers |
+| `--outbound host[:[host_port:]port]` | the host's `localhost`: at the gateway address, and at `127.0.0.1` on any port nothing inside listens on |
+| `--outbound docker:ADDRESS` | the host's Docker daemon, at `DOCKER_HOST` inside |
+
+A route to the host can map a port to another one: `host:15432:5432`, or `{"from": {"namespace":
+{"port": 5432}}, "to": {"host": {"port": 15432}}}`, takes `localhost:5432` inside to the host's
+`15432`. A route to the internet with a port still lets names resolve.
 
 Private and link-local addresses, such as the pod network and the cloud's metadata server, are never
 reachable. A refused connection fails at once and is logged, once a minute for each destination, to
-the namespace's log. Egress changes apply to new connections.
+the namespace's log. Outbound changes apply to new connections.
 
-With egress to `host`, `localhost:<port>` inside tries the namespace first and then the host: a port
-a command inside listens on stays its own, and any other reaches the host's, if a rule allows it.
+With a route to `host`, `localhost:<port>` inside tries the namespace first and then the host: a
+port a command inside listens on stays its own, and any other reaches the host's, if a route allows
+it.
 
 ### Docker
 
-An egress rule to a `docker` peer serves the Docker API inside, on `localhost:2375` unless the rule
-names another `internal_port`, and sets `DOCKER_HOST` to it for commands `exec` starts:
+A route to `docker` serves the Docker API inside, on `localhost:2375` unless the route's `from`
+names another port, and sets `DOCKER_HOST` to it for commands `exec` starts:
 
 ```json
-{"to": [{"docker": {"address": "127.0.0.2", "upstream": "127.0.0.1:2375"}}]}
+{"from": {"namespace": {}}, "to": {"docker": {"address": "127.0.0.2", "upstream": "127.0.0.1:2375"}}}
 ```
 
-On the command line that's `--egress docker=127.0.0.2`. The API passes through to `upstream`, the
-host's Docker daemon, except that ports a container publishes on the host's wildcard or loopback
-addresses are published on `address`, the namespace's own address on the host, instead, and reach
-`localhost` inside. Two namespaces with their own addresses can both run a container on port 5432.
+The API passes through to `upstream`, the host's Docker daemon, except that ports a container
+publishes on the host's wildcard or loopback addresses are published on `address`, the namespace's
+own address on the host, instead, and reach `localhost` inside. Two namespaces with their own
+addresses can both run a container on port 5432.
 
-A docker rule has no other peers, and a namespace has at most one. Updating it starts, moves or
-stops the API. The containers run in the host's Docker daemon, so egress doesn't limit them.
+A namespace has at most one route to Docker. Updating it starts, moves or stops the API. The
+containers run in the host's Docker daemon, so routes don't limit them.
 
 ## How it works
 
@@ -137,13 +146,13 @@ process in the namespace with it.
 
 The daemon stays in the caller's namespaces and serves the namespace:
 
-- **Egress.** gVisor's TCP/IP stack serves the TAP device. It terminates each TCP connection and UDP
-  flow a command opens, checks it against egress, and carries it on over an ordinary socket.
-- **Localhost.** With egress to `host`, an nftables rule inside sends TCP connections to `127.0.0.1`
+- **Outbound routes.** gVisor's TCP/IP stack serves the TAP device. It terminates each TCP connection and UDP
+  flow a command opens, checks it against the routes out, and carries it on over an ordinary socket.
+- **Localhost.** With a route to `host`, an nftables rule inside sends TCP connections to `127.0.0.1`
   on ports nothing inside listens on out through the TAP device. The helper keeps the set of ports
   listening inside, and the daemon checks again as each connection arrives, so a port a command has
   just started listening on still reaches it.
-- **Ingress** listens on host ports and carries each connection to `localhost:<port>` inside.
+- **Inbound routes** listen on host ports and carry each connection to `localhost:<port>` inside.
 - **Exec** passes the caller's stdin, stdout and stderr to the helper, which starts the command on
   them, and passes back its exit status.
 

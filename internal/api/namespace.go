@@ -14,7 +14,7 @@ type Namespace struct {
 	// Name names the namespace on this host.
 	Name string `json:"name"`
 
-	// Spec is what the namespace should be. Update changes its ingress and egress; the rest is
+	// Spec is what the namespace should be. Update changes its routes; the rest is
 	// fixed when the namespace is created.
 	Spec Spec `json:"spec"`
 

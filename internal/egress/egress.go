@@ -3,6 +3,7 @@ package egress
 
 import (
 	"bufio"
+	"cmp"
 	"fmt"
 	"net/netip"
 	"os"
@@ -14,8 +15,8 @@ import (
 
 // Policy is where a namespace's command may connect.
 type Policy struct {
-	// Rules are the namespace's egress rules.
-	Rules []api.EgressRule
+	// Routes are the namespace's routes; those out of it decide where commands may connect.
+	Routes []api.Route
 
 	// Gateway is the namespace's gateway address, and Localhost the address the namespace sends
 	// connections to 127.0.0.1 to when nothing inside listens on their port. Both reach the host's
@@ -34,30 +35,30 @@ var (
 
 // Target is where a connection the command opened to `destination` goes, or why it may not.
 // Private, link-local and loopback addresses, like the pod network and the cloud's metadata server,
-// are never reachable. A rule to the internet allows the host's DNS resolvers on port 53 whatever
+// are never reachable. A route to the internet allows the host's DNS resolvers on port 53 whatever
 // its ports, so names still resolve.
 func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 	address := destination.Addr().Unmap()
 
 	switch {
 	case address == p.Gateway || address == p.Localhost:
-		port, ok := p.externalPort(api.Host, destination.Port())
+		port, ok := p.hostPort(destination.Port())
 		if !ok {
-			return netip.AddrPort{}, fmt.Errorf("%s is the host, on a port no egress rule allows", destination)
+			return netip.AddrPort{}, fmt.Errorf("%s is the host, on a port no route reaches", destination)
 		}
 
 		return netip.AddrPortFrom(loopback, port), nil
 
 	case destination.Port() == 53 && slices.Contains(p.Resolvers, address):
-		if !slices.ContainsFunc(p.Rules, func(rule api.EgressRule) bool { return rule.HasPeer(api.Internet) }) {
-			return netip.AddrPort{}, fmt.Errorf("%s is a DNS resolver, which needs egress to the internet", destination)
+		if !slices.ContainsFunc(p.Routes, func(route api.Route) bool { return route.Outbound() && route.To.Internet != nil }) {
+			return netip.AddrPort{}, fmt.Errorf("%s is a DNS resolver, which needs a route to the internet", destination)
 		}
 
 		return destination, nil
 
 	case address.IsGlobalUnicast() && !address.IsPrivate() && !cgnat.Contains(address):
-		if _, ok := p.externalPort(api.Internet, destination.Port()); !ok {
-			return netip.AddrPort{}, fmt.Errorf("%s is on the internet, on a port no egress rule allows", destination)
+		if !p.internetPort(destination.Port()) {
+			return netip.AddrPort{}, fmt.Errorf("%s is on the internet, on a port no route reaches", destination)
 		}
 
 		return destination, nil
@@ -67,29 +68,26 @@ func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 	}
 }
 
-// externalPort is the port a rule to a peer of the kind `kind` carries `port` to, if one allows it.
-func (p Policy) externalPort(kind string, port uint16) (uint16, bool) {
-	for _, rule := range p.Rules {
-		if !rule.HasPeer(kind) {
+// hostPort is the host port a route to the host carries `port` inside to, if one does.
+func (p Policy) hostPort(port uint16) (uint16, bool) {
+	for _, route := range p.Routes {
+		if !route.Outbound() || route.To.Host == nil {
 			continue
 		}
 
-		if len(rule.Ports) == 0 {
-			return port, true
-		}
-
-		for _, mapping := range rule.Ports {
-			if mapping.InternalPort == port {
-				if mapping.ExternalPort != 0 {
-					return mapping.ExternalPort, true
-				}
-
-				return port, true
-			}
+		if inside := route.From.Namespace.Port; inside == 0 || inside == port {
+			return cmp.Or(route.To.Host.Port, port), true
 		}
 	}
 
 	return 0, false
+}
+
+// internetPort reports whether a route to the internet reaches `port`.
+func (p Policy) internetPort(port uint16) bool {
+	return slices.ContainsFunc(p.Routes, func(route api.Route) bool {
+		return route.Outbound() && route.To.Internet != nil && (route.To.Internet.Port == 0 || route.To.Internet.Port == port)
+	})
 }
 
 // Resolvers lists the nameservers in the resolv.conf at `path`.

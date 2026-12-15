@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -10,11 +11,9 @@ import (
 
 // Spec is what a namespace should be.
 type Spec struct {
-	// IngressRules are the host ports that reach ports inside.
-	IngressRules []IngressRule `json:"ingress_rules"`
-
-	// EgressRules are what commands inside may reach. With none, they reach nothing outside.
-	EgressRules []EgressRule `json:"egress_rules"`
+	// Routes are the connections allowed into and out of the namespace. With none, nothing reaches
+	// commands inside, and they reach nothing outside.
+	Routes []Route `json:"routes"`
 
 	// Subnet is the IPv4 subnet of the link between the namespace and its gateway, 192.168.127.0/24
 	// if empty. The gateway takes its first host address, the namespace the second, and the
@@ -32,9 +31,10 @@ const (
 	DefaultSubnet         = "192.168.127.0/24"
 	DefaultMTU            = 65520
 	DefaultDockerUpstream = "127.0.0.1:2375"
+	DefaultDockerPort     = 2375
 )
 
-// WithDefaults fills in the spec's fixed fields that are empty.
+// WithDefaults fills in the spec's empty fields that have defaults.
 func (s Spec) WithDefaults() Spec {
 	if s.Subnet == "" {
 		s.Subnet = DefaultSubnet
@@ -44,25 +44,17 @@ func (s Spec) WithDefaults() Spec {
 		s.MTU = DefaultMTU
 	}
 
-	if s.IngressRules == nil {
-		s.IngressRules = []IngressRule{}
+	s.Routes = slices.Clone(s.Routes)
+	if s.Routes == nil {
+		s.Routes = []Route{}
 	}
 
-	if s.EgressRules == nil {
-		s.EgressRules = []EgressRule{}
-	}
-
-	s.EgressRules = slices.Clone(s.EgressRules)
-	for i, rule := range s.EgressRules {
-		rule.To = slices.Clone(rule.To)
-		for j, peer := range rule.To {
-			if peer.Docker != nil && peer.Docker.Upstream == "" {
-				docker := *peer.Docker
-				docker.Upstream = DefaultDockerUpstream
-				rule.To[j].Docker = &docker
-			}
+	for i, route := range s.Routes {
+		if route.To.Docker != nil && route.To.Docker.Upstream == "" {
+			docker := *route.To.Docker
+			docker.Upstream = DefaultDockerUpstream
+			s.Routes[i].To.Docker = &docker
 		}
-		s.EgressRules[i] = rule
 	}
 
 	return s
@@ -72,69 +64,20 @@ func (s Spec) WithDefaults() Spec {
 func (s Spec) Validate() error {
 	var errs []error
 
-	for i, rule := range s.IngressRules {
-		if len(rule.Ports) == 0 {
-			errs = append(errs, fmt.Errorf("ingress rule %d has no ports", i))
-		}
-
-		for _, mapping := range rule.Ports {
-			if mapping.InternalPort == 0 {
-				errs = append(errs, fmt.Errorf("ingress rule %d: %+v has no internal_port", i, mapping))
-			}
-
-			if mapping.ExternalIP != "" {
-				if _, err := netip.ParseAddr(mapping.ExternalIP); err != nil {
-					errs = append(errs, fmt.Errorf("ingress rule %d: %w", i, err))
-				}
-			}
-		}
-	}
-
 	dockers := 0
 
-	for i, rule := range s.EgressRules {
-		if len(rule.To) == 0 {
-			errs = append(errs, fmt.Errorf("egress rule %d has no peers in to", i))
+	for i, route := range s.Routes {
+		if err := route.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("route %d, %s: %w", i, route, err))
 		}
 
-		for j, peer := range rule.To {
-			if peer.Kind() == "" {
-				errs = append(errs, fmt.Errorf("egress rule %d, peer %d: set exactly one of %q, %q or %q", i, j, Internet, Host, Docker))
-			}
-
-			if peer.Docker != nil {
-				if _, err := netip.ParseAddr(peer.Docker.Address); err != nil {
-					errs = append(errs, fmt.Errorf("egress rule %d: docker address: %w", i, err))
-				}
-			}
-		}
-
-		if rule.HasPeer(Docker) {
+		if route.To.Docker != nil {
 			dockers++
-
-			if len(rule.To) > 1 {
-				errs = append(errs, fmt.Errorf("egress rule %d: a docker peer takes no other peers in its rule", i))
-			}
-
-			if len(rule.Ports) > 1 || (len(rule.Ports) == 1 && (rule.Ports[0].ExternalPort != 0 || rule.Ports[0].ExternalIP != "")) {
-				errs = append(errs, fmt.Errorf("egress rule %d: a docker rule takes at most one port, an internal_port", i))
-			}
-		}
-
-		for _, mapping := range rule.Ports {
-			switch {
-			case mapping.InternalPort == 0:
-				errs = append(errs, fmt.Errorf("egress rule %d: %+v has no internal_port", i, mapping))
-			case mapping.ExternalIP != "":
-				errs = append(errs, fmt.Errorf("egress rule %d: egress ports take no external_ip", i))
-			case mapping.ExternalPort != 0 && mapping.ExternalPort != mapping.InternalPort && rule.HasPeer(Internet):
-				errs = append(errs, fmt.Errorf("egress rule %d: only egress to %q can map a port to another", i, Host))
-			}
 		}
 	}
 
 	if dockers > 1 {
-		errs = append(errs, fmt.Errorf("%d egress rules to docker: allow at most one", dockers))
+		errs = append(errs, fmt.Errorf("%d routes to docker: a namespace has at most one", dockers))
 	}
 
 	if s.Subnet != "" {
@@ -147,47 +90,74 @@ func (s Spec) Validate() error {
 	return errors.Join(errs...)
 }
 
-// HasEgressTo reports whether an egress rule allows a peer of the kind `kind`, on any port.
-func (s Spec) HasEgressTo(kind string) bool {
-	return slices.ContainsFunc(s.EgressRules, func(rule EgressRule) bool { return rule.HasPeer(kind) })
-}
+func (r Route) validate() error {
+	from, to := r.From.Kind(), r.To.Kind()
 
-// AddEgressRule adds `rule`, unless the spec has it.
-func (s *Spec) AddEgressRule(rule EgressRule) {
-	if !slices.ContainsFunc(s.EgressRules, func(existing EgressRule) bool { return reflect.DeepEqual(existing, rule) }) {
-		s.EgressRules = append(s.EgressRules, rule)
-	}
-}
+	switch {
+	case from == "" || to == "":
+		return fmt.Errorf("set exactly one kind of endpoint at each end")
 
-// RemoveEgressTo removes peers of the kind `kind` from every egress rule, and the rules left with none.
-func (s *Spec) RemoveEgressTo(kind string) {
-	var kept []EgressRule
-
-	for _, rule := range s.EgressRules {
-		rule.To = slices.DeleteFunc(slices.Clone(rule.To), func(peer Peer) bool { return peer.Kind() == kind })
-		if len(rule.To) > 0 {
-			kept = append(kept, rule)
+	case from == KindHost && to == KindNamespace:
+		if r.To.Namespace.Port == 0 {
+			return fmt.Errorf("a route into the namespace needs its port inside")
 		}
+
+		if r.From.Host.IP != "" {
+			if _, err := netip.ParseAddr(r.From.Host.IP); err != nil {
+				return err
+			}
+		}
+
+	case from == KindNamespace && to == KindHost:
+		if r.To.Host.IP != "" {
+			return fmt.Errorf("a route to the host always reaches its localhost: leave out ip")
+		}
+
+		if r.From.Namespace.Port == 0 && r.To.Host.Port != 0 {
+			return fmt.Errorf("a route to a host port needs the port inside it comes from")
+		}
+
+	case from == KindNamespace && to == KindInternet:
+		if r.From.Namespace.Port != 0 {
+			return fmt.Errorf("a route to the internet takes its port on the internet: leave out the namespace's")
+		}
+
+	case from == KindNamespace && to == KindDocker:
+		if _, err := netip.ParseAddr(r.To.Docker.Address); err != nil {
+			return fmt.Errorf("docker address: %w", err)
+		}
+
+	default:
+		return fmt.Errorf("routes go from the host to the namespace, or from the namespace to the host, the internet or docker")
 	}
 
-	s.EgressRules = kept
+	return nil
 }
 
-// DefaultDockerPort is where a docker peer serves the Docker API inside, unless its rule names a
-// port.
-const DefaultDockerPort = 2375
+// HasRouteTo reports whether a route goes out of the namespace to an endpoint of the kind `kind`.
+func (s Spec) HasRouteTo(kind string) bool {
+	return slices.ContainsFunc(s.Routes, func(route Route) bool { return route.Outbound() && route.To.Kind() == kind })
+}
 
-// DockerPeer is the spec's docker peer, if any, and the port inside that serves it.
-func (s Spec) DockerPeer() (*DockerPeer, uint16) {
-	for _, rule := range s.EgressRules {
-		for _, peer := range rule.To {
-			if peer.Docker != nil {
-				if len(rule.Ports) == 1 {
-					return peer.Docker, rule.Ports[0].InternalPort
-				}
+// AddRoute adds `route`, unless the spec has it.
+func (s *Spec) AddRoute(route Route) {
+	if !slices.ContainsFunc(s.Routes, func(existing Route) bool { return reflect.DeepEqual(existing, route) }) {
+		s.Routes = append(s.Routes, route)
+	}
+}
 
-				return peer.Docker, DefaultDockerPort
-			}
+// RemoveRoutesTo removes the routes out of the namespace to endpoints of the kind `kind`.
+func (s *Spec) RemoveRoutesTo(kind string) {
+	s.Routes = slices.DeleteFunc(slices.Clone(s.Routes), func(route Route) bool {
+		return route.Outbound() && route.To.Kind() == kind
+	})
+}
+
+// Docker is the spec's route to Docker, if any, and the port inside that serves it.
+func (s Spec) Docker() (*DockerEndpoint, uint16) {
+	for _, route := range s.Routes {
+		if route.To.Docker != nil {
+			return route.To.Docker, cmp.Or(route.From.Namespace.Port, DefaultDockerPort)
 		}
 	}
 

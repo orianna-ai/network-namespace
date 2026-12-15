@@ -10,8 +10,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
-	"github.com/orianna-ai/network-namespace/internal/apiserver"
 	"github.com/orianna-ai/network-namespace/internal/daemon"
+	"github.com/orianna-ai/network-namespace/internal/server"
 )
 
 var (
@@ -20,12 +20,12 @@ var (
 )
 
 var runCmd = &cobra.Command{
-	Use:   "run [--name NAME] [-f FILE] [--ingress RULE]... [--egress internet,host] -- COMMAND [ARG...]",
+	Use:   "run [--name NAME] [-f FILE] [--inbound ROUTE]... [--outbound ROUTE]... -- COMMAND [ARG...]",
 	Short: "Run a command in a network namespace of its own",
 	Long:  "Create a network namespace, run a command in it, and delete it when the command exits, with its exit status. The namespace takes the same flags as create, and while it runs, get, update and exec reach it under --name.",
 	Example: `  # two dev servers on port 3000, on host ports 32001 and 32002
-  network-namespace run --ingress 32001:3000 --egress internet -- npm run dev
-  network-namespace run --ingress 32002:3000 --egress internet -- npm run dev`,
+  network-namespace run --inbound 32001:3000 --outbound internet -- npm run dev
+  network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		log.SetFlags(0)
@@ -50,19 +50,19 @@ var runCmd = &cobra.Command{
 			return err
 		}
 
-		srv, err := daemon.Start(name, spec)
+		d, err := daemon.Start(name, spec)
 		if err != nil {
 			return err
 		}
-		defer srv.Close()
+		defer d.Close()
 
-		closeAPI, err := apiserver.Serve(name, srv)
+		closeAPI, err := server.Serve(name, d)
 		if err != nil {
 			return err
 		}
 		defer closeAPI()
 
-		process, err := srv.Exec(args, os.Environ(), dir, [3]*os.File{os.Stdin, os.Stdout, os.Stderr})
+		process, err := d.Exec(args, os.Environ(), dir, [3]*os.File{os.Stdin, os.Stdout, os.Stderr})
 		if err != nil {
 			return err
 		}

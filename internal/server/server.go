@@ -1,7 +1,7 @@
-// Package apiserver serves a running namespace's API on Unix sockets. Get, update and delete are
+// Package server serves a running namespace's API on Unix sockets. Get, update and delete are
 // HTTP on <name>.sock; exec passes the caller's stdin, stdout and stderr over the packet socket
 // <name>.exec.sock.
-package apiserver
+package server
 
 import (
 	"encoding/json"
@@ -18,8 +18,8 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 )
 
-// Serve serves `srv`'s API for the namespace `name` until the returned function is called.
-func Serve(name string, srv *daemon.Daemon) (func(), error) {
+// Serve serves `d`'s API for the namespace `name` until the returned function is called.
+func Serve(name string, d *daemon.Daemon) (func(), error) {
 	if err := os.MkdirAll(api.Dir(), 0o700); err != nil {
 		return nil, err
 	}
@@ -50,7 +50,7 @@ func Serve(name string, srv *daemon.Daemon) (func(), error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/namespace", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, srv.Get(), nil)
+		reply(w, d.Get(), nil)
 	})
 	mux.HandleFunc("PUT /v1/namespace/spec", func(w http.ResponseWriter, r *http.Request) {
 		var spec api.Spec
@@ -58,15 +58,15 @@ func Serve(name string, srv *daemon.Daemon) (func(), error) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := srv.Update(spec); err != nil {
+		if err := d.Update(spec); err != nil {
 			reply(w, nil, err)
 			return
 		}
-		reply(w, srv.Get(), nil)
+		reply(w, d.Get(), nil)
 	})
 	mux.HandleFunc("DELETE /v1/namespace", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, struct{}{}, nil)
-		go srv.Close()
+		go d.Close()
 	})
 
 	server := &http.Server{Handler: mux}
@@ -78,7 +78,7 @@ func Serve(name string, srv *daemon.Daemon) (func(), error) {
 			if err != nil {
 				return
 			}
-			go serveExec(conn, srv)
+			go serveExec(conn, d)
 		}
 	}()
 
@@ -100,7 +100,7 @@ func reply(w http.ResponseWriter, v any, err error) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func serveExec(conn *net.UnixConn, srv *daemon.Daemon) {
+func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 	defer conn.Close()
 
 	var request api.ExecRequest
@@ -115,7 +115,7 @@ func serveExec(conn *net.UnixConn, srv *daemon.Daemon) {
 		return
 	}
 
-	process, err := srv.Exec(request.Command, request.Env, request.Dir, [3]*os.File{files[0], files[1], files[2]})
+	process, err := d.Exec(request.Command, request.Env, request.Dir, [3]*os.File{files[0], files[1], files[2]})
 	seqpacket.Close(files)
 	if err != nil {
 		_ = seqpacket.SendUnix(conn, api.ExecMessage{Error: err.Error()})

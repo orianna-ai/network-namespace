@@ -4,8 +4,6 @@ import (
 	"errors"
 	"net"
 	"testing"
-
-	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
 type noNamespace struct{}
@@ -17,19 +15,19 @@ func TestSetKeepsAndRetargets(t *testing.T) {
 	f := NewForwarder(noNamespace{})
 	defer f.Close()
 
-	first, err := f.Set([]api.Port{{ExternalIP: "127.0.0.1", InternalPort: 3000}})
+	first, err := f.Set([]Mapping{{HostIP: "127.0.0.1", NamespacePort: 3000}})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// The same ports again keep the external port the first was given.
-	got, err := f.Set([]api.Port{{ExternalIP: "127.0.0.1", InternalPort: 3000}})
+	got, err := f.Set([]Mapping{{HostIP: "127.0.0.1", NamespacePort: 3000}})
 	if err != nil || len(got) != 1 || got[0] != first[0] {
 		t.Fatalf("set again: %+v, %v; want %+v", got, err, first)
 	}
 
 	// Naming that external port with another internal port retargets it.
-	retargeted := []api.Port{{ExternalIP: "127.0.0.1", ExternalPort: first[0].ExternalPort, InternalPort: 4000}}
+	retargeted := []Mapping{{HostIP: "127.0.0.1", HostPort: first[0].HostPort, NamespacePort: 4000}}
 	got, err = f.Set(retargeted)
 	if err != nil || len(got) != 1 || got[0] != retargeted[0] {
 		t.Fatalf("retarget: %+v, %v; want %+v", got, err, retargeted)
@@ -41,10 +39,10 @@ func TestSetKeepsAndRetargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer taken.Close()
-	if _, err := f.Set([]api.Port{{ExternalIP: "127.0.0.1", ExternalPort: uint16(taken.Addr().(*net.TCPAddr).Port), InternalPort: 1}}); err == nil {
+	if _, err := f.Set([]Mapping{{HostIP: "127.0.0.1", HostPort: uint16(taken.Addr().(*net.TCPAddr).Port), NamespacePort: 1}}); err == nil {
 		t.Fatal("set onto a taken port succeeded")
 	}
-	if got, err := f.Set([]api.Port{{ExternalIP: "127.0.0.1", InternalPort: 4000}}); err != nil || got[0].ExternalPort != first[0].ExternalPort {
-		t.Fatalf("after a failed set: %+v, %v; want external port %d", got, err, first[0].ExternalPort)
+	if got, err := f.Set([]Mapping{{HostIP: "127.0.0.1", NamespacePort: 4000}}); err != nil || got[0].HostPort != first[0].HostPort {
+		t.Fatalf("after a failed set: %+v, %v; want external port %d", got, err, first[0].HostPort)
 	}
 }

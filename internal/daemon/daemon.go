@@ -1,5 +1,5 @@
-// Package daemon runs a network namespace: it starts the namespace, carries its ingress and
-// egress, and applies updates to its spec.
+// Package daemon runs a network namespace: it starts the namespace, carries its routes, and
+// applies updates to its spec.
 package daemon
 
 import (
@@ -34,9 +34,9 @@ type Daemon struct {
 	ns               *netns.Namespace
 	stack            *netstack.Stack
 	forwarder        *portforward.Forwarder
-	ingress          []api.IngressRule
+	routes           []api.Route
 	docker           *dockerproxy.Proxy
-	dockerPeer       api.DockerPeer
+	dockerEndpoint   api.DockerEndpoint
 	dockerPort       uint16
 	reverseForwarder *portforward.ReverseForwarder
 	policy           atomic.Pointer[egress.Policy]
@@ -121,13 +121,13 @@ func (d *Daemon) Get() api.Namespace {
 			Pid:            d.ns.Pid(),
 			Address:        d.address.String(),
 			Gateway:        d.gateway.String(),
-			IngressRules:   d.ingress,
+			Routes:         d.routes,
 			ListeningPorts: d.listening(),
 		},
 	}
 }
 
-// Update changes the namespace's ingress and egress to `spec`'s. Its other fields must be empty or
+// Update changes the namespace's routes to `spec`'s. Its other fields must be empty or
 // what they are.
 func (d *Daemon) Update(spec api.Spec) error {
 	d.mu.Lock()
@@ -144,26 +144,38 @@ func (d *Daemon) Update(spec api.Spec) error {
 		return err
 	}
 
-	if err := d.setDocker(spec.DockerPeer()); err != nil {
+	if err := d.setDocker(spec.Docker()); err != nil {
 		return err
 	}
 
-	var ports []api.Port
-	for _, rule := range spec.IngressRules {
-		ports = append(ports, rule.Ports...)
+	var mappings []portforward.Mapping
+	for _, route := range spec.Routes {
+		if route.Inbound() {
+			mappings = append(mappings, portforward.Mapping{
+				HostIP:        route.From.Host.IP,
+				HostPort:      route.From.Host.Port,
+				NamespacePort: route.To.Namespace.Port,
+			})
+		}
 	}
 
-	listening, err := d.forwarder.Set(ports)
+	listening, err := d.forwarder.Set(mappings)
 	if err != nil {
 		return err
 	}
 
-	ingress := make([]api.IngressRule, len(spec.IngressRules))
-	for i, rule := range spec.IngressRules {
-		ingress[i].Ports, listening = listening[:len(rule.Ports)], listening[len(rule.Ports):]
+	routes := make([]api.Route, len(spec.Routes))
+	for i, route := range spec.Routes {
+		if route.Inbound() {
+			host := *route.From.Host
+			host.IP, host.Port = listening[0].HostIP, listening[0].HostPort
+			route.From.Host, listening = &host, listening[1:]
+		}
+
+		routes[i] = route
 	}
 
-	if host := spec.HasEgressTo(api.Host); host != d.fallback {
+	if host := spec.HasRouteTo(api.KindHost); host != d.fallback {
 		if err := d.ns.SetFallback(host); err != nil {
 			return fmt.Errorf("turn the localhost fallback %s: %w", onOff(host), err)
 		}
@@ -172,31 +184,31 @@ func (d *Daemon) Update(spec api.Spec) error {
 	}
 
 	d.policy.Store(&egress.Policy{
-		Rules:     spec.EgressRules,
+		Routes:    spec.Routes,
 		Gateway:   d.gateway,
 		Localhost: d.localhost,
 		Resolvers: egress.Resolvers("/etc/resolv.conf"),
 	})
 
 	d.spec = spec
-	d.ingress = ingress
+	d.routes = routes
 
 	return nil
 }
 
-// setDocker serves the Docker API inside for `peer` on `port`, or stops serving it if `peer` is
+// setDocker serves the Docker API inside for `endpoint` on `port`, or stops serving it if `endpoint` is
 // nil. A proxy that stays the same keeps serving.
-func (d *Daemon) setDocker(peer *api.DockerPeer, port uint16) error {
-	if peer != nil && d.docker != nil && *peer == d.dockerPeer && port == d.dockerPort {
+func (d *Daemon) setDocker(endpoint *api.DockerEndpoint, port uint16) error {
+	if endpoint != nil && d.docker != nil && *endpoint == d.dockerEndpoint && port == d.dockerPort {
 		return nil
 	}
 
 	if d.docker != nil {
 		d.docker.Close()
-		d.docker, d.dockerPeer, d.dockerPort = nil, api.DockerPeer{}, 0
+		d.docker, d.dockerEndpoint, d.dockerPort = nil, api.DockerEndpoint{}, 0
 	}
 
-	if peer == nil {
+	if endpoint == nil {
 		return nil
 	}
 
@@ -206,12 +218,12 @@ func (d *Daemon) setDocker(peer *api.DockerPeer, port uint16) error {
 	}
 
 	d.docker = &dockerproxy.Proxy{
-		Address:          netip.MustParseAddr(peer.Address),
-		Upstream:         peer.Upstream,
+		Address:          netip.MustParseAddr(endpoint.Address),
+		Upstream:         endpoint.Upstream,
 		ReverseForwarder: d.reverseForwarder,
 	}
 	d.docker.Start(listener)
-	d.dockerPeer, d.dockerPort = *peer, port
+	d.dockerEndpoint, d.dockerPort = *endpoint, port
 
 	return nil
 }
