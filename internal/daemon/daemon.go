@@ -18,9 +18,9 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
 	"github.com/orianna-ai/network-namespace/internal/firewall"
+	"github.com/orianna-ai/network-namespace/internal/listening"
 	"github.com/orianna-ai/network-namespace/internal/netns"
 	"github.com/orianna-ai/network-namespace/internal/netstack"
-	"github.com/orianna-ai/network-namespace/internal/procnet"
 	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
@@ -214,6 +214,7 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	if d.docker != nil {
 		d.docker.Close()
+		d.outbound.Close()
 		d.docker, d.dockerRoute = nil, api.ToDocker{}
 	}
 
@@ -309,6 +310,9 @@ func (d *Daemon) Close() {
 		if d.docker != nil {
 			d.docker.Close()
 		}
+		if d.outbound != nil {
+			d.outbound.Close()
+		}
 		d.mu.Unlock()
 
 		d.ns.Close()
@@ -366,7 +370,7 @@ func (d *Daemon) listeningInside(port uint16) bool {
 		return false
 	}
 
-	return slices.ContainsFunc(listeners, func(l procnet.Listener) bool {
+	return slices.ContainsFunc(listeners, func(l listening.Socket) bool {
 		return l.Port == port && (l.Address.IsUnspecified() || l.Address == netip.AddrFrom4([4]byte{127, 0, 0, 1}))
 	})
 }
@@ -389,9 +393,9 @@ func (d *Daemon) listening() []uint16 {
 	}
 	d.mu.Unlock()
 
-	listeners = slices.DeleteFunc(listeners, func(l procnet.Listener) bool { return ours[l.Port] })
+	listeners = slices.DeleteFunc(listeners, func(l listening.Socket) bool { return ours[l.Port] })
 
-	ports := procnet.Ports(listeners)
+	ports := listening.Ports(listeners)
 	if ports == nil {
 		ports = []uint16{}
 	}

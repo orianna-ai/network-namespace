@@ -289,15 +289,18 @@ func (p *Proxy) watchEvents() {
 	}
 }
 
-// Close stops serving, and closes the ports the proxy forwarded.
+// Close stops serving. The ports it forwarded stay open until whoever owns Outbound closes them.
 func (p *Proxy) Close() {
 	p.cancel()
 	_ = p.listener.Close()
-	p.Outbound.Close()
 }
 
+// upstreamClient makes the proxy's own calls to the Docker daemon, so one that hangs can't hold up
+// a container's start forever.
+var upstreamClient = &http.Client{Timeout: 30 * time.Second}
+
 func (p *Proxy) get(path string, v any) error {
-	response, err := http.Get("http://" + p.Upstream + path)
+	response, err := upstreamClient.Get("http://" + p.Upstream + path)
 	if err != nil {
 		return err
 	}

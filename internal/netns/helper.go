@@ -15,7 +15,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
-	"github.com/orianna-ai/network-namespace/internal/procnet"
+	"github.com/orianna-ai/network-namespace/internal/listening"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 )
 
@@ -251,7 +251,7 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 		return []*os.File{file}, response{}, err
 
 	case opListeners:
-		listeners, err := procnet.Listeners("/proc/self/net")
+		listeners, err := listening.Sockets()
 		if err != nil {
 			return nil, response{}, err
 		}

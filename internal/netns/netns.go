@@ -18,7 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/orianna-ai/network-namespace/internal/procnet"
+	"github.com/orianna-ai/network-namespace/internal/listening"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 )
 
@@ -199,18 +199,18 @@ func (n *Namespace) Listen(address string) (net.Listener, error) {
 }
 
 // Listeners lists the listening TCP sockets inside the namespace.
-func (n *Namespace) Listeners() ([]procnet.Listener, error) {
+func (n *Namespace) Listeners() ([]listening.Socket, error) {
 	_, result, err := n.call(request{Op: opListeners})
 	if err != nil {
 		return nil, err
 	}
-	var listeners []procnet.Listener
+	var listeners []listening.Socket
 	for _, l := range result.Listeners {
 		address, err := netip.ParseAddr(l.Address)
 		if err != nil {
 			return nil, err
 		}
-		listeners = append(listeners, procnet.Listener{Address: address, Port: l.Port})
+		listeners = append(listeners, listening.Socket{Address: address, Port: l.Port})
 	}
 	return listeners, nil
 }
