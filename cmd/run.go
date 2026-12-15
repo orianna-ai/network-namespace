@@ -22,7 +22,7 @@ var (
 var runCmd = &cobra.Command{
 	Use:   "run [--name NAME] [-f FILE] [--inbound ROUTE]... [--outbound ROUTE]... -- COMMAND [ARG...]",
 	Short: "Run a command in a network namespace of its own",
-	Long:  "Create a network namespace, run a command in it, and delete it when the command exits, with its exit status. The namespace takes the same flags as create, and while it runs, get, update and exec reach it under --name.",
+	Long:  "Create a network namespace, run a command in it, and delete it when the command exits, with its exit status. The namespace takes the same flags as configure, and while it runs, get, configure and exec reach it under --name.",
 	Example: `  # two dev servers on port 3000, on host ports 32001 and 32002
   network-namespace run --inbound 32001:3000 --outbound internet -- npm run dev
   network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev`,
@@ -85,6 +85,6 @@ func init() {
 	rootCmd.AddCommand(runCmd)
 
 	runCmd.Flags().SetInterspersed(false)
-	runCmd.Flags().StringVar(&runName, "name", "", "name for get, update and exec to reach the namespace by (default: run-<pid>)")
+	runCmd.Flags().StringVar(&runName, "name", "", "name for get, configure and exec to reach the namespace by (default: run-<pid>)")
 	runFlags.register(runCmd.Flags())
 }

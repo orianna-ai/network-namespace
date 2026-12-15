@@ -9,7 +9,7 @@ import (
 var getCmd = &cobra.Command{
 	Use:   "get NAME",
 	Short: "Print a network namespace as JSON",
-	Long:  "Print a network namespace as JSON: its spec, which update takes back, and its status, with the host ports its inbound routes listen on and the ports commands inside listen on.",
+	Long:  "Print a network namespace as JSON: its spec, which configure takes back, and its status, with the host ports its inbound routes listen on and the ports commands inside listen on.",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		namespace, err := client.New(namespacesDir, args[0]).Get()
