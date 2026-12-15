@@ -1,4 +1,4 @@
-package egress
+package firewall
 
 import (
 	"net/netip"

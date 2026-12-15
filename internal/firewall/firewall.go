@@ -1,5 +1,6 @@
-// Package egress decides where a namespace's command may connect.
-package egress
+// Package firewall decides where connections commands inside open may go: which routes allow
+// them, and where on the host they land.
+package firewall
 
 import (
 	"bufio"
@@ -65,7 +66,7 @@ func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 		return destination, nil
 
 	default:
-		return netip.AddrPort{}, fmt.Errorf("%s is on a private network, which egress never reaches", destination)
+		return netip.AddrPort{}, fmt.Errorf("%s is on a private network, which no route reaches", destination)
 	}
 }
 
