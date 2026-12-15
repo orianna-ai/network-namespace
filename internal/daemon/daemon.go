@@ -163,7 +163,7 @@ func (d *Daemon) Update(spec api.Spec) error {
 		ingress[i].Ports, listening = listening[:len(rule.Ports)], listening[len(rule.Ports):]
 	}
 
-	if host := spec.AllowsEgress(api.Host); host != d.fallback {
+	if host := spec.HasEgressTo(api.Host); host != d.fallback {
 		if err := d.ns.SetFallback(host); err != nil {
 			return fmt.Errorf("turn the localhost fallback %s: %w", onOff(host), err)
 		}

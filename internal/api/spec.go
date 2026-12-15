@@ -141,20 +141,20 @@ func (s Spec) Validate() error {
 	return errors.Join(errs...)
 }
 
-// AllowsEgress reports whether an egress rule allows a peer of the kind `kind`, on some port.
-func (s Spec) AllowsEgress(kind string) bool {
+// HasEgressTo reports whether an egress rule allows a peer of the kind `kind`, on any port.
+func (s Spec) HasEgressTo(kind string) bool {
 	return slices.ContainsFunc(s.EgressRules, func(rule EgressRule) bool { return rule.HasPeer(kind) })
 }
 
-// AllowEgress adds `rule`, unless the spec has it.
-func (s *Spec) AllowEgress(rule EgressRule) {
+// AddEgressRule adds `rule`, unless the spec has it.
+func (s *Spec) AddEgressRule(rule EgressRule) {
 	if !slices.ContainsFunc(s.EgressRules, func(existing EgressRule) bool { return reflect.DeepEqual(existing, rule) }) {
 		s.EgressRules = append(s.EgressRules, rule)
 	}
 }
 
-// DenyEgress removes peers of the kind `kind` from every egress rule, and the rules left with none.
-func (s *Spec) DenyEgress(kind string) {
+// RemoveEgressTo removes peers of the kind `kind` from every egress rule, and the rules left with none.
+func (s *Spec) RemoveEgressTo(kind string) {
 	var kept []EgressRule
 
 	for _, rule := range s.EgressRules {

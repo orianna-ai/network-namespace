@@ -88,7 +88,7 @@ Ingress that stays keeps listening, with its connections, and egress applies to 
 				return err
 			}
 
-			spec.AllowEgress(rule)
+			spec.AddEgressRule(rule)
 		}
 
 		for _, kind := range updateDeny {
@@ -96,7 +96,7 @@ Ingress that stays keeps listening, with its connections, and egress applies to 
 				return fmt.Errorf("deny %q: want %q, %q or %q", kind, api.Internet, api.Host, api.Docker)
 			}
 
-			spec.DenyEgress(kind)
+			spec.RemoveEgressTo(kind)
 		}
 
 		updated, err := c.Update(spec)
