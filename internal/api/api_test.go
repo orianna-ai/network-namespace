@@ -88,8 +88,8 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-func TestCheckDir(t *testing.T) {
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+func TestMakeDir(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
 
 	if err := MakeDir(); err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestCheckDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := CheckDir(); err == nil {
+	if err := MakeDir(); err == nil {
 		t.Error("a directory others can write to passed")
 	}
 }
