@@ -55,7 +55,7 @@ var runCmd = &cobra.Command{
 		}
 		defer srv.Close()
 
-		closeAPI, err := control.Serve(name, backend{srv})
+		closeAPI, err := control.Serve(name, srv)
 		if err != nil {
 			return err
 		}

@@ -24,6 +24,7 @@ import (
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
+	"github.com/orianna-ai/network-namespace/internal/server"
 )
 
 // Dir is where namespaces serve their APIs and write their logs.
@@ -52,22 +53,8 @@ func ValidateName(name string) error {
 	return nil
 }
 
-// Process is a command running in a namespace.
-type Process interface {
-	Wait() int
-	Signal(sig syscall.Signal) error
-}
-
-// Backend is what the API serves.
-type Backend interface {
-	Get() api.NetworkNamespace
-	Update(spec api.Spec) error
-	Exec(command, env []string, dir string, stdio [3]*os.File) (Process, error)
-	Delete()
-}
-
-// Serve serves `backend`'s API for the namespace `name` until the returned function is called.
-func Serve(name string, backend Backend) (func(), error) {
+// Serve serves `srv`'s API for the namespace `name` until the returned function is called.
+func Serve(name string, srv *server.Server) (func(), error) {
 	if err := os.MkdirAll(Dir(), 0o700); err != nil {
 		return nil, err
 	}
@@ -98,7 +85,7 @@ func Serve(name string, backend Backend) (func(), error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/namespace", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, backend.Get(), nil)
+		reply(w, srv.Get(), nil)
 	})
 	mux.HandleFunc("PUT /v1/namespace/spec", func(w http.ResponseWriter, r *http.Request) {
 		var spec api.Spec
@@ -106,15 +93,15 @@ func Serve(name string, backend Backend) (func(), error) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := backend.Update(spec); err != nil {
+		if err := srv.Update(spec); err != nil {
 			reply(w, nil, err)
 			return
 		}
-		reply(w, backend.Get(), nil)
+		reply(w, srv.Get(), nil)
 	})
 	mux.HandleFunc("DELETE /v1/namespace", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, struct{}{}, nil)
-		go backend.Delete()
+		go srv.Close()
 	})
 
 	server := &http.Server{Handler: mux}
@@ -126,7 +113,7 @@ func Serve(name string, backend Backend) (func(), error) {
 			if err != nil {
 				return
 			}
-			go serveExec(conn, backend)
+			go serveExec(conn, srv)
 		}
 	}()
 
@@ -164,7 +151,7 @@ type execMessage struct {
 	ExitCode *int   `json:"exit_code,omitempty"`
 }
 
-func serveExec(conn *net.UnixConn, backend Backend) {
+func serveExec(conn *net.UnixConn, srv *server.Server) {
 	defer conn.Close()
 
 	var request execRequest
@@ -179,7 +166,7 @@ func serveExec(conn *net.UnixConn, backend Backend) {
 		return
 	}
 
-	process, err := backend.Exec(request.Command, request.Env, request.Dir, [3]*os.File{files[0], files[1], files[2]})
+	process, err := srv.Exec(request.Command, request.Env, request.Dir, [3]*os.File{files[0], files[1], files[2]})
 	seqpacket.Close(files)
 	if err != nil {
 		_ = seqpacket.SendUnix(conn, execMessage{Error: err.Error()})
