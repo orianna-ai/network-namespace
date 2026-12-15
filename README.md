@@ -151,9 +151,9 @@ The daemon stays in the caller's namespaces and serves the namespace:
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside the
 namespace on the daemon's behalf and passes them back over a Unix socket.
 
-Each namespace serves its API on `$TMPDIR/network-namespace-<uid>/<name>.sock`, with
-`<name>.exec.sock` for exec and `<name>.log` for what a created namespace logs. Only the caller may
-be able to write to that directory.
+Each namespace serves its API on `~/.network-namespace/<name>.sock`, with `<name>.exec.sock` for
+exec and `<name>.log` for what a created namespace logs. A socket left behind by a namespace that
+stopped, for example across a restart, is removed the next time it's found.
 
 ## Requirements
 
