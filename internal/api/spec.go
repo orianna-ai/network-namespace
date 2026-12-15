@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 )
 
@@ -61,21 +62,44 @@ func (s Spec) WithDefaults() Spec {
 func (s Spec) Validate() error {
 	var errs []error
 
-	for _, rule := range s.IngressRules {
-		if rule.Port == 0 {
-			errs = append(errs, fmt.Errorf("ingress rule %+v has no port", rule))
+	for i, rule := range s.IngressRules {
+		if len(rule.Ports) == 0 {
+			errs = append(errs, fmt.Errorf("ingress rule %d has no ports", i))
 		}
 
-		if rule.HostAddress != "" {
-			if _, err := netip.ParseAddr(rule.HostAddress); err != nil {
-				errs = append(errs, fmt.Errorf("ingress rule %+v: %w", rule, err))
+		for _, mapping := range rule.Ports {
+			if mapping.InternalPort == 0 {
+				errs = append(errs, fmt.Errorf("ingress rule %d: %+v has no internal_port", i, mapping))
+			}
+
+			if mapping.ExternalIP != "" {
+				if _, err := netip.ParseAddr(mapping.ExternalIP); err != nil {
+					errs = append(errs, fmt.Errorf("ingress rule %d: %w", i, err))
+				}
 			}
 		}
 	}
 
 	for i, rule := range s.EgressRules {
-		if rule.Kind() == "" {
-			errs = append(errs, fmt.Errorf("egress rule %d: set exactly one of %q or %q", i, Internet, Host))
+		if len(rule.To) == 0 {
+			errs = append(errs, fmt.Errorf("egress rule %d has no peers in to", i))
+		}
+
+		for j, peer := range rule.To {
+			if peer.Kind() == "" {
+				errs = append(errs, fmt.Errorf("egress rule %d, peer %d: set exactly one of %q or %q", i, j, Internet, Host))
+			}
+		}
+
+		for _, mapping := range rule.Ports {
+			switch {
+			case mapping.InternalPort == 0:
+				errs = append(errs, fmt.Errorf("egress rule %d: %+v has no internal_port", i, mapping))
+			case mapping.ExternalIP != "":
+				errs = append(errs, fmt.Errorf("egress rule %d: egress ports take no external_ip", i))
+			case mapping.ExternalPort != 0 && mapping.ExternalPort != mapping.InternalPort && rule.HasPeer(Internet):
+				errs = append(errs, fmt.Errorf("egress rule %d: only egress to %q can map a port to another", i, Host))
+			}
 		}
 	}
 
@@ -95,19 +119,28 @@ func (s Spec) Validate() error {
 	return errors.Join(errs...)
 }
 
-// AllowsEgress reports whether an egress rule of the kind `kind` is in the spec.
+// AllowsEgress reports whether an egress rule allows a peer of the kind `kind`, on some port.
 func (s Spec) AllowsEgress(kind string) bool {
-	return slices.ContainsFunc(s.EgressRules, func(rule EgressRule) bool { return rule.Kind() == kind })
+	return slices.ContainsFunc(s.EgressRules, func(rule EgressRule) bool { return rule.HasPeer(kind) })
 }
 
-// AllowEgress adds `rule`, unless the spec has a rule of its kind.
+// AllowEgress adds `rule`, unless the spec has it.
 func (s *Spec) AllowEgress(rule EgressRule) {
-	if !s.AllowsEgress(rule.Kind()) {
+	if !slices.ContainsFunc(s.EgressRules, func(existing EgressRule) bool { return reflect.DeepEqual(existing, rule) }) {
 		s.EgressRules = append(s.EgressRules, rule)
 	}
 }
 
-// DenyEgress removes the egress rules of the kind `kind`.
+// DenyEgress removes peers of the kind `kind` from every egress rule, and the rules left with none.
 func (s *Spec) DenyEgress(kind string) {
-	s.EgressRules = slices.DeleteFunc(s.EgressRules, func(rule EgressRule) bool { return rule.Kind() == kind })
+	var kept []EgressRule
+
+	for _, rule := range s.EgressRules {
+		rule.To = slices.DeleteFunc(slices.Clone(rule.To), func(peer Peer) bool { return peer.Kind() == kind })
+		if len(rule.To) > 0 {
+			kept = append(kept, rule)
+		}
+	}
+
+	s.EgressRules = kept
 }

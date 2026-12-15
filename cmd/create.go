@@ -19,16 +19,16 @@ import (
 var createFlags specFlags
 
 var createCmd = &cobra.Command{
-	Use:   "create NAME [-f FILE] [--ingress RULE]... [--egress internet,host]",
+	Use:   "create NAME [-f FILE] [--ingress PORT]... [--egress RULE]...",
 	Short: "Create a network namespace",
 	Long: `Create a network namespace, and print it as JSON. It runs in the background until it's deleted, and commands run in it with exec.
 
-Ingress rules carry a host port to a port inside, as [[host_address:]host_port:]port. Nothing else reaches commands inside.
+Ingress carries an external port to an internal port inside, as [[external_ip:]external_port:]internal_port. Nothing else reaches commands inside.
 
 Egress decides what commands inside reach, and is nothing unless allowed:
   internet  public addresses, and the host's DNS resolvers
   host      the host's localhost: 127.0.0.1 inside reaches the host on any port nothing inside listens on, and the gateway address always does
-Private and link-local addresses, like the pod network and the cloud's metadata server, are never reachable.`,
+A rule can name one port: host:15432:5432 carries port 5432 inside to the host's 15432. Private and link-local addresses, like the pod network and the cloud's metadata server, are never reachable.`,
 	Example: `  network-namespace create web --ingress 32001:3000 --egress internet
   network-namespace create web -f web.json`,
 	Args: cobra.ExactArgs(1),

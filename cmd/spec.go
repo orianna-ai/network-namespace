@@ -25,8 +25,8 @@ type specFlags struct {
 
 func (f *specFlags) register(flags *pflag.FlagSet) {
 	flags.StringVarP(&f.file, "filename", "f", "", "a namespace as JSON, as get prints it, or - for stdin")
-	flags.StringArrayVar(&f.ingress, "ingress", nil, "carry a host port to a port inside, as [[host_address:]host_port:]port, repeated for each one")
-	flags.StringSliceVar(&f.egress, "egress", nil, "what commands inside may reach: internet, host, or both")
+	flags.StringArrayVar(&f.ingress, "ingress", nil, "carry an external port to an internal port, as [[external_ip:]external_port:]internal_port, repeated for each one")
+	flags.StringSliceVar(&f.egress, "egress", nil, "allow egress to internet or host, optionally on one port as host:[external_port:]internal_port, repeated for each rule")
 	flags.StringVar(&f.dockerAddress, "docker-address", "", "serve DOCKER_HOST inside, publishing containers' ports on this host address")
 	flags.StringVar(&f.dockerUpstream, "docker-upstream", "", "the Docker daemon, with --docker-address (default "+api.DefaultDockerUpstream+")")
 	flags.StringVar(&f.subnet, "subnet", "", "the subnet between the namespace and its gateway (default "+api.DefaultSubnet+")")

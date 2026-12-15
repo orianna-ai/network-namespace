@@ -19,11 +19,11 @@ var (
 )
 
 var updateCmd = &cobra.Command{
-	Use:   "update NAME [-f FILE] [--add-ingress RULE]... [--remove-ingress HOST_PORT]... [--allow TO]... [--deny TO]...",
+	Use:   "update NAME [-f FILE] [--add-ingress RULE]... [--remove-ingress EXTERNAL_PORT]... [--allow RULE]... [--deny PEER]...",
 	Short: "Change a network namespace's ingress and egress",
 	Long: `Change a running network namespace's ingress and egress, and print it as JSON.
 
-With -f, the namespace's spec becomes the file's. The other flags change the spec as it is: --add-ingress and --remove-ingress add and remove ingress rules, the latter by the host port it listens on, and --allow and --deny add and remove egress to internet or host.
+With -f, the namespace's spec becomes the file's. The other flags change the spec as it is: --add-ingress and --remove-ingress add and remove ingress rules, the latter by the external port it listens on, --allow adds an egress rule, as internet or host optionally with a port (host:15432:5432), and --deny removes egress to internet or host.
 
 Ingress that stays keeps listening, with its connections, and egress applies to new connections.`,
 	Example: `  network-namespace update web --add-ingress 0:8081 --allow host
@@ -51,17 +51,26 @@ Ingress that stays keeps listening, with its connections, and egress applies to 
 
 			spec = file.Spec
 		} else if len(updateRemoveIngress) > 0 {
-			// Remove by the host ports the rules were given.
+			// Remove by the external ports the rules were given.
 			spec.IngressRules = namespace.Status.IngressRules
 		}
 
-		for _, hostPort := range updateRemoveIngress {
-			before := len(spec.IngressRules)
-			spec.IngressRules = slices.DeleteFunc(spec.IngressRules, func(rule api.IngressRule) bool { return uint(rule.HostPort) == hostPort })
+		for _, externalPort := range updateRemoveIngress {
+			removed := false
 
-			if len(spec.IngressRules) == before {
-				return fmt.Errorf("no ingress listens on host port %d", hostPort)
+			for i := range spec.IngressRules {
+				before := len(spec.IngressRules[i].Ports)
+				spec.IngressRules[i].Ports = slices.DeleteFunc(slices.Clone(spec.IngressRules[i].Ports), func(port api.Port) bool {
+					return uint(port.ExternalPort) == externalPort
+				})
+				removed = removed || len(spec.IngressRules[i].Ports) < before
 			}
+
+			if !removed {
+				return fmt.Errorf("no ingress listens on external port %d", externalPort)
+			}
+
+			spec.IngressRules = slices.DeleteFunc(spec.IngressRules, func(rule api.IngressRule) bool { return len(rule.Ports) == 0 })
 		}
 
 		for _, s := range updateAddIngress {
@@ -104,8 +113,8 @@ func init() {
 
 	flags := updateCmd.Flags()
 	flags.StringVarP(&updateFile, "filename", "f", "", "the namespace's new spec, as JSON as get prints it, or - for stdin")
-	flags.StringArrayVar(&updateAddIngress, "add-ingress", nil, "add an ingress rule, as [[host_address:]host_port:]port")
-	flags.UintSliceVar(&updateRemoveIngress, "remove-ingress", nil, "remove the ingress rule on this host port")
-	flags.StringSliceVar(&updateAllow, "allow", nil, "allow egress to internet or host")
-	flags.StringSliceVar(&updateDeny, "deny", nil, "deny egress to internet or host")
+	flags.StringArrayVar(&updateAddIngress, "add-ingress", nil, "add an ingress rule, as [[external_ip:]external_port:]internal_port")
+	flags.UintSliceVar(&updateRemoveIngress, "remove-ingress", nil, "remove the ingress on this external port")
+	flags.StringSliceVar(&updateAllow, "allow", nil, "allow egress to internet or host, optionally on one port as host:[external_port:]internal_port")
+	flags.StringSliceVar(&updateDeny, "deny", nil, "deny all egress to internet or host")
 }

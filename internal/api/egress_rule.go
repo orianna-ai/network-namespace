@@ -1,57 +1,46 @@
 package api
 
-import "fmt"
-
-// EgressRule allows commands inside to reach one kind of destination. Exactly one field is set,
-// and each kind has its own type, so a kind can take options of its own later, such as ports on
-// the host or domains on the internet.
-type EgressRule struct {
-	// Internet allows public addresses and the host's DNS resolvers.
-	Internet *InternetEgressRule `json:"internet,omitempty"`
-
-	// Host allows the host's localhost.
-	Host *HostEgressRule `json:"host,omitempty"`
-}
-
-// InternetEgressRule allows public addresses and the host's DNS resolvers.
-type InternetEgressRule struct{}
-
-// HostEgressRule allows the host's localhost.
-type HostEgressRule struct{}
-
-// The kinds of egress rule, by name.
-const (
-	Internet = "internet"
-	Host     = "host"
+import (
+	"slices"
+	"strings"
 )
 
-// ParseEgressRule parses an egress rule from the name of its kind, with no options.
-func ParseEgressRule(kind string) (EgressRule, error) {
-	switch kind {
-	case Internet:
-		return EgressRule{Internet: &InternetEgressRule{}}, nil
-	case Host:
-		return EgressRule{Host: &HostEgressRule{}}, nil
-	default:
-		return EgressRule{}, fmt.Errorf("egress to %q: want %q or %q", kind, Internet, Host)
-	}
+// EgressRule allows commands inside to reach peers outside. A connection goes through when a rule
+// allows both its peer and its port.
+type EgressRule struct {
+	// To are the peers the rule allows.
+	To []Peer `json:"to"`
+
+	// Ports are the internal ports the rule allows, and the external ports they reach, every port
+	// unchanged if empty.
+	Ports []Port `json:"ports,omitempty"`
 }
 
-// Kind is the name of the rule's kind, or "" if it has none or several.
-func (r EgressRule) Kind() string {
-	var kinds []string
+// ParseEgressRule parses an egress rule to one peer, as its kind, optionally with one port:
+// kind[:[external_port:]internal_port], such as host or host:15432:5432.
+func ParseEgressRule(s string) (EgressRule, error) {
+	kind, ports, hasPorts := strings.Cut(s, ":")
 
-	if r.Internet != nil {
-		kinds = append(kinds, Internet)
+	peer, err := ParsePeer(kind)
+	if err != nil {
+		return EgressRule{}, err
 	}
 
-	if r.Host != nil {
-		kinds = append(kinds, Host)
+	rule := EgressRule{To: []Peer{peer}}
+
+	if hasPorts {
+		port, err := ParsePort(ports)
+		if err != nil {
+			return EgressRule{}, err
+		}
+
+		rule.Ports = []Port{port}
 	}
 
-	if len(kinds) != 1 {
-		return ""
-	}
+	return rule, nil
+}
 
-	return kinds[0]
+// HasPeer reports whether the rule allows a peer of the kind `kind`.
+func (r EgressRule) HasPeer(kind string) bool {
+	return slices.ContainsFunc(r.To, func(peer Peer) bool { return peer.Kind() == kind })
 }

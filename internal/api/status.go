@@ -9,7 +9,7 @@ type Status struct {
 	Address string `json:"address"`
 	Gateway string `json:"gateway"`
 
-	// IngressRules are the ingress rules as they listen, with the host ports they were given.
+	// IngressRules are the spec's ingress rules as they listen, with the host ports they were given.
 	IngressRules []IngressRule `json:"ingress_rules"`
 
 	// ListeningPorts are the ports commands inside listen on.
