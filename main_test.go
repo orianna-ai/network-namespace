@@ -366,7 +366,7 @@ func TestLifecycle(t *testing.T) {
 			Status struct {
 				Routes []struct {
 					FromHost *struct {
-						HostPort int `json:"host_port"`
+						ExternalPort int `json:"external_port"`
 					} `json:"from_host"`
 				} `json:"routes"`
 			} `json:"status"`
@@ -377,7 +377,7 @@ func TestLifecycle(t *testing.T) {
 		var ports []int
 		for _, route := range namespace.Status.Routes {
 			if route.FromHost != nil {
-				ports = append(ports, route.FromHost.HostPort)
+				ports = append(ports, route.FromHost.ExternalPort)
 			}
 		}
 		return ports

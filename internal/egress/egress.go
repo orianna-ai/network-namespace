@@ -76,8 +76,8 @@ func (p Policy) hostPort(port uint16) (uint16, bool) {
 			continue
 		}
 
-		if route.ToHost.Port == 0 || route.ToHost.Port == port {
-			return cmp.Or(route.ToHost.HostPort, port), true
+		if route.ToHost.InternalPort == 0 || route.ToHost.InternalPort == port {
+			return cmp.Or(route.ToHost.ExternalPort, port), true
 		}
 	}
 
