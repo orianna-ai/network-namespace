@@ -134,7 +134,7 @@ func (n *Namespace) Run(env []string) error {
 	return err
 }
 
-// Dial connects to 127.0.0.1:port inside the namespace.
+// Dial connects to 127.0.0.1:port inside the namespace, or to [::1]:port if nothing listens there.
 func (n *Namespace) Dial(port uint16) (net.Conn, error) {
 	file, _, err := n.call(request{Op: opDial, Port: port})
 	if err != nil {

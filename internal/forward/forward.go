@@ -44,7 +44,7 @@ func NewPublisher(namespace Namespace) *Publisher {
 }
 
 // Publish listens on hostAddress:hostPort, a free port if hostPort is 0, and carries each
-// connection to 127.0.0.1:port inside the namespace.
+// connection to localhost:port inside the namespace.
 func (p *Publisher) Publish(hostAddress string, hostPort, port uint16) (Publication, error) {
 	if hostAddress == "" {
 		hostAddress = "0.0.0.0"

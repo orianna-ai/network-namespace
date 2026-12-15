@@ -169,6 +169,9 @@ func (h *helper) handle(r request) (*os.File, response, error) {
 	case opDial:
 		conn, err := net.Dial("tcp", netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), r.Port).String())
 		if err != nil {
+			conn, err = net.Dial("tcp", netip.AddrPortFrom(netip.IPv6Loopback(), r.Port).String())
+		}
+		if err != nil {
 			return nil, response{}, err
 		}
 		defer conn.Close()

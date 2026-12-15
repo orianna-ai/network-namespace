@@ -137,6 +137,30 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 	}
 }
 
+// A command listening only on ::1, as a dev server bound to "localhost" can, is published too.
+func TestPublishingIPv6(t *testing.T) {
+	bin := build(t)
+	python(t)
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("needs curl")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	port := freePort(t)
+	serveIPv6 := strings.Replace(serve, `socketserver.TCPServer(("127.0.0.1", 3000), H)`,
+		`type("S", (socketserver.TCPServer,), {"address_family": socket.AF_INET6})(("::1", 3000), H)`, 1)
+	command := exec.CommandContext(ctx, bin, "run", "--name", "v6",
+		"--publish", fmt.Sprintf("127.0.0.1:%d:3000", port), "--", "python3", "-c", "import socket\n"+serveIPv6, "v6")
+	command.Env = testEnv(t)
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
+	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", port), "v6")
+}
+
 const connect = `
 import socket, sys
 def tcp(host, port):
