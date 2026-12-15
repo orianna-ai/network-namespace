@@ -27,19 +27,24 @@ import (
 )
 
 const (
-	nicID       = 1
-	dialTimeout = 10 * time.Second
-	udpIdle     = time.Minute
+	nicID   = 1
+	udpIdle = time.Minute
 )
 
 // Config describes the namespace side of the link.
 type Config struct {
-	// Gateway is the address the namespace routes through, with its subnet. Connections to the
-	// gateway itself reach the caller's loopback.
+	// Gateway is the address the namespace routes through, with its subnet.
 	Gateway netip.Prefix
+
+	// Addresses are other addresses on the gateway's side of the link.
+	Addresses []netip.Addr
 
 	// MTU is the TAP device's MTU.
 	MTU uint32
+
+	// Dial opens the connection the namespace opened to a destination, over "tcp" or "udp", or
+	// fails if it may not.
+	Dial func(network string, destination netip.AddrPort) (net.Conn, error)
 }
 
 // Stack carries a namespace's outbound connections.
@@ -78,11 +83,13 @@ func Start(tap *os.File, config Config) (*Stack, error) {
 	if err := s.stack.CreateNIC(nicID, endpoint); err != nil {
 		return nil, fmt.Errorf("create NIC: %s", err)
 	}
-	if err := s.stack.AddProtocolAddress(nicID, tcpip.ProtocolAddress{
-		Protocol:          ipv4.ProtocolNumber,
-		AddressWithPrefix: config.Gateway,
-	}, stack.AddressProperties{}); err != nil {
-		return nil, fmt.Errorf("add gateway address: %s", err)
+	for _, address := range append([]netip.Prefix{config.Gateway}, prefixes(config.Addresses, config.Gateway.Bits())...) {
+		if err := s.stack.AddProtocolAddress(nicID, tcpip.ProtocolAddress{
+			Protocol:          ipv4.ProtocolNumber,
+			AddressWithPrefix: address,
+		}, stack.AddressProperties{}); err != nil {
+			return nil, fmt.Errorf("add address %s: %s", address, err)
+		}
 	}
 
 	// Accept packets for every destination, and answer from it.
@@ -107,13 +114,12 @@ func (s *Stack) Close() {
 	s.tap.Close()
 }
 
-// target is where a connection the namespace opened to destination goes: destination itself, or
-// the caller's loopback when it's the gateway.
-func (s *Stack) target(destination netip.AddrPort) string {
-	if destination.Addr() == s.config.Gateway.Addr() {
-		return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), destination.Port()).String()
+func prefixes(addresses []netip.Addr, bits int) []netip.Prefix {
+	var result []netip.Prefix
+	for _, address := range addresses {
+		result = append(result, netip.PrefixFrom(address, bits))
 	}
-	return destination.String()
+	return result
 }
 
 func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
@@ -121,8 +127,9 @@ func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 
 	// Dial first, so that a refused connection reaches the namespace as a reset rather than as an
 	// accepted connection that closes at once.
-	upstream, err := net.DialTimeout("tcp", s.target(id.Local), dialTimeout)
+	upstream, err := s.config.Dial("tcp", id.Local)
 	if err != nil {
+		debugf("dial %s: %v", id.Local, err)
 		request.Complete(true)
 		return
 	}
@@ -146,8 +153,9 @@ func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 	id := request.ID()
 
-	upstream, err := net.Dial("udp", s.target(id.Local))
+	upstream, err := s.config.Dial("udp", id.Local)
 	if err != nil {
+		debugf("dial %s: %v", id.Local, err)
 		return true
 	}
 

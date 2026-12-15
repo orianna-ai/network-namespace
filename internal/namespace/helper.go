@@ -10,7 +10,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -29,6 +31,9 @@ type helperConfig struct {
 	Gateway netip.Addr   `json:"gateway"`
 	MTU     int          `json:"mtu"`
 	TapName string       `json:"tap_name"`
+
+	// Fallback, when valid, is where connections to ports nothing listens on at 127.0.0.1 inside go.
+	Fallback netip.Addr `json:"fallback"`
 }
 
 // controlFD is the helper's end of the socket pair, passed as its first extra file.
@@ -52,7 +57,22 @@ func RunHelper(arg string) int {
 		return 125
 	}
 
-	h := &helper{config: config, tap: tap, starts: make(chan startRequest)}
+	if config.Fallback.IsValid() {
+		f, err := setUpFallback(config.TapName, config.Fallback)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "network-namespace: fall back to the host's localhost: %v\n", err)
+			return 125
+		}
+
+		if err := f.sync(); err != nil {
+			fmt.Fprintf(os.Stderr, "network-namespace: fall back to the host's localhost: %v\n", err)
+			return 125
+		}
+
+		go f.run()
+	}
+
+	h := &helper{config: config, tap: tap, starts: make(chan startRequest), started: make(chan struct{})}
 	return h.run()
 }
 
@@ -60,6 +80,10 @@ type helper struct {
 	config helperConfig
 	tap    *os.File
 	starts chan startRequest
+
+	// started is closed once the supervisor has been told the command started.
+	started     chan struct{}
+	startedOnce sync.Once
 
 	// pid is the command's, set and read only by run's goroutine.
 	pid int
@@ -94,6 +118,12 @@ func (h *helper) run() int {
 		case sig := <-signals:
 			if sig == unix.SIGCHLD {
 				if code, done := h.reap(); done {
+					// A command that exits at once can finish before the supervisor hears that it
+					// started, which it would take for a failure to start.
+					select {
+					case <-h.started:
+					case <-time.After(time.Second):
+					}
 					return code
 				}
 				continue
@@ -145,6 +175,9 @@ func (h *helper) serve() error {
 		if passed != nil {
 			passed.Close()
 		}
+		if r.Op == opStart && err == nil {
+			h.startedOnce.Do(func() { close(h.started) })
+		}
 		if sendErr != nil {
 			return sendErr
 		}
@@ -167,7 +200,18 @@ func (h *helper) handle(r request) (*os.File, response, error) {
 		return nil, response{}, <-reply
 
 	case opDial:
-		conn, err := net.Dial("tcp", netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), r.Port).String())
+		// Marked, so that the NAT rule leaves it inside even before the fallback sees the port.
+		dialer := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+			var markErr error
+			err := c.Control(func(fd uintptr) {
+				markErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, insideMark)
+			})
+			return errors.Join(err, markErr)
+		}}
+		conn, err := dialer.Dial("tcp", netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), r.Port).String())
+		if err != nil {
+			conn, err = dialer.Dial("tcp", netip.AddrPortFrom(netip.IPv6Loopback(), r.Port).String())
+		}
 		if err != nil {
 			return nil, response{}, err
 		}

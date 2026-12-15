@@ -13,7 +13,7 @@ var statusName string
 var statusCmd = &cobra.Command{
 	Use:   "status --name NAME",
 	Short: "Describe a running namespace",
-	Long:  "Print a running namespace's process, address, forwards and reverses as JSON.",
+	Long:  "Print a running namespace's process, address, egress, ingress rules and the ports its command listens on, as JSON.",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		status, err := control.NewClient(control.SocketPath(statusName)).Status()

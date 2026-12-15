@@ -33,6 +33,10 @@ type Options struct {
 	Address netip.Prefix
 	Gateway netip.Addr
 	MTU     int
+
+	// Fallback, when valid, is where connections to 127.0.0.1 inside go when nothing inside listens
+	// on their port: an address on the gateway's side of the link, where the supervisor decides.
+	Fallback netip.Addr
 }
 
 // Namespace is a running namespace.
@@ -51,12 +55,13 @@ func Start(options Options) (*Namespace, error) {
 	}
 
 	config, err := json.Marshal(helperConfig{
-		Command: options.Command,
-		Dir:     options.Dir,
-		Address: options.Address,
-		Gateway: options.Gateway,
-		MTU:     options.MTU,
-		TapName: "tap0",
+		Command:  options.Command,
+		Dir:      options.Dir,
+		Address:  options.Address,
+		Gateway:  options.Gateway,
+		MTU:      options.MTU,
+		TapName:  "tap0",
+		Fallback: options.Fallback,
 	})
 	if err != nil {
 		return nil, err
@@ -134,7 +139,7 @@ func (n *Namespace) Run(env []string) error {
 	return err
 }
 
-// Dial connects to 127.0.0.1:port inside the namespace.
+// Dial connects to 127.0.0.1:port inside the namespace, or to [::1]:port if nothing listens there.
 func (n *Namespace) Dial(port uint16) (net.Conn, error) {
 	file, _, err := n.call(request{Op: opDial, Port: port})
 	if err != nil {
