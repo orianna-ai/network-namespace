@@ -16,9 +16,15 @@ type Spec struct {
 	// EgressRules are what commands inside may reach. With none, they reach nothing outside.
 	EgressRules []EgressRule `json:"egress_rules"`
 
-	// Subnet is the link between the namespace and its gateway, and MTU its MTU.
+	// Subnet is the IPv4 subnet of the link between the namespace and its gateway, 192.168.127.0/24
+	// if empty. The gateway takes its first host address, the namespace the second, and the
+	// localhost fallback the third.
 	Subnet string `json:"subnet,omitempty"`
-	MTU    int    `json:"mtu,omitempty"`
+
+	// MTU is the largest packet, in bytes, the link between the namespace and its gateway carries,
+	// 65520 if 0. The link never leaves the host, so a large MTU costs nothing and lets TCP send
+	// bigger segments, which means fewer packets for the network stack to copy.
+	MTU int `json:"mtu,omitempty"`
 }
 
 // Defaults for a spec's fixed fields.
