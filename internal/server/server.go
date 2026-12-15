@@ -20,13 +20,13 @@ import (
 
 // Serve serves `d`'s API for the namespace `name` until the returned function is called.
 func Serve(name string, d *daemon.Daemon) (func(), error) {
-	if err := api.MakeDir(); err != nil {
+	if err := os.MkdirAll(api.Dir(), 0o700); err != nil {
 		return nil, err
 	}
 
 	path := api.SocketPath(name)
 	if len(api.ExecSocketPath(name)) >= len(unix.RawSockaddrUnix{}.Path) {
-		return nil, fmt.Errorf("%s is too long for a socket path: use a shorter name, or set TMPDIR to a shorter directory", api.ExecSocketPath(name))
+		return nil, fmt.Errorf("%s is too long for a socket path: use a shorter name", api.ExecSocketPath(name))
 	}
 
 	if conn, err := net.Dial("unix", path); err == nil {

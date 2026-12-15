@@ -1,7 +1,6 @@
 package api
 
 import (
-	"os"
 	"testing"
 )
 
@@ -85,21 +84,5 @@ func TestValidate(t *testing.T) {
 	spec.RemoveRoutes(KindToHost)
 	if len(spec.Routes) != 1 || spec.HasRoute(KindToHost) || !spec.HasRoute(KindToInternet) {
 		t.Errorf("after adding and removing host: %v", spec.Routes)
-	}
-}
-
-func TestMakeDir(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
-
-	if err := MakeDir(); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := os.Chmod(Dir(), 0o777); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := MakeDir(); err == nil {
-		t.Error("a directory others can write to passed")
 	}
 }

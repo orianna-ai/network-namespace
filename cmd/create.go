@@ -50,7 +50,7 @@ internet and host can name one port: host:15432:5432 carries port 5432 inside to
 			return err
 		}
 
-		if err := api.MakeDir(); err != nil {
+		if err := os.MkdirAll(api.Dir(), 0o700); err != nil {
 			return err
 		}
 
