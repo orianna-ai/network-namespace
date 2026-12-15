@@ -14,7 +14,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/server"
 )
 
-// daemonCommand is the hidden command create runs in the background: the namespace's daemon.
+// daemonCommand is the hidden command configure runs in the background: the namespace's daemon.
 const daemonCommand = "__daemon"
 
 var daemonCmd = &cobra.Command{

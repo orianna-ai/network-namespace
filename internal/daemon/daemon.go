@@ -250,7 +250,7 @@ func (d *Daemon) fixed(spec api.Spec) error {
 	}
 
 	if len(changed) > 0 {
-		return fmt.Errorf("can't change %s of a running namespace: delete and create it", strings.Join(changed, ", "))
+		return fmt.Errorf("can't change %s of a running namespace: delete it first", strings.Join(changed, ", "))
 	}
 
 	return nil

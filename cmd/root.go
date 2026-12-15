@@ -23,7 +23,7 @@ var version = "dev"
 var rootCmd = &cobra.Command{
 	Use:           "network-namespace",
 	Short:         "Run commands in network namespaces of their own, with routes in and out",
-	Long:          "Create network namespaces without root, so each gets a private localhost and several commands can listen on the same port, and control what reaches them and what they reach. Create one with create and run commands in it with exec, or do both at once with run.",
+	Long:          "Create network namespaces without root, so each gets a private localhost and several commands can listen on the same port, and control what reaches them and what they reach. Create one with configure and run commands in it with exec, or do both at once with run.",
 	SilenceErrors: true,
 	SilenceUsage:  true,
 	Version:       version,

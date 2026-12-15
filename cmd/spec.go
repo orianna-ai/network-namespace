@@ -12,7 +12,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-// specFlags are the flags that describe a namespace to create.
+// specFlags are the flags that describe a namespace.
 type specFlags struct {
 	file     string
 	inbound  []string

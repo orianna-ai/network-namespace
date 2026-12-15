@@ -383,14 +383,19 @@ func TestLifecycle(t *testing.T) {
 		return ports
 	}
 
-	out, code := run("create", "web", "--inbound", "127.0.0.1:0:3000")
+	inbound := []string{"--inbound", "127.0.0.1:0:3000"}
+	configure := func(args ...string) (string, int) {
+		return run(append(append([]string{"configure", "web"}, inbound...), args...)...)
+	}
+
+	out, code := configure()
 	if code != 0 {
-		t.Fatalf("create exited %d", code)
+		t.Fatalf("configure exited %d", code)
 	}
 	t.Cleanup(func() { run("delete", "web") })
 	first := hostPorts(out)
 	if len(first) != 1 {
-		t.Fatalf("create gave inbound routes on %v, want one", first)
+		t.Fatalf("configure gave inbound routes on %v, want one", first)
 	}
 
 	server := exec.Command(bin, "exec", "web", "--", "python3", "-c", serve, "web")
@@ -406,7 +411,12 @@ func TestLifecycle(t *testing.T) {
 		t.Errorf("exec exit 3 exited %d", code)
 	}
 
-	// Routes to the host follow updates.
+	// Configuring it again with the same routes keeps its host port.
+	if out, _ := configure(); fmt.Sprint(hostPorts(out)) != fmt.Sprint(first) {
+		t.Errorf("configuring again moved the inbound route from %v to %v", first, hostPorts(out))
+	}
+
+	// Routes to the host follow configure.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -431,22 +441,22 @@ func TestLifecycle(t *testing.T) {
 	if reaches() {
 		t.Error("reached the host's localhost without a route to it")
 	}
-	if _, code := run("update", "web", "--add-outbound", "host"); code != 0 {
-		t.Fatalf("update --add-outbound host exited %d", code)
+	if _, code := configure("--outbound", "host"); code != 0 {
+		t.Fatalf("configure --outbound host exited %d", code)
 	}
 	if !reaches() {
 		t.Error("didn't reach the host's localhost with a route to it")
 	}
-	if _, code := run("update", "web", "--remove-outbound", "host"); code != 0 {
-		t.Fatalf("update --remove-outbound host exited %d", code)
+	if _, code := configure(); code != 0 {
+		t.Fatalf("configure without --outbound host exited %d", code)
 	}
 	if reaches() {
 		t.Error("reached the host's localhost after its route was removed")
 	}
 
 	// A route with a port reaches the host on that port only, mapped to its host port.
-	if _, code := run("update", "web", "--add-outbound", "host:"+hostPort+":5432"); code != 0 {
-		t.Fatalf("update --add-outbound host:%s:5432 exited %d", hostPort, code)
+	if _, code := configure("--outbound", "host:"+hostPort+":5432"); code != 0 {
+		t.Fatalf("configure --outbound host:%s:5432 exited %d", hostPort, code)
 	}
 	if !reachesOn("5432") {
 		t.Error("localhost:5432 didn't reach the host's port it maps to")
@@ -454,12 +464,12 @@ func TestLifecycle(t *testing.T) {
 	if reaches() {
 		t.Error("reached a host port no route names")
 	}
-	if _, code := run("update", "web", "--remove-outbound", "host"); code != 0 {
-		t.Fatalf("update --remove-outbound host exited %d", code)
+	if _, code := configure(); code != 0 {
+		t.Fatalf("configure without --outbound host exited %d", code)
 	}
 
 	// An inbound route added at runtime reaches the command, and the first keeps its host port.
-	out, _ = run("update", "web", "--add-inbound", "127.0.0.1:0:3000")
+	out, _ = configure("--inbound", "127.0.0.1:0:3000")
 	both := hostPorts(out)
 	if len(both) != 2 || !strings.Contains(fmt.Sprint(both), fmt.Sprint(first[0])) {
 		t.Fatalf("after adding a route: %v, want two including %d", both, first[0])

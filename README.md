@@ -17,10 +17,10 @@ go install github.com/orianna-ai/network-namespace@latest
 Create a namespace, run commands in it, change it, and delete it:
 
 ```sh
-network-namespace create web --inbound 32001:3000 --outbound internet
+network-namespace configure web --inbound 32001:3000 --outbound internet
 network-namespace exec web -- npm run dev &
 network-namespace exec web -- npm test                  # exits with the command's status
-network-namespace update web --add-inbound 0:9229 --add-outbound host:15432:5432
+network-namespace configure web --inbound 32001:3000 --outbound internet --outbound host:15432:5432
 network-namespace get web                               # the namespace as JSON
 network-namespace list
 network-namespace delete web                            # ends everything in it
@@ -35,7 +35,7 @@ network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev &
 
 ## The namespace
 
-`get` prints a namespace, and `create -f` and `update -f` take the same JSON, ignoring `status`:
+`get` prints a namespace, and `configure -f` takes the same JSON, ignoring `status`:
 
 ```json
 {
@@ -63,12 +63,12 @@ network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev &
 }
 ```
 
-`update` changes routes while commands run; `subnet` and `mtu` are fixed when the namespace is
-created. To script a change, edit the JSON and update from it, or use `update`'s flags:
+`configure` creates a namespace, or sets the routes of one that's running to exactly the ones it's
+given, while commands keep running. Running it again with the same routes changes nothing.
+`subnet` and `mtu` are fixed when the namespace is created. To change one route, edit the JSON:
 
 ```sh
-network-namespace get web | jq '.spec.routes += [{"to_host": {}}]' | network-namespace update web -f -
-network-namespace update web --remove-inbound 32001 --remove-outbound internet
+network-namespace get web | jq '.spec.routes += [{"to_host": {}}]' | network-namespace configure web -f -
 ```
 
 ### Routes
@@ -91,8 +91,9 @@ Kinds such as domains or address ranges can come later, each as its own type.
 
 `from_host` listens on `external_port`, on every address unless `external_ip` names one, and carries
 each connection to `internal_port` inside. An `external_port` of 0 takes a free one, which
-`status.routes` shows and later updates keep; a lone port on the command line listens on the same
-port on the host. A route that stays across an update keeps listening, with its connections.
+`status.routes` shows and configuring it again keeps; a lone port on the command line listens on the
+same port on the host. A route that stays when the namespace is configured again keeps listening,
+with its connections.
 
 ### Out of the namespace
 
@@ -127,7 +128,7 @@ containers run in the host's Docker daemon, so routes don't limit them.
 
 ## How it works
 
-`create` starts a daemon in the background, which runs until `delete`. `run` runs the daemon
+`configure` starts a daemon in the background, which runs until `delete`. `run` runs the daemon
 itself, for as long as its command runs.
 
 The daemon starts a helper as pid 1 of new user, network, pid, IPC and UTS namespaces. The user
