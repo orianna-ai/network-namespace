@@ -34,6 +34,7 @@ type Daemon struct {
 	ns               *netns.Namespace
 	stack            *netstack.Stack
 	forwarder        *portforward.Forwarder
+	ingress          []api.IngressRule
 	reverseForwarder *portforward.ReverseForwarder
 	policy           atomic.Pointer[egress.Policy]
 	denied           sync.Map
@@ -133,7 +134,7 @@ func (d *Daemon) Get() api.Namespace {
 			Pid:            d.ns.Pid(),
 			Address:        d.address.String(),
 			Gateway:        d.gateway.String(),
-			IngressRules:   d.forwarder.List(),
+			IngressRules:   d.ingress,
 			ListeningPorts: d.listening(),
 		},
 	}
@@ -156,8 +157,19 @@ func (d *Daemon) Update(spec api.Spec) error {
 		return err
 	}
 
-	if err := d.forwarder.Set(spec.IngressRules); err != nil {
+	var ports []api.Port
+	for _, rule := range spec.IngressRules {
+		ports = append(ports, rule.Ports...)
+	}
+
+	listening, err := d.forwarder.Set(ports)
+	if err != nil {
 		return err
+	}
+
+	ingress := make([]api.IngressRule, len(spec.IngressRules))
+	for i, rule := range spec.IngressRules {
+		ingress[i].Ports, listening = listening[:len(rule.Ports)], listening[len(rule.Ports):]
 	}
 
 	if host := spec.AllowsEgress(api.Host); host != d.fallback {
@@ -169,14 +181,14 @@ func (d *Daemon) Update(spec api.Spec) error {
 	}
 
 	d.policy.Store(&egress.Policy{
-		Internet:  spec.AllowsEgress(api.Internet),
-		Host:      spec.AllowsEgress(api.Host),
+		Rules:     spec.EgressRules,
 		Gateway:   d.gateway,
 		Localhost: d.localhost,
 		Resolvers: egress.Resolvers("/etc/resolv.conf"),
 	})
 
 	d.spec = spec
+	d.ingress = ingress
 
 	return nil
 }

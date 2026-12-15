@@ -17,42 +17,34 @@ func TestSetKeepsAndRetargets(t *testing.T) {
 	f := NewForwarder(noNamespace{})
 	defer f.Close()
 
-	if err := f.Set([]api.IngressRule{{HostAddress: "127.0.0.1", Port: 3000}}); err != nil {
+	first, err := f.Set([]api.Port{{ExternalIP: "127.0.0.1", InternalPort: 3000}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	first := f.List()
 
-	// The same rules again keep the host port the first rule was given.
-	if err := f.Set([]api.IngressRule{{HostAddress: "127.0.0.1", Port: 3000}}); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.List(); len(got) != 1 || got[0] != first[0] {
-		t.Fatalf("set again: %+v, want %+v", got, first)
+	// The same ports again keep the external port the first was given.
+	got, err := f.Set([]api.Port{{ExternalIP: "127.0.0.1", InternalPort: 3000}})
+	if err != nil || len(got) != 1 || got[0] != first[0] {
+		t.Fatalf("set again: %+v, %v; want %+v", got, err, first)
 	}
 
-	// Naming that host port with another port inside retargets it.
-	if err := f.Set([]api.IngressRule{{HostAddress: "127.0.0.1", HostPort: first[0].HostPort, Port: 4000}}); err != nil {
-		t.Fatal(err)
-	}
-	if got := f.List(); len(got) != 1 || got[0].HostPort != first[0].HostPort || got[0].Port != 4000 {
-		t.Fatalf("retarget: %+v, want host port %d to 4000", got, first[0].HostPort)
+	// Naming that external port with another internal port retargets it.
+	retargeted := []api.Port{{ExternalIP: "127.0.0.1", ExternalPort: first[0].ExternalPort, InternalPort: 4000}}
+	got, err = f.Set(retargeted)
+	if err != nil || len(got) != 1 || got[0] != retargeted[0] {
+		t.Fatalf("retarget: %+v, %v; want %+v", got, err, retargeted)
 	}
 
-	// A rule that can't listen changes nothing.
+	// A port that can't listen changes nothing: the retargeted one still listens.
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer taken.Close()
-	bad := []api.IngressRule{{HostAddress: "127.0.0.1", HostPort: uint16(taken.Addr().(*net.TCPAddr).Port), Port: 1}}
-	if err := f.Set(bad); err == nil {
+	if _, err := f.Set([]api.Port{{ExternalIP: "127.0.0.1", ExternalPort: uint16(taken.Addr().(*net.TCPAddr).Port), InternalPort: 1}}); err == nil {
 		t.Fatal("set onto a taken port succeeded")
 	}
-	if got := f.List(); len(got) != 1 || got[0].Port != 4000 {
-		t.Fatalf("after a failed set: %+v, want it unchanged", got)
-	}
-
-	if err := f.Set(nil); err != nil || len(f.List()) != 0 {
-		t.Fatalf("set nil: %v, %+v", err, f.List())
+	if got, err := f.Set([]api.Port{{ExternalIP: "127.0.0.1", InternalPort: 4000}}); err != nil || got[0].ExternalPort != first[0].ExternalPort {
+		t.Fatalf("after a failed set: %+v, %v; want external port %d", got, err, first[0].ExternalPort)
 	}
 }

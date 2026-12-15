@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"slices"
 	"strconv"
 	"sync"
 
@@ -23,7 +22,7 @@ type Namespace interface {
 
 // forward is a host port that reaches a port inside the namespace.
 type forward struct {
-	rule     api.IngressRule
+	mapping  api.Port
 	listener net.Listener
 }
 
@@ -39,55 +38,63 @@ func NewForwarder(namespace Namespace) *Forwarder {
 	return &Forwarder{namespace: namespace, forwards: map[uint16]*forward{}}
 }
 
-// Set makes the forwards `rules`. A forward that stays keeps listening, with its connections; a
-// rule with no host port keeps the one an existing forward to the same port was given. When a new
-// one can't listen, nothing changes.
-func (f *Forwarder) Set(rules []api.IngressRule) error {
+// Set makes the forwards `mappings`, and returns them as they listen, in the same order. A forward
+// that stays keeps listening, with its connections; a mapping with no host port keeps the one an
+// existing forward to the same port was given. When a new one can't listen, nothing changes.
+func (f *Forwarder) Set(mappings []api.Port) ([]api.Port, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	listening := make([]api.Port, len(mappings))
 	kept := map[uint16]bool{}
 	retarget := map[uint16]uint16{}
 
-	var added []api.IngressRule
+	var added []int
 
-	for _, rule := range rules {
-		if rule.HostAddress == "" {
-			rule.HostAddress = "0.0.0.0"
+	for i, mapping := range mappings {
+		if mapping.ExternalIP == "" {
+			mapping.ExternalIP = "0.0.0.0"
 		}
 
-		existing := f.match(rule, kept)
+		existing := f.match(mapping, kept)
 		if existing == nil {
-			added = append(added, rule)
+			listening[i] = mapping
+			added = append(added, i)
 			continue
 		}
 
-		kept[existing.rule.HostPort] = true
-		retarget[existing.rule.HostPort] = rule.Port
+		kept[existing.mapping.ExternalPort] = true
+		retarget[existing.mapping.ExternalPort] = mapping.InternalPort
+		listening[i] = existing.mapping
+		listening[i].InternalPort = mapping.InternalPort
 	}
 
-	// A rule that moves an existing host port to another address must close it first.
-	for _, rule := range added {
-		if existing, ok := f.forwards[rule.HostPort]; ok && rule.HostPort != 0 && !kept[rule.HostPort] {
+	// A mapping that moves an existing host port to another address must close it first.
+	for _, i := range added {
+		hostPort := listening[i].ExternalPort
+		if existing, ok := f.forwards[hostPort]; ok && hostPort != 0 && !kept[hostPort] {
 			_ = existing.listener.Close()
-			delete(f.forwards, rule.HostPort)
+			delete(f.forwards, hostPort)
 		}
 	}
 
 	var opened []*forward
 
-	for _, rule := range added {
-		listener, err := net.Listen("tcp", net.JoinHostPort(rule.HostAddress, strconv.Itoa(int(rule.HostPort))))
+	for _, i := range added {
+		mapping := listening[i]
+
+		listener, err := net.Listen("tcp", net.JoinHostPort(mapping.ExternalIP, strconv.Itoa(int(mapping.ExternalPort))))
 		if err != nil {
 			for _, o := range opened {
 				_ = o.listener.Close()
 			}
 
-			return fmt.Errorf("ingress %s:%d -> %d: %w", rule.HostAddress, rule.HostPort, rule.Port, err)
+			return nil, fmt.Errorf("ingress %s:%d -> %d: %w", mapping.ExternalIP, mapping.ExternalPort, mapping.InternalPort, err)
 		}
 
-		rule.HostPort = uint16(listener.Addr().(*net.TCPAddr).Port)
-		opened = append(opened, &forward{rule: rule, listener: listener})
+		mapping.ExternalPort = uint16(listener.Addr().(*net.TCPAddr).Port)
+		listening[i] = mapping
+		opened = append(opened, &forward{mapping: mapping, listener: listener})
 	}
 
 	for port, existing := range f.forwards {
@@ -95,23 +102,23 @@ func (f *Forwarder) Set(rules []api.IngressRule) error {
 			_ = existing.listener.Close()
 			delete(f.forwards, port)
 		} else {
-			existing.rule.Port = retarget[port]
+			existing.mapping.InternalPort = retarget[port]
 		}
 	}
 
 	for _, o := range opened {
-		f.forwards[o.rule.HostPort] = o
-		go serve(o.listener, f.dialer(o.rule.HostPort))
+		f.forwards[o.mapping.ExternalPort] = o
+		go serve(o.listener, f.dialer(o.mapping.ExternalPort))
 	}
 
-	return nil
+	return listening, nil
 }
 
-// match finds the existing forward `rule` describes that isn't already kept: the one on its host
+// match finds the existing forward `mapping` describes that isn't already kept: the one on its host
 // port and address, or with no host port, one on its address to the same port.
-func (f *Forwarder) match(rule api.IngressRule, kept map[uint16]bool) *forward {
-	if rule.HostPort != 0 {
-		if existing, ok := f.forwards[rule.HostPort]; ok && existing.rule.HostAddress == rule.HostAddress && !kept[rule.HostPort] {
+func (f *Forwarder) match(mapping api.Port, kept map[uint16]bool) *forward {
+	if mapping.ExternalPort != 0 {
+		if existing, ok := f.forwards[mapping.ExternalPort]; ok && existing.mapping.ExternalIP == mapping.ExternalIP && !kept[mapping.ExternalPort] {
 			return existing
 		}
 
@@ -119,7 +126,7 @@ func (f *Forwarder) match(rule api.IngressRule, kept map[uint16]bool) *forward {
 	}
 
 	for port, existing := range f.forwards {
-		if !kept[port] && existing.rule.HostAddress == rule.HostAddress && existing.rule.Port == rule.Port {
+		if !kept[port] && existing.mapping.ExternalIP == mapping.ExternalIP && existing.mapping.InternalPort == mapping.InternalPort {
 			return existing
 		}
 	}
@@ -138,28 +145,13 @@ func (f *Forwarder) dialer(hostPort uint16) func() (net.Conn, error) {
 			return nil, net.ErrClosed
 		}
 
-		return f.namespace.Dial(existing.rule.Port)
+		return f.namespace.Dial(existing.mapping.InternalPort)
 	}
-}
-
-// List lists the forwards' rules, with the host ports they listen on, by host port.
-func (f *Forwarder) List() []api.IngressRule {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	rules := make([]api.IngressRule, 0, len(f.forwards))
-	for _, existing := range f.forwards {
-		rules = append(rules, existing.rule)
-	}
-
-	slices.SortFunc(rules, func(a, b api.IngressRule) int { return int(a.HostPort) - int(b.HostPort) })
-
-	return rules
 }
 
 // Close closes every forward.
 func (f *Forwarder) Close() {
-	_ = f.Set(nil)
+	_, _ = f.Set(nil)
 }
 
 // serve accepts connections on `listener` until it closes, and pipes each one to a connection

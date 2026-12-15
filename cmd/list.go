@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"text/tabwriter"
@@ -27,11 +28,20 @@ var listCmd = &cobra.Command{
 			var ingress, egress []string
 
 			for _, rule := range namespace.Status.IngressRules {
-				ingress = append(ingress, fmt.Sprintf("%d->%d", rule.HostPort, rule.Port))
+				for _, port := range rule.Ports {
+					ingress = append(ingress, fmt.Sprintf("%d->%d", port.ExternalPort, port.InternalPort))
+				}
 			}
 
 			for _, rule := range namespace.Spec.EgressRules {
-				egress = append(egress, rule.Kind())
+				var peers, ports []string
+				for _, peer := range rule.To {
+					peers = append(peers, peer.Kind())
+				}
+				for _, port := range rule.Ports {
+					ports = append(ports, fmt.Sprintf("%d->%d", port.InternalPort, cmp.Or(port.ExternalPort, port.InternalPort)))
+				}
+				egress = append(egress, strings.Join(append([]string{strings.Join(peers, "+")}, ports...), ":"))
 			}
 
 			fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n", namespace.Name, namespace.Status.Pid, namespace.Status.Address,

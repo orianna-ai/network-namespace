@@ -1,52 +1,18 @@
 package api
 
-import (
-	"fmt"
-	"strconv"
-	"strings"
-)
-
-// IngressRule carries a host port to a port on localhost inside.
+// IngressRule carries external ports to internal ports on localhost inside.
 type IngressRule struct {
-	// HostAddress is the host address to listen on, every one if empty.
-	HostAddress string `json:"host_address,omitempty"`
-
-	// HostPort is the host port to listen on, a free one if 0.
-	HostPort uint16 `json:"host_port,omitempty"`
-
-	// Port is the port inside.
-	Port uint16 `json:"port"`
+	// Ports are the external ports to listen on, and the internal ports they reach.
+	Ports []Port `json:"ports"`
 }
 
-// ParseIngressRule parses an ingress rule, [[host_address:]host_port:]port. A lone port is carried from
-// the same host port.
+// ParseIngressRule parses an ingress rule for one port,
+// [[external_ip:]external_port:]internal_port.
 func ParseIngressRule(s string) (IngressRule, error) {
-	invalid := fmt.Errorf("%q isn't [[host_address:]host_port:]port", s)
-
-	parts := strings.Split(s, ":")
-	if len(parts) > 3 {
-		return IngressRule{}, invalid
+	port, err := ParsePort(s)
+	if err != nil {
+		return IngressRule{}, err
 	}
 
-	var ports []uint16
-
-	for _, part := range parts[max(len(parts)-2, 0):] {
-		port, err := strconv.ParseUint(part, 10, 16)
-		if err != nil {
-			return IngressRule{}, invalid
-		}
-
-		ports = append(ports, uint16(port))
-	}
-
-	rule := IngressRule{HostPort: ports[0], Port: ports[len(ports)-1]}
-	if len(parts) == 3 {
-		rule.HostAddress = parts[0]
-	}
-
-	if rule.Port == 0 {
-		return IngressRule{}, invalid
-	}
-
-	return rule, nil
+	return IngressRule{Ports: []Port{port}}, nil
 }

@@ -365,7 +365,9 @@ func TestLifecycle(t *testing.T) {
 		var namespace struct {
 			Status struct {
 				IngressRules []struct {
-					HostPort int `json:"host_port"`
+					Ports []struct {
+						ExternalPort int `json:"external_port"`
+					} `json:"ports"`
 				} `json:"ingress_rules"`
 			} `json:"status"`
 		}
@@ -374,7 +376,9 @@ func TestLifecycle(t *testing.T) {
 		}
 		var ports []int
 		for _, rule := range namespace.Status.IngressRules {
-			ports = append(ports, rule.HostPort)
+			for _, port := range rule.Ports {
+				ports = append(ports, port.ExternalPort)
+			}
 		}
 		return ports
 	}
@@ -419,10 +423,11 @@ func TestLifecycle(t *testing.T) {
 		}
 	}()
 	hostPort := fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
-	reaches := func() bool {
-		_, code := run("exec", "web", "--", "python3", "-c", probe, hostPort)
+	reachesOn := func(port string) bool {
+		_, code := run("exec", "web", "--", "python3", "-c", probe, port)
 		return code == 0
 	}
+	reaches := func() bool { return reachesOn(hostPort) }
 	if reaches() {
 		t.Error("reached the host's localhost without egress to it")
 	}
@@ -437,6 +442,20 @@ func TestLifecycle(t *testing.T) {
 	}
 	if reaches() {
 		t.Error("reached the host's localhost after egress to it was denied")
+	}
+
+	// An egress rule with a port reaches the host on that port only, mapped to its external port.
+	if _, code := run("update", "web", "--allow", "host:"+hostPort+":5432"); code != 0 {
+		t.Fatalf("update --allow host:%s:5432 exited %d", hostPort, code)
+	}
+	if !reachesOn("5432") {
+		t.Error("localhost:5432 didn't reach the host's port it maps to")
+	}
+	if reaches() {
+		t.Error("reached a host port no egress rule names")
+	}
+	if _, code := run("update", "web", "--deny", "host"); code != 0 {
+		t.Fatalf("update --deny host exited %d", code)
 	}
 
 	// Ingress added at runtime reaches the command, and the first rule keeps its host port.
