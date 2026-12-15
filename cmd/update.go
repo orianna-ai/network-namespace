@@ -59,7 +59,7 @@ Inbound routes that stay keep listening, with their connections, and outbound ro
 			before := len(spec.Routes)
 
 			spec.Routes = slices.DeleteFunc(spec.Routes, func(route api.Route) bool {
-				return route.Inbound() && uint(route.From.Host.Port) == port
+				return route.FromHost != nil && uint(route.FromHost.HostPort) == port
 			})
 
 			if len(spec.Routes) == before {
@@ -85,12 +85,13 @@ Inbound routes that stay keep listening, with their connections, and outbound ro
 			spec.AddRoute(route)
 		}
 
-		for _, kind := range updateRemoveOutbound {
-			if !slices.Contains([]string{api.KindInternet, api.KindHost, api.KindDocker}, kind) {
-				return fmt.Errorf("remove outbound %q: want %q, %q or %q", kind, api.KindInternet, api.KindHost, api.KindDocker)
+		for _, name := range updateRemoveOutbound {
+			kind, err := api.OutboundKind(name)
+			if err != nil {
+				return err
 			}
 
-			spec.RemoveRoutesTo(kind)
+			spec.RemoveRoutes(kind)
 		}
 
 		updated, err := c.Update(spec)

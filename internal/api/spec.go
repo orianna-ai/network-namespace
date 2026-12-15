@@ -50,10 +50,11 @@ func (s Spec) WithDefaults() Spec {
 	}
 
 	for i, route := range s.Routes {
-		if route.To.Docker != nil && route.To.Docker.Upstream == "" {
-			docker := *route.To.Docker
-			docker.Upstream = DefaultDockerUpstream
-			s.Routes[i].To.Docker = &docker
+		if route.ToDocker != nil {
+			docker := *route.ToDocker
+			docker.Upstream = cmp.Or(docker.Upstream, DefaultDockerUpstream)
+			docker.Port = cmp.Or(docker.Port, DefaultDockerPort)
+			s.Routes[i].ToDocker = &docker
 		}
 	}
 
@@ -71,7 +72,7 @@ func (s Spec) Validate() error {
 			errs = append(errs, fmt.Errorf("route %d, %s: %w", i, route, err))
 		}
 
-		if route.To.Docker != nil {
+		if route.ToDocker != nil {
 			dockers++
 		}
 	}
@@ -91,52 +92,38 @@ func (s Spec) Validate() error {
 }
 
 func (r Route) validate() error {
-	from, to := r.From.Kind(), r.To.Kind()
-
 	switch {
-	case from == "" || to == "":
-		return fmt.Errorf("set exactly one kind of endpoint at each end")
+	case r.Kind() == "":
+		return fmt.Errorf("set exactly one of %s, %s, %s and %s", KindFromHost, KindToInternet, KindToHost, KindToDocker)
 
-	case from == KindHost && to == KindNamespace:
-		if r.To.Namespace.Port == 0 {
-			return fmt.Errorf("a route into the namespace needs its port inside")
+	case r.FromHost != nil:
+		if r.FromHost.Port == 0 {
+			return fmt.Errorf("a route from the host needs its port inside")
 		}
 
-		if r.From.Host.IP != "" {
-			if _, err := netip.ParseAddr(r.From.Host.IP); err != nil {
+		if r.FromHost.HostIP != "" {
+			if _, err := netip.ParseAddr(r.FromHost.HostIP); err != nil {
 				return err
 			}
 		}
 
-	case from == KindNamespace && to == KindHost:
-		if r.To.Host.IP != "" {
-			return fmt.Errorf("a route to the host always reaches its localhost: leave out ip")
+	case r.ToHost != nil:
+		if r.ToHost.Port == 0 && r.ToHost.HostPort != 0 {
+			return fmt.Errorf("a route to a host port needs the port inside it maps to")
 		}
 
-		if r.From.Namespace.Port == 0 && r.To.Host.Port != 0 {
-			return fmt.Errorf("a route to a host port needs the port inside it comes from")
-		}
-
-	case from == KindNamespace && to == KindInternet:
-		if r.From.Namespace.Port != 0 {
-			return fmt.Errorf("a route to the internet takes its port on the internet: leave out the namespace's")
-		}
-
-	case from == KindNamespace && to == KindDocker:
-		if _, err := netip.ParseAddr(r.To.Docker.Address); err != nil {
+	case r.ToDocker != nil:
+		if _, err := netip.ParseAddr(r.ToDocker.Address); err != nil {
 			return fmt.Errorf("docker address: %w", err)
 		}
-
-	default:
-		return fmt.Errorf("routes go from the host to the namespace, or from the namespace to the host, the internet or docker")
 	}
 
 	return nil
 }
 
-// HasRouteTo reports whether a route goes out of the namespace to an endpoint of the kind `kind`.
-func (s Spec) HasRouteTo(kind string) bool {
-	return slices.ContainsFunc(s.Routes, func(route Route) bool { return route.Outbound() && route.To.Kind() == kind })
+// HasRoute reports whether the spec has a route of the kind `kind`.
+func (s Spec) HasRoute(kind string) bool {
+	return slices.ContainsFunc(s.Routes, func(route Route) bool { return route.Kind() == kind })
 }
 
 // AddRoute adds `route`, unless the spec has it.
@@ -146,20 +133,18 @@ func (s *Spec) AddRoute(route Route) {
 	}
 }
 
-// RemoveRoutesTo removes the routes out of the namespace to endpoints of the kind `kind`.
-func (s *Spec) RemoveRoutesTo(kind string) {
-	s.Routes = slices.DeleteFunc(slices.Clone(s.Routes), func(route Route) bool {
-		return route.Outbound() && route.To.Kind() == kind
-	})
+// RemoveRoutes removes the routes of the kind `kind`.
+func (s *Spec) RemoveRoutes(kind string) {
+	s.Routes = slices.DeleteFunc(slices.Clone(s.Routes), func(route Route) bool { return route.Kind() == kind })
 }
 
-// Docker is the spec's route to Docker, if any, and the port inside that serves it.
-func (s Spec) Docker() (*DockerEndpoint, uint16) {
+// Docker is the spec's route to Docker, if any.
+func (s Spec) Docker() *ToDocker {
 	for _, route := range s.Routes {
-		if route.To.Docker != nil {
-			return route.To.Docker, cmp.Or(route.From.Namespace.Port, DefaultDockerPort)
+		if route.ToDocker != nil {
+			return route.ToDocker
 		}
 	}
 
-	return nil, 0
+	return nil
 }

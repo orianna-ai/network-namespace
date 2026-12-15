@@ -42,10 +42,10 @@ network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev &
   "name": "web",
   "spec": {
     "routes": [
-      {"from": {"host": {"port": 32001}}, "to": {"namespace": {"port": 3000}}},
-      {"from": {"namespace": {}}, "to": {"internet": {}}},
-      {"from": {"namespace": {"port": 5432}}, "to": {"host": {"port": 15432}}},
-      {"from": {"namespace": {}}, "to": {"docker": {"address": "127.0.0.2"}}}
+      {"from_host": {"host_port": 32001, "port": 3000}},
+      {"to_internet": {}},
+      {"to_host": {"port": 5432, "host_port": 15432}},
+      {"to_docker": {"address": "127.0.0.2"}}
     ],
     "subnet": "192.168.127.0/24",
     "mtu": 65520
@@ -55,7 +55,7 @@ network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev &
     "address": "192.168.127.2",
     "gateway": "192.168.127.1",
     "routes": [
-      {"from": {"host": {"port": 32001, "ip": "0.0.0.0"}}, "to": {"namespace": {"port": 3000}}},
+      {"from_host": {"host_ip": "0.0.0.0", "host_port": 32001, "port": 3000}},
       …
     ],
     "listening_ports": [3000]
@@ -67,62 +67,52 @@ network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev &
 created. To script a change, edit the JSON and update from it, or use `update`'s flags:
 
 ```sh
-network-namespace get web | jq '.spec.routes += [{"from": {"namespace": {}}, "to": {"host": {}}}]' | network-namespace update web -f -
+network-namespace get web | jq '.spec.routes += [{"to_host": {}}]' | network-namespace update web -f -
 network-namespace update web --remove-inbound 32001 --remove-outbound internet
 ```
 
 ### Routes
 
-A route goes `from` one endpoint `to` another, and the namespace is at exactly one end. An endpoint
-is one of:
+Each route is one kind, with only the options that mean something for it. In every kind, `port` is
+a port as commands inside see it, and `host_port` a port on the host. Routes only allow: a
+connection goes through when any route matches it, and nothing does without one.
 
-| Endpoint | Is |
-|---|---|
-| `{"namespace": {"port": …}}` | the namespace itself |
-| `{"host": {"port": …, "ip": …}}` | the host the namespace runs on |
-| `{"internet": {"port": …}}` | public addresses, and the host's DNS resolvers |
-| `{"docker": {"address": …, "upstream": …}}` | the host's Docker daemon: see [Docker](#docker) |
+| Route | Flag | Lets |
+|---|---|---|
+| `from_host` | `--inbound [[host_ip:]host_port:]port` | connections to `host_port` on the host reach `port` inside |
+| `to_internet` | `--outbound internet[:port]` | commands inside reach public addresses, and the host's DNS resolvers |
+| `to_host` | `--outbound host[:[host_port:]port]` | commands inside reach the host's `localhost` |
+| `to_docker` | `--outbound docker:ADDRESS` | commands inside use the host's Docker daemon: see [Docker](#docker) |
 
-Each kind has its own type, with options of its own, so kinds such as domains or address ranges can
-come later. Routes only allow: a connection goes through when any route matches it.
+Kinds such as domains or address ranges can come later, each as its own type.
 
-### Inbound
+### From the host
 
-A route from `host` to `namespace` listens on the host port, on every address unless `ip` names
-one, and carries each connection to that port inside. Host port 0 takes a free one, which
-`status.routes` shows and later updates keep. On the command line, `--inbound
-[[ip:]host_port:]port`; a lone port listens on the same port on the host. A route that stays across
-an update keeps listening, with its connections.
+`from_host` listens on `host_port`, on every address unless `host_ip` names one, and carries each
+connection to `port` inside. A `host_port` of 0 takes a free one, which `status.routes` shows and
+later updates keep; a lone port on the command line listens on the same port on the host. A route
+that stays across an update keeps listening, with its connections.
 
-### Outbound
+### Out of the namespace
 
-A route from `namespace` lets commands inside reach its `to`, on every port unless it names one:
-
-| Flag | Commands inside reach |
-|---|---|
-| `--outbound internet[:port]` | public addresses, and the host's DNS resolvers |
-| `--outbound host[:[host_port:]port]` | the host's `localhost`: at the gateway address, and at `127.0.0.1` on any port nothing inside listens on |
-| `--outbound docker:ADDRESS` | the host's Docker daemon, at `DOCKER_HOST` inside |
-
-A route to the host can map a port to another one: `host:15432:5432`, or `{"from": {"namespace":
-{"port": 5432}}, "to": {"host": {"port": 15432}}}`, takes `localhost:5432` inside to the host's
-`15432`. A route to the internet with a port still lets names resolve.
+`to_internet` and `to_host` allow every port, or only `port`. `to_host` reaches the host's
+`localhost` at the gateway address, and at `127.0.0.1` on any port nothing inside listens on: a
+port a command inside listens on stays its own, and any other reaches the host's. With `host_port`
+it maps a port to another one: `{"port": 5432, "host_port": 15432}`, or `host:15432:5432`, takes
+`localhost:5432` inside to the host's `15432`. A route to the internet with a port still lets names
+resolve.
 
 Private and link-local addresses, such as the pod network and the cloud's metadata server, are never
 reachable. A refused connection fails at once and is logged, once a minute for each destination, to
-the namespace's log. Outbound changes apply to new connections.
-
-With a route to `host`, `localhost:<port>` inside tries the namespace first and then the host: a
-port a command inside listens on stays its own, and any other reaches the host's, if a route allows
-it.
+the namespace's log. Changes apply to new connections.
 
 ### Docker
 
-A route to `docker` serves the Docker API inside, on `localhost:2375` unless the route's `from`
-names another port, and sets `DOCKER_HOST` to it for commands `exec` starts:
+`to_docker` serves the Docker API inside, on `localhost:2375` unless it names another `port`, and
+sets `DOCKER_HOST` to it for commands `exec` starts:
 
 ```json
-{"from": {"namespace": {}}, "to": {"docker": {"address": "127.0.0.2", "upstream": "127.0.0.1:2375"}}}
+{"to_docker": {"address": "127.0.0.2", "upstream": "127.0.0.1:2375", "port": 2375}}
 ```
 
 The API passes through to `upstream`, the host's Docker daemon, except that ports a container
@@ -146,13 +136,13 @@ process in the namespace with it.
 
 The daemon stays in the caller's namespaces and serves the namespace:
 
-- **Outbound routes.** gVisor's TCP/IP stack serves the TAP device. It terminates each TCP connection and UDP
-  flow a command opens, checks it against the routes out, and carries it on over an ordinary socket.
-- **Localhost.** With a route to `host`, an nftables rule inside sends TCP connections to `127.0.0.1`
+- **Routes out.** gVisor's TCP/IP stack serves the TAP device. It terminates each TCP connection and UDP
+  flow a command opens, checks it against the routes, and carries it on over an ordinary socket.
+- **Localhost.** With `to_host`, an nftables rule inside sends TCP connections to `127.0.0.1`
   on ports nothing inside listens on out through the TAP device. The helper keeps the set of ports
   listening inside, and the daemon checks again as each connection arrives, so a port a command has
   just started listening on still reaches it.
-- **Inbound routes** listen on host ports and carry each connection to `localhost:<port>` inside.
+- **`from_host` routes** listen on host ports and carry each connection to `localhost:<port>` inside.
 - **Exec** passes the caller's stdin, stdout and stderr to the helper, which starts the command on
   them, and passes back its exit status.
 

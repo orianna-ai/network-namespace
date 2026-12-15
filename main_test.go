@@ -365,14 +365,9 @@ func TestLifecycle(t *testing.T) {
 		var namespace struct {
 			Status struct {
 				Routes []struct {
-					From struct {
-						Host *struct {
-							Port int `json:"port"`
-						} `json:"host"`
-					} `json:"from"`
-					To struct {
-						Namespace *struct{} `json:"namespace"`
-					} `json:"to"`
+					FromHost *struct {
+						HostPort int `json:"host_port"`
+					} `json:"from_host"`
 				} `json:"routes"`
 			} `json:"status"`
 		}
@@ -381,8 +376,8 @@ func TestLifecycle(t *testing.T) {
 		}
 		var ports []int
 		for _, route := range namespace.Status.Routes {
-			if route.To.Namespace != nil {
-				ports = append(ports, route.From.Host.Port)
+			if route.FromHost != nil {
+				ports = append(ports, route.FromHost.HostPort)
 			}
 		}
 		return ports
