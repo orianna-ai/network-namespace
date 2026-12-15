@@ -411,9 +411,9 @@ func TestLifecycle(t *testing.T) {
 		t.Errorf("exec exit 3 exited %d", code)
 	}
 
-	// Configuring it again with the same routes keeps its host port.
+	// Configuring it again with the same routes changes nothing, and keeps its host port.
 	if out, _ := configure(); fmt.Sprint(hostPorts(out)) != fmt.Sprint(first) {
-		t.Errorf("configuring again moved the inbound route from %v to %v", first, hostPorts(out))
+		t.Errorf("configuring again changed the inbound routes from %v to %v", first, hostPorts(out))
 	}
 
 	// Routes to the host follow configure.
@@ -447,8 +447,8 @@ func TestLifecycle(t *testing.T) {
 	if !reaches() {
 		t.Error("didn't reach the host's localhost with a route to it")
 	}
-	if _, code := configure(); code != 0 {
-		t.Fatalf("configure without --outbound host exited %d", code)
+	if _, code := configure("--overwrite"); code != 0 {
+		t.Fatalf("configure --overwrite without --outbound host exited %d", code)
 	}
 	if reaches() {
 		t.Error("reached the host's localhost after its route was removed")
@@ -464,12 +464,12 @@ func TestLifecycle(t *testing.T) {
 	if reaches() {
 		t.Error("reached a host port no route names")
 	}
-	if _, code := configure(); code != 0 {
-		t.Fatalf("configure without --outbound host exited %d", code)
+	if _, code := configure("--overwrite"); code != 0 {
+		t.Fatalf("configure --overwrite without --outbound host exited %d", code)
 	}
 
 	// An inbound route added at runtime reaches the command, and the first keeps its host port.
-	out, _ = configure("--inbound", "127.0.0.1:0:3000")
+	out, _ = configure("--inbound", "0:3000")
 	both := hostPorts(out)
 	if len(both) != 2 || !strings.Contains(fmt.Sprint(both), fmt.Sprint(first[0])) {
 		t.Fatalf("after adding a route: %v, want two including %d", both, first[0])

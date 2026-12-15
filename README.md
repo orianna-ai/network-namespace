@@ -20,7 +20,7 @@ Create a namespace, run commands in it, change it, and delete it:
 network-namespace configure web --inbound 32001:3000 --outbound internet
 network-namespace exec web -- npm run dev &
 network-namespace exec web -- npm test                  # exits with the command's status
-network-namespace configure web --inbound 32001:3000 --outbound internet --outbound host:15432:5432
+network-namespace configure web --outbound host:15432:5432  # adds a route
 network-namespace get web                               # the namespace as JSON
 network-namespace list
 network-namespace delete web                            # ends everything in it
@@ -63,12 +63,15 @@ network-namespace run --inbound 32002:3000 --outbound internet -- npm run dev &
 }
 ```
 
-`configure` creates a namespace, or sets the routes of one that's running to exactly the ones it's
-given, while commands keep running. Running it again with the same routes changes nothing.
-`subnet` and `mtu` are fixed when the namespace is created. To change one route, edit the JSON:
+`configure` creates a namespace, or adds routes to one that's running, while commands keep running.
+A route the namespace already has is left as it is, so running it again changes nothing. With
+`--overwrite`, the routes given replace all of the namespace's routes instead, which is how routes
+are removed. `subnet` and `mtu` are fixed when the namespace is created.
 
 ```sh
-network-namespace get web | jq '.spec.routes += [{"to_host": {}}]' | network-namespace configure web -f -
+network-namespace configure web --overwrite --inbound 32001:3000  # only this route
+network-namespace get web | jq 'del(.spec.routes[] | select(.to_internet))' |
+  network-namespace configure web --overwrite -f -
 ```
 
 ### Routes
