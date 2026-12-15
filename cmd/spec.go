@@ -61,7 +61,7 @@ func (f *specFlags) spec(name string) (api.Spec, error) {
 			return api.Spec{}, err
 		}
 
-		spec.AllowEgress(rule)
+		spec.AddEgressRule(rule)
 	}
 
 	if f.subnet != "" {

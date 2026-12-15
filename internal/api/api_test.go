@@ -36,7 +36,7 @@ func TestEgress(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		spec.AllowEgress(rule)
+		spec.AddEgressRule(rule)
 	}
 
 	want := []EgressRule{
@@ -51,8 +51,8 @@ func TestEgress(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	spec.DenyEgress(Host)
-	if spec.AllowsEgress(Host) || !spec.AllowsEgress(Internet) {
+	spec.RemoveEgressTo(Host)
+	if spec.HasEgressTo(Host) || !spec.HasEgressTo(Internet) {
 		t.Fatalf("after denying host: %+v", spec.EgressRules)
 	}
 
