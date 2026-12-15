@@ -1,26 +1,33 @@
 package namespace
 
-import (
-	"encoding/json"
-	"fmt"
-	"os"
-
-	"golang.org/x/sys/unix"
-)
-
 // The supervisor and the helper talk over a SOCK_SEQPACKET socket pair: each request and each
-// response is one JSON message, and a response can carry one file descriptor.
+// response is one JSON message, which can carry file descriptors.
 
 type request struct {
-	Op      string   `json:"op"`
-	Port    uint16   `json:"port,omitempty"`
-	Address string   `json:"address,omitempty"`
+	Op string `json:"op"`
+
+	// Port and Address are what to dial or listen on.
+	Port    uint16 `json:"port,omitempty"`
+	Address string `json:"address,omitempty"`
+
+	// Command, Env and Dir are what to exec. The request carries the command's stdin, stdout and
+	// stderr, and a socket the helper writes its exit to.
+	Command []string `json:"command,omitempty"`
 	Env     []string `json:"env,omitempty"`
+	Dir     string   `json:"dir,omitempty"`
+
+	// Pid and Signal are which process group to signal, and with what.
+	Pid    int `json:"pid,omitempty"`
+	Signal int `json:"signal,omitempty"`
+
+	// Enable turns the localhost fallback on or off.
+	Enable bool `json:"enable,omitempty"`
 }
 
 type response struct {
 	Error     string     `json:"error,omitempty"`
 	Listeners []listener `json:"listeners,omitempty"`
+	Pid       int        `json:"pid,omitempty"`
 }
 
 type listener struct {
@@ -28,65 +35,17 @@ type listener struct {
 	Port    uint16 `json:"port"`
 }
 
+// exit is what the helper writes to a command's exit socket when it exits.
+type exit struct {
+	Code int `json:"code"`
+}
+
 const (
 	opTap       = "tap"
-	opStart     = "start"
+	opExec      = "exec"
+	opSignal    = "signal"
 	opDial      = "dial"
 	opListen    = "listen"
 	opListeners = "listeners"
+	opFallback  = "fallback"
 )
-
-const maxMessage = 1 << 20
-
-func send(fd int, message any, file *os.File) error {
-	data, err := json.Marshal(message)
-	if err != nil {
-		return err
-	}
-	var rights []byte
-	if file != nil {
-		rights = unix.UnixRights(int(file.Fd()))
-	}
-	return unix.Sendmsg(fd, data, rights, nil, 0)
-}
-
-func receive(fd int, message any) (*os.File, error) {
-	data := make([]byte, maxMessage)
-	control := make([]byte, unix.CmsgSpace(4))
-	n, controlLen, _, _, err := unix.Recvmsg(fd, data, control, unix.MSG_CMSG_CLOEXEC)
-	if err != nil {
-		return nil, err
-	}
-	if n == 0 {
-		return nil, fmt.Errorf("the other side closed the connection")
-	}
-
-	var file *os.File
-	if controlLen > 0 {
-		messages, err := unix.ParseSocketControlMessage(control[:controlLen])
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range messages {
-			fds, err := unix.ParseUnixRights(&m)
-			if err != nil {
-				return nil, err
-			}
-			for _, passed := range fds {
-				if file == nil {
-					file = os.NewFile(uintptr(passed), "passed")
-				} else {
-					unix.Close(passed)
-				}
-			}
-		}
-	}
-
-	if err := json.Unmarshal(data[:n], message); err != nil {
-		if file != nil {
-			file.Close()
-		}
-		return nil, err
-	}
-	return file, nil
-}

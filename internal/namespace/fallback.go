@@ -28,8 +28,43 @@ const insideMark = 0x6e6e
 // listening inside, which the NAT rule leaves alone.
 type fallback struct {
 	conn   *nftables.Conn
+	table  *nftables.Table
 	set    *nftables.Set
 	inside map[uint16]bool
+
+	done    chan struct{}
+	stopped chan struct{}
+}
+
+// startFallback installs the fallback and keeps its set in step until stop.
+func startFallback(tapName string, target netip.Addr) (*fallback, error) {
+	f, err := setUpFallback(tapName, target)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := f.sync(); err != nil {
+		_ = f.remove()
+		return nil, err
+	}
+
+	go f.run()
+
+	return f, nil
+}
+
+// stop stops keeping the set, and removes the NAT rules.
+func (f *fallback) stop() error {
+	close(f.done)
+	<-f.stopped
+
+	return f.remove()
+}
+
+func (f *fallback) remove() error {
+	f.conn.DelTable(f.table)
+
+	return f.conn.Flush()
 }
 
 // setUpFallback lets connections to 127.0.0.1 leave through `tapName` and installs the NAT rules
@@ -97,7 +132,14 @@ func setUpFallback(tapName string, target netip.Addr) (*fallback, error) {
 		return nil, fmt.Errorf("install the NAT rules: %w", err)
 	}
 
-	return &fallback{conn: conn, set: set, inside: map[uint16]bool{}}, nil
+	return &fallback{
+		conn:    conn,
+		table:   table,
+		set:     set,
+		inside:  map[uint16]bool{},
+		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
+	}, nil
 }
 
 // ifname is an interface name as nftables compares it, padded to IFNAMSIZ.
@@ -167,16 +209,25 @@ func element(port uint16) nftables.SetElement {
 	return nftables.SetElement{Key: binary.BigEndian.AppendUint16(nil, port)}
 }
 
-// run keeps the set in step with the ports listening inside, forever.
+// run keeps the set in step with the ports listening inside, until stop.
 func (f *fallback) run() {
+	defer close(f.stopped)
+
 	var logged time.Time
 
+	ticker := time.NewTicker(fallbackInterval)
+	defer ticker.Stop()
+
 	for {
+		select {
+		case <-f.done:
+			return
+		case <-ticker.C:
+		}
+
 		if err := f.sync(); err != nil && time.Since(logged) > time.Minute {
 			logged = time.Now()
 			log.Printf("network-namespace: update the ports listening inside: %v", err)
 		}
-
-		time.Sleep(fallbackInterval)
 	}
 }

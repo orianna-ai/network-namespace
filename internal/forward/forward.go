@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/netstack"
 )
 
@@ -20,96 +21,145 @@ type Namespace interface {
 	Listen(address string) (net.Listener, error)
 }
 
-// Forward is a port on the host that reaches a port inside the namespace.
-type Forward struct {
-	HostAddress string `json:"host_address"`
-	HostPort    uint16 `json:"host_port"`
-	Port        uint16 `json:"port"`
-
+// forward is a host port that reaches a port inside the namespace.
+type forward struct {
+	rule     api.IngressRule
 	listener net.Listener
 }
 
-// Forwards are a namespace's forwards, by host port.
+// Forwards carry a namespace's ingress: host ports that reach ports inside.
 type Forwards struct {
 	namespace Namespace
 	mu        sync.Mutex
-	forwards  map[uint16]*Forward
+	forwards  map[uint16]*forward
 }
 
 // NewForwards returns the forwards of `namespace`.
 func NewForwards(namespace Namespace) *Forwards {
-	return &Forwards{namespace: namespace, forwards: map[uint16]*Forward{}}
+	return &Forwards{namespace: namespace, forwards: map[uint16]*forward{}}
 }
 
-// Add listens on `hostAddress`:`hostPort`, a free port if `hostPort` is 0, and carries each
-// connection to `port` on localhost inside the namespace.
-func (f *Forwards) Add(hostAddress string, hostPort uint16, port uint16) (Forward, error) {
-	if hostAddress == "" {
-		hostAddress = "0.0.0.0"
-	}
-
-	listener, err := net.Listen("tcp", net.JoinHostPort(hostAddress, strconv.Itoa(int(hostPort))))
-	if err != nil {
-		return Forward{}, err
-	}
-
-	forward := &Forward{
-		HostAddress: hostAddress,
-		HostPort:    uint16(listener.Addr().(*net.TCPAddr).Port),
-		Port:        port,
-		listener:    listener,
-	}
-
-	f.mu.Lock()
-	f.forwards[forward.HostPort] = forward
-	f.mu.Unlock()
-
-	go serve(listener, func() (net.Conn, error) { return f.namespace.Dial(port) })
-
-	return *forward, nil
-}
-
-// Remove closes the forward on `hostPort`.
-func (f *Forwards) Remove(hostPort uint16) error {
+// Set makes the forwards `rules`. A forward that stays keeps listening, with its connections; a
+// rule with no host port keeps the one an existing forward to the same port was given. When a new
+// one can't listen, nothing changes.
+func (f *Forwards) Set(rules []api.IngressRule) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	forward, ok := f.forwards[hostPort]
-	if !ok {
-		return fmt.Errorf("nothing is forwarded from host port %d", hostPort)
+	kept := map[uint16]bool{}
+	retarget := map[uint16]uint16{}
+
+	var added []api.IngressRule
+
+	for _, rule := range rules {
+		if rule.HostAddress == "" {
+			rule.HostAddress = "0.0.0.0"
+		}
+
+		existing := f.match(rule, kept)
+		if existing == nil {
+			added = append(added, rule)
+			continue
+		}
+
+		kept[existing.rule.HostPort] = true
+		retarget[existing.rule.HostPort] = rule.Port
 	}
 
-	delete(f.forwards, hostPort)
+	// A rule that moves an existing host port to another address must close it first.
+	for _, rule := range added {
+		if existing, ok := f.forwards[rule.HostPort]; ok && rule.HostPort != 0 && !kept[rule.HostPort] {
+			_ = existing.listener.Close()
+			delete(f.forwards, rule.HostPort)
+		}
+	}
 
-	return forward.listener.Close()
+	var opened []*forward
+
+	for _, rule := range added {
+		listener, err := net.Listen("tcp", net.JoinHostPort(rule.HostAddress, strconv.Itoa(int(rule.HostPort))))
+		if err != nil {
+			for _, o := range opened {
+				_ = o.listener.Close()
+			}
+
+			return fmt.Errorf("ingress %s:%d -> %d: %w", rule.HostAddress, rule.HostPort, rule.Port, err)
+		}
+
+		rule.HostPort = uint16(listener.Addr().(*net.TCPAddr).Port)
+		opened = append(opened, &forward{rule: rule, listener: listener})
+	}
+
+	for port, existing := range f.forwards {
+		if !kept[port] {
+			_ = existing.listener.Close()
+			delete(f.forwards, port)
+		} else {
+			existing.rule.Port = retarget[port]
+		}
+	}
+
+	for _, o := range opened {
+		f.forwards[o.rule.HostPort] = o
+		go serve(o.listener, f.dialer(o.rule.HostPort))
+	}
+
+	return nil
 }
 
-// List lists the forwards, by host port.
-func (f *Forwards) List() []Forward {
+// match finds the existing forward `rule` describes that isn't already kept: the one on its host
+// port and address, or with no host port, one on its address to the same port.
+func (f *Forwards) match(rule api.IngressRule, kept map[uint16]bool) *forward {
+	if rule.HostPort != 0 {
+		if existing, ok := f.forwards[rule.HostPort]; ok && existing.rule.HostAddress == rule.HostAddress && !kept[rule.HostPort] {
+			return existing
+		}
+
+		return nil
+	}
+
+	for port, existing := range f.forwards {
+		if !kept[port] && existing.rule.HostAddress == rule.HostAddress && existing.rule.Port == rule.Port {
+			return existing
+		}
+	}
+
+	return nil
+}
+
+// dialer dials the port inside that the forward on `hostPort` reaches now.
+func (f *Forwards) dialer(hostPort uint16) func() (net.Conn, error) {
+	return func() (net.Conn, error) {
+		f.mu.Lock()
+		existing, ok := f.forwards[hostPort]
+		f.mu.Unlock()
+
+		if !ok {
+			return nil, net.ErrClosed
+		}
+
+		return f.namespace.Dial(existing.rule.Port)
+	}
+}
+
+// List lists the forwards' rules, with the host ports they listen on, by host port.
+func (f *Forwards) List() []api.IngressRule {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	forwards := make([]Forward, 0, len(f.forwards))
-	for _, forward := range f.forwards {
-		forwards = append(forwards, *forward)
+	rules := make([]api.IngressRule, 0, len(f.forwards))
+	for _, existing := range f.forwards {
+		rules = append(rules, existing.rule)
 	}
 
-	slices.SortFunc(forwards, func(a, b Forward) int { return int(a.HostPort) - int(b.HostPort) })
+	slices.SortFunc(rules, func(a, b api.IngressRule) int { return int(a.HostPort) - int(b.HostPort) })
 
-	return forwards
+	return rules
 }
 
-// HostPorts are the host ports the forwards listen on.
-func (f *Forwards) HostPorts() map[uint16]bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	ports := map[uint16]bool{}
-	for port := range f.forwards {
-		ports[port] = true
-	}
-
-	return ports
+// Close closes every forward.
+func (f *Forwards) Close() {
+	_ = f.Set(nil)
 }
 
 // serve accepts connections on `listener` until it closes, and pipes each one to a connection
