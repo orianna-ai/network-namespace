@@ -19,7 +19,6 @@ type Namespace interface {
 	Listen(address string) (net.Listener, error)
 }
 
-// forward is a host port that reaches a port inside the namespace.
 // Mapping carries a port on the host to a port on localhost inside the namespace.
 type Mapping struct {
 	// ExternalIP and ExternalPort are where it listens on the host: every address if ExternalIP is
@@ -31,12 +30,13 @@ type Mapping struct {
 	InternalPort uint16
 }
 
+// forward is a host port that reaches a port inside the namespace.
 type forward struct {
 	mapping  Mapping
 	listener net.Listener
 }
 
-// Forwarder carries a namespace's inbound routes: host ports that reach ports inside.
+// Forwarder carries a namespace's from_host routes: host ports that reach ports inside.
 type Forwarder struct {
 	namespace Namespace
 	mu        sync.Mutex

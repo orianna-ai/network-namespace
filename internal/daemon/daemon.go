@@ -17,7 +17,7 @@ import (
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
-	"github.com/orianna-ai/network-namespace/internal/egress"
+	"github.com/orianna-ai/network-namespace/internal/firewall"
 	"github.com/orianna-ai/network-namespace/internal/netns"
 	"github.com/orianna-ai/network-namespace/internal/netstack"
 	"github.com/orianna-ai/network-namespace/internal/portforward"
@@ -38,7 +38,7 @@ type Daemon struct {
 	docker           *dockerproxy.Proxy
 	dockerRoute      api.ToDocker
 	reverseForwarder *portforward.ReverseForwarder
-	policy           atomic.Pointer[egress.Policy]
+	policy           atomic.Pointer[firewall.Policy]
 	denied           sync.Map
 
 	mu       sync.Mutex
@@ -60,7 +60,7 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 	d := &Daemon{name: name, gateway: subnet.Addr().Next(), spec: api.Spec{}, done: make(chan struct{})}
 	d.address = d.gateway.Next()
 	d.localhost = d.address.Next()
-	d.policy.Store(&egress.Policy{})
+	d.policy.Store(&firewall.Policy{})
 
 	ns, err := netns.Start(netns.Options{
 		Address:  netip.PrefixFrom(d.address, subnet.Bits()),
@@ -177,11 +177,11 @@ func (d *Daemon) Update(spec api.Spec) error {
 		d.fallback = host
 	}
 
-	d.policy.Store(&egress.Policy{
+	d.policy.Store(&firewall.Policy{
 		Routes:    spec.Routes,
 		Gateway:   d.gateway,
 		Localhost: d.localhost,
-		Resolvers: egress.Resolvers("/etc/resolv.conf"),
+		Resolvers: firewall.Resolvers("/etc/resolv.conf"),
 	})
 
 	d.spec = spec
@@ -311,7 +311,7 @@ func (d *Daemon) Done() <-chan struct{} {
 	return d.done
 }
 
-// dial opens a connection a command inside opened out of the namespace, as egress allows.
+// dial opens a connection a command inside opened out of the namespace, as the firewall allows.
 func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, error) {
 	policy := d.policy.Load()
 
