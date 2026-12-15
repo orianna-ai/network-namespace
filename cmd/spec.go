@@ -84,20 +84,20 @@ func (f *specFlags) spec(name string) (api.Spec, error) {
 }
 
 // readNamespace reads a namespace as JSON from `path`, or stdin if it's -.
-func readNamespace(path string) (api.NetworkNamespace, error) {
+func readNamespace(path string) (api.Namespace, error) {
 	file := os.Stdin
 
 	if path != "-" {
 		var err error
 		if file, err = os.Open(path); err != nil {
-			return api.NetworkNamespace{}, err
+			return api.Namespace{}, err
 		}
 		defer file.Close()
 	}
 
-	namespace, err := api.DecodeNetworkNamespace(file)
+	namespace, err := api.DecodeNamespace(file)
 	if err != nil {
-		return api.NetworkNamespace{}, fmt.Errorf("%s: %w", path, err)
+		return api.Namespace{}, fmt.Errorf("%s: %w", path, err)
 	}
 
 	return namespace, nil
