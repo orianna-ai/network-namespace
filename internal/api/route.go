@@ -207,20 +207,6 @@ func ParseOutboundRoute(s string) (Route, error) {
 	}
 }
 
-// OutboundKind is the kind of route out to `name`: internet, host or docker.
-func OutboundKind(name string) (string, error) {
-	switch name {
-	case "internet":
-		return KindToInternet, nil
-	case "host":
-		return KindToHost, nil
-	case "docker":
-		return KindToDocker, nil
-	default:
-		return "", fmt.Errorf("%q: want internet, host or docker", name)
-	}
-}
-
 func parsePort(s string) (uint16, error) {
 	port, err := strconv.ParseUint(s, 10, 16)
 	if err != nil {

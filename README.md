@@ -66,9 +66,12 @@ network-namespace exec b -- npm run dev &
 ```
 
 `configure` creates a namespace, or adds routes to one that's running, while commands keep running.
-A route the namespace already has is left as it is, so running it again changes nothing. With
-`--overwrite`, the routes given replace all of the namespace's routes instead, which is how routes
-are removed. `subnet` and `mtu` are fixed when the namespace is created.
+A route the namespace already has is left as it is, so running it again changes nothing, and a route
+replaces the one it would clash with: an inbound route on the same host port, or the route to
+Docker. So `configure web --inbound 32001:4000` points host port 32001 at port 4000 inside, without
+dropping its connections. With `--overwrite`, the routes given replace all of the namespace's routes
+instead, which is how routes are removed. `subnet` and `mtu` are fixed when the namespace is
+created.
 
 ```sh
 network-namespace configure web --overwrite --inbound 32001:3000  # only this route
@@ -128,7 +131,7 @@ container publishes on the host's wildcard or loopback addresses are published o
 the namespace's own address on the host, instead, and reach `localhost` inside. Two namespaces with
 their own addresses can both run a container on port 5432.
 
-A namespace has at most one route to Docker. Updating it starts, moves or stops the API. The
+A namespace has at most one route to Docker. Configuring it starts, moves or stops the API. The
 containers run in the host's Docker daemon, so routes don't limit them.
 
 ## How it works

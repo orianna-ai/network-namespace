@@ -126,16 +126,36 @@ func (s Spec) HasRoute(kind string) bool {
 	return slices.ContainsFunc(s.Routes, func(route Route) bool { return route.Kind() == kind })
 }
 
-// AddRoute adds `route`, unless the spec has it.
+// AddRoute adds `route`. It replaces the route it would clash with, if any: an inbound route on
+// the same host port and address, or the route to Docker. A route the spec already has is left as
+// it is.
 func (s *Spec) AddRoute(route Route) {
-	if !slices.ContainsFunc(s.Routes, func(existing Route) bool { return reflect.DeepEqual(existing, route) }) {
-		s.Routes = append(s.Routes, route)
+	if slices.ContainsFunc(s.Routes, func(existing Route) bool { return reflect.DeepEqual(existing, route) }) {
+		return
 	}
+
+	if i := slices.IndexFunc(s.Routes, func(existing Route) bool { return clash(existing, route) }); i >= 0 {
+		s.Routes[i] = route
+		return
+	}
+
+	s.Routes = append(s.Routes, route)
 }
 
-// RemoveRoutes removes the routes of the kind `kind`.
-func (s *Spec) RemoveRoutes(kind string) {
-	s.Routes = slices.DeleteFunc(slices.Clone(s.Routes), func(route Route) bool { return route.Kind() == kind })
+// clash reports whether `a` and `b` can't both be routes: two inbound routes listening on the same
+// host port and address, or two routes to Docker.
+func clash(a, b Route) bool {
+	if a.ToDocker != nil && b.ToDocker != nil {
+		return true
+	}
+
+	if a.FromHost == nil || b.FromHost == nil || a.FromHost.ExternalPort == 0 || a.FromHost.ExternalPort != b.FromHost.ExternalPort {
+		return false
+	}
+
+	wildcard := func(ip string) bool { return ip == "" || ip == "0.0.0.0" }
+
+	return a.FromHost.ExternalIP == b.FromHost.ExternalIP || wildcard(a.FromHost.ExternalIP) || wildcard(b.FromHost.ExternalIP)
 }
 
 // Docker is the spec's route to Docker, if any.
