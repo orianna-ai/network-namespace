@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/google/nftables v0.3.0
 	github.com/spf13/cobra v1.10.2
-	github.com/spf13/pflag v1.0.9
+	github.com/spf13/pflag v1.1.0
 	github.com/vishvananda/netlink v1.3.1
 	golang.org/x/sys v0.51.0
 	gvisor.dev/gvisor v0.0.0-20261215195158-a46f1826f473
