@@ -110,7 +110,7 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 // Get describes the namespace.
 func (d *Daemon) Get() api.Namespace {
 	d.mu.Lock()
-	spec := d.spec
+	spec, routes := d.spec, d.routes
 	d.mu.Unlock()
 
 	return api.Namespace{
@@ -120,14 +120,14 @@ func (d *Daemon) Get() api.Namespace {
 			Pid:            d.ns.Pid(),
 			Address:        d.address.String(),
 			Gateway:        d.gateway.String(),
-			Routes:         d.routes,
+			Routes:         routes,
 			ListeningPorts: d.listening(),
 		},
 	}
 }
 
 // Update changes the namespace's routes to `spec`'s. Its other fields must be empty or
-// what they are.
+// what they are. If the change fails partway, the namespace goes back to its spec as it was.
 func (d *Daemon) Update(spec api.Spec) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -143,6 +143,22 @@ func (d *Daemon) Update(spec api.Spec) error {
 		return err
 	}
 
+	if err := d.apply(spec); err != nil {
+		if restoreErr := d.apply(d.spec); restoreErr != nil {
+			log.Printf("restore the spec after a failed update: %v", restoreErr)
+		}
+
+		return err
+	}
+
+	d.spec = spec
+
+	return nil
+}
+
+// apply makes the namespace's routes `spec`'s. The firewall and the status change only once
+// everything else has.
+func (d *Daemon) apply(spec api.Spec) error {
 	if err := d.setDocker(spec.Docker()); err != nil {
 		return err
 	}
@@ -184,7 +200,6 @@ func (d *Daemon) Update(spec api.Spec) error {
 		Resolvers: firewall.Resolvers("/etc/resolv.conf"),
 	})
 
-	d.spec = spec
 	d.routes = routes
 
 	return nil
@@ -320,6 +335,13 @@ func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, err
 		// Log each refused destination once a minute.
 		last, _ := d.denied.Load(destination)
 		if last, ok := last.(time.Time); !ok || time.Since(last) > time.Minute {
+			// Forget destinations last refused over a minute ago, so the log's memory stays bounded.
+			d.denied.Range(func(key, value any) bool {
+				if time.Since(value.(time.Time)) > time.Minute {
+					d.denied.Delete(key)
+				}
+				return true
+			})
 			d.denied.Store(destination, time.Now())
 			log.Printf("refused a connection: %v", err)
 		}
