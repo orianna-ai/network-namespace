@@ -23,7 +23,7 @@ var updateCmd = &cobra.Command{
 	Short: "Change a network namespace's ingress and egress",
 	Long: `Change a running network namespace's ingress and egress, and print it as JSON.
 
-With -f, the namespace's spec becomes the file's. The other flags change the spec as it is: --add-ingress and --remove-ingress add and remove ingress rules, the latter by the external port it listens on, --allow adds an egress rule, as internet or host optionally with a port (host:15432:5432), and --deny removes egress to internet or host.
+With -f, the namespace's spec becomes the file's. The other flags change the spec as it is: --add-ingress and --remove-ingress add and remove ingress rules, the latter by the external port it listens on, --allow adds an egress rule, as internet, host or docker=ADDRESS, host optionally with a port (host:15432:5432), and --deny removes egress to internet, host or docker.
 
 Ingress that stays keeps listening, with its connections, and egress applies to new connections.`,
 	Example: `  network-namespace update web --add-ingress 0:8081 --allow host
@@ -92,8 +92,8 @@ Ingress that stays keeps listening, with its connections, and egress applies to 
 		}
 
 		for _, kind := range updateDeny {
-			if _, err := api.ParseEgressRule(kind); err != nil {
-				return err
+			if !slices.Contains([]string{api.Internet, api.Host, api.Docker}, kind) {
+				return fmt.Errorf("deny %q: want %q, %q or %q", kind, api.Internet, api.Host, api.Docker)
 			}
 
 			spec.DenyEgress(kind)
@@ -115,6 +115,6 @@ func init() {
 	flags.StringVarP(&updateFile, "filename", "f", "", "the namespace's new spec, as JSON as get prints it, or - for stdin")
 	flags.StringArrayVar(&updateAddIngress, "add-ingress", nil, "add an ingress rule, as [[external_ip:]external_port:]internal_port")
 	flags.UintSliceVar(&updateRemoveIngress, "remove-ingress", nil, "remove the ingress on this external port")
-	flags.StringSliceVar(&updateAllow, "allow", nil, "allow egress to internet or host, optionally on one port as host:[external_port:]internal_port")
-	flags.StringSliceVar(&updateDeny, "deny", nil, "deny all egress to internet or host")
+	flags.StringSliceVar(&updateAllow, "allow", nil, "allow egress to internet, host or docker=ADDRESS, optionally on one port as host:[external_port:]internal_port")
+	flags.StringSliceVar(&updateDeny, "deny", nil, "deny all egress to internet, host or docker")
 }

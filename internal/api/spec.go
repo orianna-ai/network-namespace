@@ -16,9 +16,6 @@ type Spec struct {
 	// EgressRules are what commands inside may reach. With none, they reach nothing outside.
 	EgressRules []EgressRule `json:"egress_rules"`
 
-	// Docker, if set, serves DOCKER_HOST inside, with containers' ports kept to this namespace.
-	Docker *Docker `json:"docker,omitempty"`
-
 	// Subnet is the link between the namespace and its gateway, and MTU its MTU.
 	Subnet string `json:"subnet,omitempty"`
 	MTU    int    `json:"mtu,omitempty"`
@@ -41,18 +38,25 @@ func (s Spec) WithDefaults() Spec {
 		s.MTU = DefaultMTU
 	}
 
-	if s.Docker != nil && s.Docker.Upstream == "" {
-		docker := *s.Docker
-		docker.Upstream = DefaultDockerUpstream
-		s.Docker = &docker
-	}
-
 	if s.IngressRules == nil {
 		s.IngressRules = []IngressRule{}
 	}
 
 	if s.EgressRules == nil {
 		s.EgressRules = []EgressRule{}
+	}
+
+	s.EgressRules = slices.Clone(s.EgressRules)
+	for i, rule := range s.EgressRules {
+		rule.To = slices.Clone(rule.To)
+		for j, peer := range rule.To {
+			if peer.Docker != nil && peer.Docker.Upstream == "" {
+				docker := *peer.Docker
+				docker.Upstream = DefaultDockerUpstream
+				rule.To[j].Docker = &docker
+			}
+		}
+		s.EgressRules[i] = rule
 	}
 
 	return s
@@ -80,6 +84,8 @@ func (s Spec) Validate() error {
 		}
 	}
 
+	dockers := 0
+
 	for i, rule := range s.EgressRules {
 		if len(rule.To) == 0 {
 			errs = append(errs, fmt.Errorf("egress rule %d has no peers in to", i))
@@ -87,7 +93,25 @@ func (s Spec) Validate() error {
 
 		for j, peer := range rule.To {
 			if peer.Kind() == "" {
-				errs = append(errs, fmt.Errorf("egress rule %d, peer %d: set exactly one of %q or %q", i, j, Internet, Host))
+				errs = append(errs, fmt.Errorf("egress rule %d, peer %d: set exactly one of %q, %q or %q", i, j, Internet, Host, Docker))
+			}
+
+			if peer.Docker != nil {
+				if _, err := netip.ParseAddr(peer.Docker.Address); err != nil {
+					errs = append(errs, fmt.Errorf("egress rule %d: docker address: %w", i, err))
+				}
+			}
+		}
+
+		if rule.HasPeer(Docker) {
+			dockers++
+
+			if len(rule.To) > 1 {
+				errs = append(errs, fmt.Errorf("egress rule %d: a docker peer takes no other peers in its rule", i))
+			}
+
+			if len(rule.Ports) > 1 || (len(rule.Ports) == 1 && (rule.Ports[0].ExternalPort != 0 || rule.Ports[0].ExternalIP != "")) {
+				errs = append(errs, fmt.Errorf("egress rule %d: a docker rule takes at most one port, an internal_port", i))
 			}
 		}
 
@@ -103,10 +127,8 @@ func (s Spec) Validate() error {
 		}
 	}
 
-	if s.Docker != nil {
-		if _, err := netip.ParseAddr(s.Docker.Address); err != nil {
-			errs = append(errs, fmt.Errorf("docker address: %w", err))
-		}
+	if dockers > 1 {
+		errs = append(errs, fmt.Errorf("%d egress rules to docker: allow at most one", dockers))
 	}
 
 	if s.Subnet != "" {
@@ -143,4 +165,25 @@ func (s *Spec) DenyEgress(kind string) {
 	}
 
 	s.EgressRules = kept
+}
+
+// DefaultDockerPort is where a docker peer serves the Docker API inside, unless its rule names a
+// port.
+const DefaultDockerPort = 2375
+
+// DockerPeer is the spec's docker peer, if any, and the port inside that serves it.
+func (s Spec) DockerPeer() (*DockerPeer, uint16) {
+	for _, rule := range s.EgressRules {
+		for _, peer := range rule.To {
+			if peer.Docker != nil {
+				if len(rule.Ports) == 1 {
+					return peer.Docker, rule.Ports[0].InternalPort
+				}
+
+				return peer.Docker, DefaultDockerPort
+			}
+		}
+	}
+
+	return nil, 0
 }

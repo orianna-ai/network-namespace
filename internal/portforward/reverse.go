@@ -71,6 +71,17 @@ func (r *ReverseForwarder) RemoveOwner(owner string) {
 	}
 }
 
+// Close closes every reverse.
+func (r *ReverseForwarder) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for port, existing := range r.reverses {
+		existing.listener.Close()
+		delete(r.reverses, port)
+	}
+}
+
 // List lists the reverses, by port.
 func (r *ReverseForwarder) List() []Reverse {
 	r.mu.Lock()

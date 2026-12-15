@@ -65,3 +65,34 @@ func TestEgress(t *testing.T) {
 		t.Fatal("parsed egress to everywhere")
 	}
 }
+
+func TestDockerPeer(t *testing.T) {
+	rule, err := ParseEgressRule("docker=127.0.0.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	spec := Spec{EgressRules: []EgressRule{rule}}.WithDefaults()
+	if err := spec.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	peer, port := spec.DockerPeer()
+	if peer == nil || peer.Address != "127.0.0.2" || peer.Upstream != DefaultDockerUpstream || port != DefaultDockerPort {
+		t.Fatalf("DockerPeer() = %+v, %d", peer, port)
+	}
+
+	withOthers := Spec{EgressRules: []EgressRule{{To: append(rule.To, Peer{Host: &HostPeer{}})}}}
+	if withOthers.Validate() == nil {
+		t.Error("a docker peer with another peer in its rule validated")
+	}
+
+	twice := Spec{EgressRules: []EgressRule{rule, rule}}
+	if twice.Validate() == nil {
+		t.Error("two docker rules validated")
+	}
+
+	if _, err := ParseEgressRule("docker"); err == nil {
+		t.Error("parsed docker without an address")
+	}
+}

@@ -8,6 +8,7 @@ package dockerproxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,6 +35,7 @@ var (
 type ReverseForwarder interface {
 	Add(port uint16, target netip.AddrPort, owner string) (portforward.Reverse, error)
 	RemoveOwner(owner string)
+	Close()
 }
 
 // Proxy is a Docker API proxy for one namespace.
@@ -45,16 +47,27 @@ type Proxy struct {
 	Upstream string
 
 	ReverseForwarder ReverseForwarder
+
+	listener net.Listener
+	ctx      context.Context
+	cancel   context.CancelFunc
 }
 
-// Serve serves the Docker API on listener until it fails.
-func (p *Proxy) Serve(listener net.Listener) error {
-	go p.watchEvents()
+// Start serves the Docker API on `listener` until the proxy is closed.
+func (p *Proxy) Start(listener net.Listener) {
+	p.listener = listener
+	p.ctx, p.cancel = context.WithCancel(context.Background())
 
 	reverse := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: p.Upstream})
 	reverse.FlushInterval = -1
 	reverse.ModifyResponse = p.afterStart
-	return http.Serve(listener, p.handler(reverse))
+
+	go p.watchEvents()
+	go func() {
+		if err := http.Serve(listener, p.handler(reverse)); err != nil && p.ctx.Err() == nil {
+			log.Printf("docker proxy: %v", err)
+		}
+	}()
 }
 
 func (p *Proxy) handler(reverse *httputil.ReverseProxy) http.Handler {
@@ -248,8 +261,9 @@ func (p *Proxy) forwardContainer(id string) {
 // start call (a restart policy, docker restart) and closes them when their container stops.
 func (p *Proxy) watchEvents() {
 	filters := url.QueryEscape(`{"type":["container"],"event":["start","die","destroy"]}`)
-	for {
-		response, err := http.Get("http://" + p.Upstream + "/events?filters=" + filters)
+	for p.ctx.Err() == nil {
+		request, _ := http.NewRequestWithContext(p.ctx, http.MethodGet, "http://"+p.Upstream+"/events?filters="+filters, nil)
+		response, err := http.DefaultClient.Do(request)
 		if err == nil {
 			scanner := bufio.NewScanner(response.Body)
 			for scanner.Scan() {
@@ -259,6 +273,9 @@ func (p *Proxy) watchEvents() {
 				}
 				if json.Unmarshal(scanner.Bytes(), &event) != nil {
 					continue
+				}
+				if p.ctx.Err() != nil {
+					break
 				}
 				if event.Action == "start" {
 					p.forwardContainer(event.Actor.ID)
@@ -270,6 +287,13 @@ func (p *Proxy) watchEvents() {
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// Close stops serving, and closes the ports the proxy forwarded.
+func (p *Proxy) Close() {
+	p.cancel()
+	_ = p.listener.Close()
+	p.ReverseForwarder.Close()
 }
 
 func (p *Proxy) get(path string, v any) error {

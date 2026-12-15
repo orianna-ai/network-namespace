@@ -17,9 +17,13 @@ type EgressRule struct {
 }
 
 // ParseEgressRule parses an egress rule to one peer, as its kind, optionally with one port:
-// kind[:[external_port:]internal_port], such as host or host:15432:5432.
+// kind[:[external_port:]internal_port], such as host or host:15432:5432. A peer with an option,
+// such as docker=127.0.0.2, takes no port.
 func ParseEgressRule(s string) (EgressRule, error) {
 	kind, ports, hasPorts := strings.Cut(s, ":")
+	if strings.Contains(kind, "=") {
+		kind, ports, hasPorts = s, "", false
+	}
 
 	peer, err := ParsePeer(kind)
 	if err != nil {

@@ -35,6 +35,9 @@ type Daemon struct {
 	stack            *netstack.Stack
 	forwarder        *portforward.Forwarder
 	ingress          []api.IngressRule
+	docker           *dockerproxy.Proxy
+	dockerPeer       api.DockerPeer
+	dockerPort       uint16
 	reverseForwarder *portforward.ReverseForwarder
 	policy           atomic.Pointer[egress.Policy]
 	denied           sync.Map
@@ -91,23 +94,7 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 	d.forwarder = portforward.NewForwarder(ns)
 	d.reverseForwarder = portforward.NewReverseForwarder(ns)
 
-	if spec.Docker != nil {
-		listener, err := ns.Listen("127.0.0.1:2375")
-		if err != nil {
-			d.Close()
-			return nil, fmt.Errorf("listen for Docker inside: %w", err)
-		}
-
-		proxy := &dockerproxy.Proxy{
-			Address:          netip.MustParseAddr(spec.Docker.Address),
-			Upstream:         spec.Docker.Upstream,
-			ReverseForwarder: d.reverseForwarder,
-		}
-
-		go func() { log.Printf("docker proxy: %v", proxy.Serve(listener)) }()
-	}
-
-	d.spec = api.Spec{Docker: spec.Docker, Subnet: spec.Subnet, MTU: spec.MTU}
+	d.spec = api.Spec{Subnet: spec.Subnet, MTU: spec.MTU}
 	if err := d.Update(spec); err != nil {
 		d.Close()
 		return nil, err
@@ -150,10 +137,14 @@ func (d *Daemon) Update(spec api.Spec) error {
 		return err
 	}
 
-	spec.Docker, spec.Subnet, spec.MTU = d.spec.Docker, d.spec.Subnet, d.spec.MTU
+	spec.Subnet, spec.MTU = d.spec.Subnet, d.spec.MTU
 	spec = spec.WithDefaults()
 
 	if err := spec.Validate(); err != nil {
+		return err
+	}
+
+	if err := d.setDocker(spec.DockerPeer()); err != nil {
 		return err
 	}
 
@@ -193,14 +184,41 @@ func (d *Daemon) Update(spec api.Spec) error {
 	return nil
 }
 
+// setDocker serves the Docker API inside for `peer` on `port`, or stops serving it if `peer` is
+// nil. A proxy that stays the same keeps serving.
+func (d *Daemon) setDocker(peer *api.DockerPeer, port uint16) error {
+	if peer != nil && d.docker != nil && *peer == d.dockerPeer && port == d.dockerPort {
+		return nil
+	}
+
+	if d.docker != nil {
+		d.docker.Close()
+		d.docker, d.dockerPeer, d.dockerPort = nil, api.DockerPeer{}, 0
+	}
+
+	if peer == nil {
+		return nil
+	}
+
+	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return fmt.Errorf("listen for Docker inside: %w", err)
+	}
+
+	d.docker = &dockerproxy.Proxy{
+		Address:          netip.MustParseAddr(peer.Address),
+		Upstream:         peer.Upstream,
+		ReverseForwarder: d.reverseForwarder,
+	}
+	d.docker.Start(listener)
+	d.dockerPeer, d.dockerPort = *peer, port
+
+	return nil
+}
+
 // fixed reports a change to a field update can't change.
 func (d *Daemon) fixed(spec api.Spec) error {
 	var changed []string
-
-	if spec.Docker != nil && (d.spec.Docker == nil || spec.Docker.Address != d.spec.Docker.Address ||
-		(spec.Docker.Upstream != "" && spec.Docker.Upstream != d.spec.Docker.Upstream)) {
-		changed = append(changed, "docker")
-	}
 
 	if spec.Subnet != "" && spec.Subnet != d.spec.Subnet {
 		changed = append(changed, "subnet")
@@ -220,19 +238,20 @@ func (d *Daemon) fixed(spec api.Spec) error {
 // Exec starts `command` inside, with `env` naming the namespace, in `dir`, on `stdio`.
 func (d *Daemon) Exec(command, env []string, dir string, stdio [3]*os.File) (*netns.Process, error) {
 	d.mu.Lock()
-	docker := d.spec.Docker != nil
+	dockerPort := d.dockerPort
 	d.mu.Unlock()
 
-	return d.ns.Exec(command, d.env(env, docker), dir, stdio)
+	return d.ns.Exec(command, d.env(env, dockerPort), dir, stdio)
 }
 
 // env is a command's environment inside: `env`, naming the namespace, with DOCKER_HOST served
-// inside with Docker, or moved from the host's loopback to the gateway without.
-func (d *Daemon) env(env []string, docker bool) []string {
+// inside on `dockerPort` with egress to Docker, or moved from the host's loopback to the gateway
+// without.
+func (d *Daemon) env(env []string, dockerPort uint16) []string {
 	env = setEnv(env, "NETWORK_NAMESPACE", d.name)
 
-	if docker {
-		return setEnv(env, "DOCKER_HOST", "tcp://127.0.0.1:2375")
+	if dockerPort != 0 {
+		return setEnv(env, "DOCKER_HOST", fmt.Sprintf("tcp://127.0.0.1:%d", dockerPort))
 	}
 
 	for _, kv := range env {
@@ -264,6 +283,12 @@ func (d *Daemon) Close() {
 		if d.forwarder != nil {
 			d.forwarder.Close()
 		}
+
+		d.mu.Lock()
+		if d.docker != nil {
+			d.docker.Close()
+		}
+		d.mu.Unlock()
 
 		d.ns.Close()
 
@@ -331,8 +356,8 @@ func (d *Daemon) listening() []uint16 {
 	}
 
 	d.mu.Lock()
-	if d.spec.Docker != nil {
-		ours[2375] = true
+	if d.dockerPort != 0 {
+		ours[d.dockerPort] = true
 	}
 	d.mu.Unlock()
 
