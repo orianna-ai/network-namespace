@@ -20,8 +20,8 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/firewall"
 	"github.com/orianna-ai/network-namespace/internal/netns"
 	"github.com/orianna-ai/network-namespace/internal/netstack"
-	"github.com/orianna-ai/network-namespace/internal/portforward"
 	"github.com/orianna-ai/network-namespace/internal/procnet"
+	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
 // Daemon serves one network namespace.
@@ -31,15 +31,15 @@ type Daemon struct {
 	address   netip.Addr
 	localhost netip.Addr
 
-	ns               *netns.Namespace
-	stack            *netstack.Stack
-	forwarder        *portforward.Forwarder
-	routes           []api.Route
-	docker           *dockerproxy.Proxy
-	dockerRoute      api.ToDocker
-	reverseForwarder *portforward.ReverseForwarder
-	policy           atomic.Pointer[firewall.Policy]
-	denied           sync.Map
+	ns          *netns.Namespace
+	stack       *netstack.Stack
+	inbound     *tcpproxy.Inbound
+	routes      []api.Route
+	docker      *dockerproxy.Proxy
+	dockerRoute api.ToDocker
+	outbound    *tcpproxy.Outbound
+	policy      atomic.Pointer[firewall.Policy]
+	denied      sync.Map
 
 	mu       sync.Mutex
 	spec     api.Spec
@@ -90,8 +90,8 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 		return nil, fmt.Errorf("start the network stack: %w", err)
 	}
 
-	d.forwarder = portforward.NewForwarder(ns)
-	d.reverseForwarder = portforward.NewReverseForwarder(ns)
+	d.inbound = tcpproxy.NewInbound(ns)
+	d.outbound = tcpproxy.NewOutbound(ns)
 
 	d.spec = api.Spec{Subnet: spec.Subnet, MTU: spec.MTU}
 	if err := d.Update(spec); err != nil {
@@ -147,14 +147,14 @@ func (d *Daemon) Update(spec api.Spec) error {
 		return err
 	}
 
-	var mappings []portforward.Mapping
+	var mappings []tcpproxy.Mapping
 	for _, route := range spec.Routes {
 		if route.FromHost != nil {
-			mappings = append(mappings, portforward.Mapping(*route.FromHost))
+			mappings = append(mappings, tcpproxy.Mapping(*route.FromHost))
 		}
 	}
 
-	listening, err := d.forwarder.Set(mappings)
+	listening, err := d.inbound.Set(mappings)
 	if err != nil {
 		return err
 	}
@@ -212,9 +212,9 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	}
 
 	d.docker = &dockerproxy.Proxy{
-		Address:          netip.MustParseAddr(route.ExternalIP),
-		Upstream:         route.ExternalAddress,
-		ReverseForwarder: d.reverseForwarder,
+		Address:  netip.MustParseAddr(route.ExternalIP),
+		Upstream: route.ExternalAddress,
+		Outbound: d.outbound,
 	}
 	d.docker.Start(listener)
 	d.dockerRoute = *route
@@ -286,8 +286,8 @@ func setEnv(env []string, key string, value string) []string {
 // Close ends the namespace and everything in it.
 func (d *Daemon) Close() {
 	d.closeOnce.Do(func() {
-		if d.forwarder != nil {
-			d.forwarder.Close()
+		if d.inbound != nil {
+			d.inbound.Close()
 		}
 
 		d.mu.Lock()
@@ -357,7 +357,7 @@ func (d *Daemon) listening() []uint16 {
 	}
 
 	ours := map[uint16]bool{}
-	for _, r := range d.reverseForwarder.List() {
+	for _, r := range d.outbound.List() {
 		ours[r.Port] = true
 	}
 

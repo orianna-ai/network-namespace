@@ -1,4 +1,4 @@
-package portforward
+package tcpproxy
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ func (noNamespace) Dial(uint16) (net.Conn, error)       { return nil, errors.New
 func (noNamespace) Listen(string) (net.Listener, error) { return nil, errors.New("no namespace") }
 
 func TestSetKeepsAndRetargets(t *testing.T) {
-	f := NewForwarder(noNamespace{})
+	f := NewInbound(noNamespace{})
 	defer f.Close()
 
 	first, err := f.Set([]Mapping{{ExternalIP: "127.0.0.1", InternalPort: 3000}})

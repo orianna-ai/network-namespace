@@ -1,6 +1,6 @@
-// Package portforward carries connections across the namespace's boundary: forwards carry a port on
-// the host to a port inside the namespace, and reverses carry a port inside to a port on the host.
-package portforward
+// Package tcpproxy carries TCP connections across the namespace's boundary: Inbound listens on host
+// ports and connects to ports inside, and Outbound listens on ports inside and connects to the host.
+package tcpproxy
 
 import (
 	"errors"
@@ -13,7 +13,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/netstack"
 )
 
-// Namespace is what forwards and reverses need from a running namespace.
+// Namespace is what the proxies need from a running namespace.
 type Namespace interface {
 	Dial(port uint16) (net.Conn, error)
 	Listen(address string) (net.Listener, error)
@@ -30,30 +30,30 @@ type Mapping struct {
 	InternalPort uint16
 }
 
-// forward is a host port that reaches a port inside the namespace.
-type forward struct {
+// inboundPort is a host port that reaches a port inside the namespace.
+type inboundPort struct {
 	mapping  Mapping
 	listener net.Listener
 }
 
-// Forwarder carries a namespace's from_host routes: host ports that reach ports inside.
-type Forwarder struct {
+// Inbound carries a namespace's from_host routes: host ports that reach ports inside.
+type Inbound struct {
 	namespace Namespace
 	mu        sync.Mutex
-	forwards  map[uint16]*forward
+	ports     map[uint16]*inboundPort
 }
 
-// NewForwarder returns a forwarder for `namespace`.
-func NewForwarder(namespace Namespace) *Forwarder {
-	return &Forwarder{namespace: namespace, forwards: map[uint16]*forward{}}
+// NewInbound returns an inbound proxy for `namespace`.
+func NewInbound(namespace Namespace) *Inbound {
+	return &Inbound{namespace: namespace, ports: map[uint16]*inboundPort{}}
 }
 
-// Set makes the forwards `mappings`, and returns them as they listen, in the same order. A forward
-// that stays keeps listening, with its connections; a mapping with no host port keeps the one an
-// existing forward to the same port was given. When a new one can't listen, nothing changes.
-func (f *Forwarder) Set(mappings []Mapping) ([]Mapping, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// Set makes the proxied ports `mappings`, and returns them as they listen, in the same order. A port
+// that stays keeps listening, with its connections; a mapping with no host port keeps the host port
+// it had before for the same port inside. When a new one can't listen, nothing changes.
+func (p *Inbound) Set(mappings []Mapping) ([]Mapping, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 
 	listening := make([]Mapping, len(mappings))
 	kept := map[uint16]bool{}
@@ -66,7 +66,7 @@ func (f *Forwarder) Set(mappings []Mapping) ([]Mapping, error) {
 			mapping.ExternalIP = "0.0.0.0"
 		}
 
-		existing := f.match(mapping, kept)
+		existing := p.match(mapping, kept)
 		if existing == nil {
 			listening[i] = mapping
 			added = append(added, i)
@@ -82,13 +82,13 @@ func (f *Forwarder) Set(mappings []Mapping) ([]Mapping, error) {
 	// A mapping that moves an existing host port to another address must close it first.
 	for _, i := range added {
 		hostPort := listening[i].ExternalPort
-		if existing, ok := f.forwards[hostPort]; ok && hostPort != 0 && !kept[hostPort] {
+		if existing, ok := p.ports[hostPort]; ok && hostPort != 0 && !kept[hostPort] {
 			_ = existing.listener.Close()
-			delete(f.forwards, hostPort)
+			delete(p.ports, hostPort)
 		}
 	}
 
-	var opened []*forward
+	var opened []*inboundPort
 
 	for _, i := range added {
 		mapping := listening[i]
@@ -104,38 +104,38 @@ func (f *Forwarder) Set(mappings []Mapping) ([]Mapping, error) {
 
 		mapping.ExternalPort = uint16(listener.Addr().(*net.TCPAddr).Port)
 		listening[i] = mapping
-		opened = append(opened, &forward{mapping: mapping, listener: listener})
+		opened = append(opened, &inboundPort{mapping: mapping, listener: listener})
 	}
 
-	for port, existing := range f.forwards {
+	for port, existing := range p.ports {
 		if !kept[port] {
 			_ = existing.listener.Close()
-			delete(f.forwards, port)
+			delete(p.ports, port)
 		} else {
 			existing.mapping.InternalPort = retarget[port]
 		}
 	}
 
 	for _, o := range opened {
-		f.forwards[o.mapping.ExternalPort] = o
-		go serve(o.listener, f.dialer(o.mapping.ExternalPort))
+		p.ports[o.mapping.ExternalPort] = o
+		go serve(o.listener, p.dialer(o.mapping.ExternalPort))
 	}
 
 	return listening, nil
 }
 
-// match finds the existing forward `mapping` describes that isn't already kept: the one on its host
+// match finds the existing port `mapping` describes that isn't already kept: the one on its host
 // port and address, or with no host port, one on its address to the same port.
-func (f *Forwarder) match(mapping Mapping, kept map[uint16]bool) *forward {
+func (p *Inbound) match(mapping Mapping, kept map[uint16]bool) *inboundPort {
 	if mapping.ExternalPort != 0 {
-		if existing, ok := f.forwards[mapping.ExternalPort]; ok && existing.mapping.ExternalIP == mapping.ExternalIP && !kept[mapping.ExternalPort] {
+		if existing, ok := p.ports[mapping.ExternalPort]; ok && existing.mapping.ExternalIP == mapping.ExternalIP && !kept[mapping.ExternalPort] {
 			return existing
 		}
 
 		return nil
 	}
 
-	for port, existing := range f.forwards {
+	for port, existing := range p.ports {
 		if !kept[port] && existing.mapping.ExternalIP == mapping.ExternalIP && existing.mapping.InternalPort == mapping.InternalPort {
 			return existing
 		}
@@ -144,24 +144,24 @@ func (f *Forwarder) match(mapping Mapping, kept map[uint16]bool) *forward {
 	return nil
 }
 
-// dialer dials the port inside that the forward on `hostPort` reaches now.
-func (f *Forwarder) dialer(hostPort uint16) func() (net.Conn, error) {
+// dialer dials the port inside that `hostPort` reaches now.
+func (p *Inbound) dialer(hostPort uint16) func() (net.Conn, error) {
 	return func() (net.Conn, error) {
-		f.mu.Lock()
-		existing, ok := f.forwards[hostPort]
-		f.mu.Unlock()
+		p.mu.Lock()
+		existing, ok := p.ports[hostPort]
+		p.mu.Unlock()
 
 		if !ok {
 			return nil, net.ErrClosed
 		}
 
-		return f.namespace.Dial(existing.mapping.InternalPort)
+		return p.namespace.Dial(existing.mapping.InternalPort)
 	}
 }
 
-// Close closes every forward.
-func (f *Forwarder) Close() {
-	_, _ = f.Set(nil)
+// Close closes every port.
+func (p *Inbound) Close() {
+	_, _ = p.Set(nil)
 }
 
 // serve accepts connections on `listener` until it closes, and pipes each one to a connection
