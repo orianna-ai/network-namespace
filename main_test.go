@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -42,7 +43,7 @@ func build(t *testing.T) string {
 		t.Fatal(buildErr)
 	}
 
-	probe := exec.Command(binary, "run", "--name", "probe-"+t.Name(), "--", "true")
+	probe := exec.Command(binary, "run", "--name", "probe", "--", "true")
 	probe.Env = testEnv(t)
 	if out, err := probe.CombinedOutput(); err != nil {
 		t.Skipf("can't create namespaces here: %v: %s", err, out)
@@ -129,11 +130,11 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 		t.Errorf("port 3000 on the host answered %q: a namespace's port leaked", got)
 	}
 
-	status := exec.Command(bin, "status", "--name", "a")
-	status.Env = env
-	out, err := status.Output()
-	if err != nil || !strings.Contains(strings.Join(strings.Fields(string(out)), ""), `"listening":[3000]`) {
-		t.Errorf("status --name a = %s, %v; want listening on 3000", out, err)
+	get := exec.Command(bin, "get", "a")
+	get.Env = env
+	out, err := get.Output()
+	if err != nil || !strings.Contains(strings.Join(strings.Fields(string(out)), ""), `"listening_ports":[3000]`) {
+		t.Errorf("get a = %s, %v; want listening on 3000", out, err)
 	}
 }
 
@@ -322,5 +323,145 @@ func TestExitCodeAndCleanup(t *testing.T) {
 		if strings.Contains(string(cmdline), marker) {
 			t.Errorf("%s survived the namespace", strings.ReplaceAll(string(cmdline), "\x00", " "))
 		}
+	}
+}
+
+const probe = `
+import socket, sys
+try:
+    s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3)
+    sys.exit(0 if s.recv(100) == b"host" else 1)
+except OSError:
+    sys.exit(1)
+`
+
+// A namespace created on its own runs commands with exec, changes its ingress and egress while it
+// runs, and takes everything in it with it when it's deleted.
+func TestLifecycle(t *testing.T) {
+	bin := build(t)
+	python(t)
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("needs curl")
+	}
+
+	env := testEnv(t)
+	run := func(args ...string) (string, int) {
+		t.Helper()
+		command := exec.Command(bin, args...)
+		command.Env = env
+		var stderr strings.Builder
+		command.Stderr = &stderr
+		out, err := command.Output()
+		if err != nil && command.ProcessState == nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if command.ProcessState.ExitCode() == 125 {
+			t.Logf("%v: %s", args, stderr.String())
+		}
+		return string(out), command.ProcessState.ExitCode()
+	}
+	hostPorts := func(out string) []int {
+		t.Helper()
+		var namespace struct {
+			Status struct {
+				IngressRules []struct {
+					HostPort int `json:"host_port"`
+				} `json:"ingress_rules"`
+			} `json:"status"`
+		}
+		if err := json.Unmarshal([]byte(out), &namespace); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		var ports []int
+		for _, rule := range namespace.Status.IngressRules {
+			ports = append(ports, rule.HostPort)
+		}
+		return ports
+	}
+
+	out, code := run("create", "web", "--ingress", "127.0.0.1:0:3000")
+	if code != 0 {
+		t.Fatalf("create exited %d", code)
+	}
+	t.Cleanup(func() { run("delete", "web") })
+	first := hostPorts(out)
+	if len(first) != 1 {
+		t.Fatalf("create gave ingress %v, want one rule", first)
+	}
+
+	server := exec.Command(bin, "exec", "web", "--", "python3", "-c", serve, "web")
+	server.Env = env
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan struct{})
+	go func() { _ = server.Wait(); close(served) }()
+	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", first[0]), "web")
+
+	if _, code := run("exec", "web", "--", "sh", "-c", "exit 3"); code != 3 {
+		t.Errorf("exec exit 3 exited %d", code)
+	}
+
+	// Egress to the host follows updates.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte("host"))
+			c.Close()
+		}
+	}()
+	hostPort := fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
+	reaches := func() bool {
+		_, code := run("exec", "web", "--", "python3", "-c", probe, hostPort)
+		return code == 0
+	}
+	if reaches() {
+		t.Error("reached the host's localhost without egress to it")
+	}
+	if _, code := run("update", "web", "--allow", "host"); code != 0 {
+		t.Fatalf("update --allow host exited %d", code)
+	}
+	if !reaches() {
+		t.Error("didn't reach the host's localhost with egress to it")
+	}
+	if _, code := run("update", "web", "--deny", "host"); code != 0 {
+		t.Fatalf("update --deny host exited %d", code)
+	}
+	if reaches() {
+		t.Error("reached the host's localhost after egress to it was denied")
+	}
+
+	// Ingress added at runtime reaches the command, and the first rule keeps its host port.
+	out, _ = run("update", "web", "--add-ingress", "127.0.0.1:0:3000")
+	both := hostPorts(out)
+	if len(both) != 2 || !strings.Contains(fmt.Sprint(both), fmt.Sprint(first[0])) {
+		t.Fatalf("after adding ingress: %v, want two rules including %d", both, first[0])
+	}
+	for _, port := range both {
+		waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", port), "web")
+	}
+
+	if out, _ := run("list"); !strings.Contains(out, "web") {
+		t.Errorf("list = %q, want web in it", out)
+	}
+
+	if _, code := run("delete", "web"); code != 0 {
+		t.Fatalf("delete exited %d", code)
+	}
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Error("the command exec started outlived delete")
+	}
+	if _, code := run("get", "web"); code == 0 {
+		t.Error("get found web after delete")
 	}
 }

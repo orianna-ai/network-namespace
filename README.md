@@ -1,10 +1,10 @@
 # network-namespace
 
-Run a command in a network namespace of its own, without root, and control its ingress and egress.
+Create network namespaces without root, run commands in them, and control their ingress and egress.
 
-The command and everything it starts get a private `localhost`, so several commands can listen on
-the same port side by side. Ingress rules carry host ports in to the command. Egress decides what the
-command reaches: the internet, the host, or nothing.
+Each namespace has a private `localhost`, so several commands can listen on the same port side by
+side. Ingress rules carry host ports in. Egress decides what commands inside reach: the internet,
+the host, or nothing.
 
 ## Getting started
 
@@ -12,71 +12,117 @@ command reaches: the internet, the host, or nothing.
 go install github.com/orianna-ai/network-namespace@latest
 ```
 
-Run two dev servers on port 3000 at once, reached from different host ports, with internet access:
+Create a namespace, run commands in it, change it, and delete it:
 
 ```sh
-network-namespace run --name a --ingress 32001:3000 --egress internet -- npm run dev &
-network-namespace run --name b --ingress 32002:3000 --egress internet -- npm run dev &
+network-namespace create web --ingress 32001:3000 --egress internet
+network-namespace exec web -- npm run dev &
+network-namespace exec web -- npm test                  # exits with the command's status
+network-namespace update web --add-ingress 0:9229 --allow host
+network-namespace get web                               # the namespace as JSON
+network-namespace list
+network-namespace delete web                            # ends everything in it
 ```
 
-Manage a running namespace's ingress:
+Or do it all for one command, as two dev servers on port 3000 at once:
 
 ```sh
-network-namespace ingress add --name a 0:8081    # carry a free host port to 8081, and print it
-network-namespace ingress list --name a
-network-namespace ingress remove --name a 32001
-network-namespace status --name a                # process, egress, ingress and listening ports
+network-namespace run --ingress 32001:3000 --egress internet -- npm run dev &
+network-namespace run --ingress 32002:3000 --egress internet -- npm run dev &
 ```
 
-## Ingress
+## The namespace
 
-`--ingress [[host_address:]host_port:]port` listens on a host port, on every address unless one is
-given, and carries each connection to `localhost:<port>` inside. A host port of 0 picks a free one,
-and a lone port is carried from the same host port. Nothing else reaches the command.
+`get` prints a namespace, and `create -f` and `update -f` take the same JSON, ignoring `status`:
 
-## Egress
+```json
+{
+  "name": "web",
+  "spec": {
+    "ingress_rules": [{"host_address": "0.0.0.0", "host_port": 32001, "port": 3000}],
+    "egress_rules": [{"internet": {}}, {"host": {}}],
+    "docker": {"address": "198.18.0.2"},
+    "subnet": "192.168.127.0/24",
+    "mtu": 65520
+  },
+  "status": {
+    "pid": 4123,
+    "address": "192.168.127.2",
+    "gateway": "192.168.127.1",
+    "ingress_rules": [{"host_address": "0.0.0.0", "host_port": 32001, "port": 3000}],
+    "listening_ports": [3000]
+  }
+}
+```
 
-Egress is nothing unless `--egress` allows it:
+`update` changes ingress and egress while commands run; `docker`, `subnet` and `mtu` are fixed when
+the namespace is created. To script a change, edit the JSON and update from it, or use `update`'s
+flags:
 
-| `--egress` | The command reaches |
+```sh
+network-namespace get web | jq '.spec.egress_rules += [{"host": {}}]' | network-namespace update web -f -
+network-namespace update web --remove-ingress 32001 --deny internet
+```
+
+### Ingress
+
+Each rule listens on a host port, on every address unless `host_address` names one, and carries
+each connection to `localhost:<port>` inside. A `host_port` of 0 takes a free one, which
+`status.ingress_rules` shows and later updates keep. Ingress that stays across an update keeps listening,
+with its connections. Nothing else reaches commands inside.
+
+### Egress
+
+Egress is nothing unless a rule allows it. Each rule sets one kind of destination, so a kind can
+take options of its own later:
+
+| Rule | Commands inside reach |
 |---|---|
-| `internet` | public addresses, and the host's DNS resolvers |
-| `host` | the host's `localhost`: at the gateway address (`192.168.127.1` by default), and at `127.0.0.1` on any port nothing inside listens on |
+| `{"internet": {}}` | public addresses, and the host's DNS resolvers |
+| `{"host": {}}` | the host's `localhost`: at the gateway address, and at `127.0.0.1` on any port nothing inside listens on |
 
 Private and link-local addresses, such as the pod network and the cloud's metadata server, are never
-reachable. A refused connection fails at once, and `run` logs it once a minute for each destination.
+reachable. A refused connection fails at once and is logged, once a minute for each destination, to
+the namespace's log. Egress changes apply to new connections.
 
-With `--egress host`, `localhost:<port>` inside tries the namespace first and then the host: a port
-the command listens on stays its own, and any other reaches the host's.
+With egress to `host`, `localhost:<port>` inside tries the namespace first and then the host: a port
+a command inside listens on stays its own, and any other reaches the host's.
+
+### Docker
+
+With `docker`, commands inside get a `DOCKER_HOST` whose containers publish their ports on
+`docker.address`, the namespace's own address on the host, and those ports reach `localhost` inside.
+Two namespaces can both run a container on port 5432. The containers run in the host's Docker
+daemon, so egress doesn't limit them.
 
 ## How it works
 
-`run` starts a helper in new user, network, pid, IPC and UTS namespaces. The user namespace maps
-only the caller's own uid, so it needs no privileges, setuid helpers or subordinate ids. The helper
-keeps `CAP_NET_ADMIN` inside its namespaces to bring up loopback and a TAP device routed through a
-gateway, and starts the command without it. When the command exits, the helper exits with its code,
-and every process left in the namespace ends with it.
+`create` starts a daemon in the background, which runs until `delete`. `run` runs the daemon
+itself, for as long as its command runs.
 
-`run` itself stays in the caller's namespaces and serves the namespace:
+The daemon starts a helper as pid 1 of new user, network, pid, IPC and UTS namespaces. The user
+namespace maps only the caller's own uid, so it needs no privileges, setuid helpers or subordinate
+ids. The helper keeps `CAP_NET_ADMIN` inside to bring up loopback and a TAP device routed through a
+gateway, and starts commands without it. When the daemon ends, so does the helper, and every
+process in the namespace with it.
+
+The daemon stays in the caller's namespaces and serves the namespace:
 
 - **Egress.** gVisor's TCP/IP stack serves the TAP device. It terminates each TCP connection and UDP
-  flow the command opens, checks it against `--egress`, and carries it on over an ordinary socket.
-- **Localhost.** With `--egress host`, an nftables rule inside sends TCP connections to `127.0.0.1`
+  flow a command opens, checks it against egress, and carries it on over an ordinary socket.
+- **Localhost.** With egress to `host`, an nftables rule inside sends TCP connections to `127.0.0.1`
   on ports nothing inside listens on out through the TAP device. The helper keeps the set of ports
-  listening inside, and `run` checks again as each connection arrives, so a port the command has
-  just started listening on still reaches the command.
-- **Ingress** listens on a host port and carries each connection to `localhost:<port>` inside.
-- **Docker** (`--docker`) serves `DOCKER_HOST` inside. Ports the command's containers publish on
-  the host's wildcard or loopback addresses are published on `--docker-address`, the namespace's
-  own address on the host, instead, and carried in to the same ports on `localhost` inside. Two
-  namespaces can both run a container on port 5432. The containers themselves run in the host's
-  Docker daemon, so `--egress` doesn't limit them.
+  listening inside, and the daemon checks again as each connection arrives, so a port a command has
+  just started listening on still reaches it.
+- **Ingress** listens on host ports and carries each connection to `localhost:<port>` inside.
+- **Exec** passes the caller's stdin, stdout and stderr to the helper, which starts the command on
+  them, and passes back its exit status.
 
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside the
-namespace on `run`'s behalf and passes them back over a Unix socket.
+namespace on the daemon's behalf and passes them back over a Unix socket.
 
-While it runs, a namespace serves its API on `$XDG_RUNTIME_DIR/network-namespace/<name>.sock`,
-which the `ingress` and `status` commands call.
+Each namespace serves its API on `$XDG_RUNTIME_DIR/network-namespace/<name>.sock`, with
+`<name>.exec.sock` for exec and `<name>.log` for what a created namespace logs.
 
 ## Requirements
 

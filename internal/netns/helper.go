@@ -1,4 +1,4 @@
-package namespace
+package netns
 
 import (
 	"encoding/json"
@@ -10,14 +10,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"syscall"
-	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
 	"github.com/orianna-ai/network-namespace/internal/procnet"
+	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 )
 
 // HelperCommand is the hidden argument that makes the binary run as the helper.
@@ -25,15 +24,11 @@ const HelperCommand = "__helper"
 
 // helperConfig is what the supervisor tells the helper on its command line.
 type helperConfig struct {
-	Command []string     `json:"command"`
-	Dir     string       `json:"dir,omitempty"`
-	Address netip.Prefix `json:"address"`
-	Gateway netip.Addr   `json:"gateway"`
-	MTU     int          `json:"mtu"`
-	TapName string       `json:"tap_name"`
-
-	// Fallback, when valid, is where connections to ports nothing listens on at 127.0.0.1 inside go.
-	Fallback netip.Addr `json:"fallback"`
+	Address  netip.Prefix `json:"address"`
+	Gateway  netip.Addr   `json:"gateway"`
+	MTU      int          `json:"mtu"`
+	TapName  string       `json:"tap_name"`
+	Fallback netip.Addr   `json:"fallback"`
 }
 
 // controlFD is the helper's end of the socket pair, passed as its first extra file.
@@ -41,9 +36,9 @@ const controlFD = 3
 
 // RunHelper is the helper's main. It runs as pid 1 of new user, network, pid, IPC and UTS
 // namespaces, with CAP_NET_ADMIN as an ambient capability so that it can set up the network
-// without being root. It brings the network up, starts the command without the capability when
-// the supervisor asks, and opens sockets inside the namespace for the supervisor until the
-// command exits. Its own exit then ends every process left in the namespace.
+// without being root. It brings the network up, then serves the supervisor: it runs commands
+// without the capability, and opens sockets inside the namespace. When the supervisor goes away,
+// so does the helper, and with it every process in the namespace.
 func RunHelper(arg string) int {
 	var config helperConfig
 	if err := json.Unmarshal([]byte(arg), &config); err != nil {
@@ -57,134 +52,153 @@ func RunHelper(arg string) int {
 		return 125
 	}
 
-	if config.Fallback.IsValid() {
-		f, err := setUpFallback(config.TapName, config.Fallback)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "network-namespace: fall back to the host's localhost: %v\n", err)
-			return 125
-		}
-
-		if err := f.sync(); err != nil {
-			fmt.Fprintf(os.Stderr, "network-namespace: fall back to the host's localhost: %v\n", err)
-			return 125
-		}
-
-		go f.run()
-	}
-
-	h := &helper{config: config, tap: tap, starts: make(chan startRequest), started: make(chan struct{})}
+	h := &helper{config: config, tap: tap, execs: make(chan execRequest), exits: map[int]*os.File{}}
 	return h.run()
 }
 
 type helper struct {
 	config helperConfig
 	tap    *os.File
-	starts chan startRequest
+	execs  chan execRequest
 
-	// started is closed once the supervisor has been told the command started.
-	started     chan struct{}
-	startedOnce sync.Once
+	// exits are the exit sockets of the commands running, by pid. Only run's goroutine uses them.
+	exits map[int]*os.File
 
-	// pid is the command's, set and read only by run's goroutine.
-	pid int
+	// fallback is the localhost fallback while it's on. Only the serving goroutine uses it.
+	fallback *fallback
 }
 
-type startRequest struct {
-	env   []string
-	reply chan error
+type execRequest struct {
+	request request
+	files   []*os.File
+	reply   chan execReply
+}
+
+type execReply struct {
+	pid int
+	err error
 }
 
 func (h *helper) run() int {
+	// Commands are forked from this thread, which drops the capabilities they mustn't inherit.
+	runtime.LockOSThread()
+	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
+		fmt.Fprintf(os.Stderr, "network-namespace: drop capabilities: %v\n", err)
+		return 125
+	}
+
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, unix.SIGCHLD, unix.SIGTERM, unix.SIGINT, unix.SIGHUP, unix.SIGQUIT)
 
-	requests := make(chan error, 1)
-	go func() { requests <- h.serve() }()
+	served := make(chan struct{})
+	go func() {
+		_ = h.serve()
+		close(served)
+	}()
 
 	for {
 		select {
-		case err := <-requests:
-			// The supervisor is gone, so nothing can reach the command any more.
-			if err != nil && h.pid == 0 {
-				return 125
-			}
-			requests = nil
-		case start := <-h.starts:
-			if h.pid != 0 {
-				start.reply <- errors.New("the command already started")
-			} else {
-				start.reply <- h.start(start.env)
-			}
+		case <-served:
+			// The supervisor is gone, so the namespace goes with it.
+			return 0
+		case e := <-h.execs:
+			pid, err := h.exec(e.request, e.files)
+			e.reply <- execReply{pid: pid, err: err}
 		case sig := <-signals:
 			if sig == unix.SIGCHLD {
-				if code, done := h.reap(); done {
-					// A command that exits at once can finish before the supervisor hears that it
-					// started, which it would take for a failure to start.
-					select {
-					case <-h.started:
-					case <-time.After(time.Second):
-					}
-					return code
-				}
+				h.reap()
 				continue
 			}
-			if h.pid != 0 {
-				_ = unix.Kill(-h.pid, sig.(syscall.Signal))
-			} else {
-				return 128 + int(sig.(syscall.Signal))
-			}
+			return 128 + int(sig.(syscall.Signal))
 		}
 	}
 }
 
-// reap collects every exited child, as pid 1 must, and reports the command's exit.
-func (h *helper) reap() (int, bool) {
+// exec starts a command on the files it was passed: stdin, stdout, stderr and its exit socket.
+func (h *helper) exec(r request, files []*os.File) (int, error) {
+	defer seqpacket.Close(files[:3])
+
+	if len(r.Command) == 0 {
+		files[3].Close()
+		return 0, errors.New("no command")
+	}
+
+	path := r.Command[0]
+	if filepath.Base(path) == path {
+		found, err := lookPath(path, r.Env)
+		if err != nil {
+			files[3].Close()
+			return 0, err
+		}
+		path = found
+	}
+
+	process, err := os.StartProcess(path, r.Command, &os.ProcAttr{
+		Dir:   r.Dir,
+		Env:   r.Env,
+		Files: files[:3],
+		Sys:   &syscall.SysProcAttr{Setpgid: true},
+	})
+	if err != nil {
+		files[3].Close()
+		return 0, err
+	}
+
+	h.exits[process.Pid] = files[3]
+	_ = process.Release()
+	return process.Pid, nil
+}
+
+// reap collects every exited child, as pid 1 must, and reports the exits of the commands it ran.
+func (h *helper) reap() {
 	for {
 		var status unix.WaitStatus
 		pid, err := unix.Wait4(-1, &status, unix.WNOHANG, nil)
 		if err != nil || pid <= 0 {
-			return 0, false
+			return
 		}
-		if pid != h.pid || h.pid == 0 {
+
+		file, ok := h.exits[pid]
+		if !ok {
 			continue
 		}
+		delete(h.exits, pid)
+
+		code := status.ExitStatus()
 		if status.Signaled() {
-			return 128 + int(status.Signal()), true
+			code = 128 + int(status.Signal())
 		}
-		return status.ExitStatus(), true
+		_ = seqpacket.Send(int(file.Fd()), exit{Code: code})
+		file.Close()
 	}
 }
 
 func (h *helper) serve() error {
 	for {
 		var r request
-		file, err := receive(controlFD, &r)
+		files, err := seqpacket.Receive(controlFD, &r)
 		if err != nil {
 			return err
 		}
-		if file != nil {
-			file.Close()
-		}
 
-		passed, result, err := h.handle(r)
+		passed, result, err := h.handle(r, files)
 		reply := result
 		if err != nil {
 			reply = response{Error: err.Error()}
 		}
-		sendErr := send(controlFD, reply, passed)
-		if passed != nil {
-			passed.Close()
-		}
-		if r.Op == opStart && err == nil {
-			h.startedOnce.Do(func() { close(h.started) })
-		}
+		sendErr := seqpacket.Send(controlFD, reply, passed...)
+		seqpacket.Close(passed)
 		if sendErr != nil {
 			return sendErr
 		}
 	}
 }
 
-func (h *helper) handle(r request) (*os.File, response, error) {
+func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, error) {
+	if r.Op != opExec {
+		seqpacket.Close(files)
+	}
+
 	switch r.Op {
 	case opTap:
 		if h.tap == nil {
@@ -192,12 +206,20 @@ func (h *helper) handle(r request) (*os.File, response, error) {
 		}
 		tap := h.tap
 		h.tap = nil
-		return tap, response{}, nil
+		return []*os.File{tap}, response{}, nil
 
-	case opStart:
-		reply := make(chan error, 1)
-		h.starts <- startRequest{env: r.Env, reply: reply}
-		return nil, response{}, <-reply
+	case opExec:
+		if len(files) != 4 {
+			seqpacket.Close(files)
+			return nil, response{}, fmt.Errorf("exec needs 4 files, got %d", len(files))
+		}
+		reply := make(chan execReply, 1)
+		h.execs <- execRequest{request: r, files: files, reply: reply}
+		result := <-reply
+		return nil, response{Pid: result.pid}, result.err
+
+	case opSignal:
+		return nil, response{}, unix.Kill(-r.Pid, syscall.Signal(r.Signal))
 
 	case opDial:
 		// Marked, so that the NAT rule leaves it inside even before the fallback sees the port.
@@ -217,7 +239,7 @@ func (h *helper) handle(r request) (*os.File, response, error) {
 		}
 		defer conn.Close()
 		file, err := conn.(*net.TCPConn).File()
-		return file, response{}, err
+		return []*os.File{file}, response{}, err
 
 	case opListen:
 		l, err := net.Listen("tcp", r.Address)
@@ -226,7 +248,7 @@ func (h *helper) handle(r request) (*os.File, response, error) {
 		}
 		defer l.Close()
 		file, err := l.(*net.TCPListener).File()
-		return file, response{}, err
+		return []*os.File{file}, response{}, err
 
 	case opListeners:
 		listeners, err := procnet.Listeners("/proc/self/net")
@@ -238,38 +260,27 @@ func (h *helper) handle(r request) (*os.File, response, error) {
 			result.Listeners = append(result.Listeners, listener{Address: l.Address.String(), Port: l.Port})
 		}
 		return nil, result, nil
+
+	case opFallback:
+		return nil, response{}, h.setFallback(r.Enable)
 	}
 	return nil, response{}, fmt.Errorf("unknown request %q", r.Op)
 }
 
-func (h *helper) start(env []string) error {
-	// The command must not inherit CAP_NET_ADMIN. Capabilities belong to threads, and a child
-	// inherits them from the thread that forks it, so clear them on this one and fork from it.
-	runtime.LockOSThread()
-	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
-		return fmt.Errorf("drop capabilities: %w", err)
-	}
-
-	path := h.config.Command[0]
-	if filepath.Base(path) == path {
-		found, err := lookPath(path, env)
+// setFallback turns the localhost fallback on or off.
+func (h *helper) setFallback(enable bool) error {
+	switch {
+	case enable && h.fallback == nil:
+		f, err := startFallback(h.config.TapName, h.config.Fallback)
 		if err != nil {
 			return err
 		}
-		path = found
-	}
-
-	process, err := os.StartProcess(path, h.config.Command, &os.ProcAttr{
-		Dir:   h.config.Dir,
-		Env:   env,
-		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
-		Sys:   &syscall.SysProcAttr{Setpgid: true},
-	})
-	if err != nil {
+		h.fallback = f
+	case !enable && h.fallback != nil:
+		err := h.fallback.stop()
+		h.fallback = nil
 		return err
 	}
-	h.pid = process.Pid
-	_ = process.Release()
 	return nil
 }
 

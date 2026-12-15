@@ -1,9 +1,8 @@
-// Package namespace runs a command in its own network namespace. The calling process, the
-// supervisor, stays in its own namespaces; a helper it starts in the new ones sets up the network,
-// starts the command, and opens sockets inside the namespace for the supervisor on request. A
-// multithreaded Go process can't enter a user namespace itself, so this is how the supervisor
-// reaches inside.
-package namespace
+// Package netns runs network namespaces. The calling process, the supervisor, stays in its own
+// namespaces; a helper it starts as pid 1 of new ones sets up the network, runs commands, and opens
+// sockets inside for the supervisor on request. A multithreaded Go process can't enter a user
+// namespace itself, so this is how the supervisor reaches inside.
+package netns
 
 import (
 	"encoding/json"
@@ -20,22 +19,19 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/orianna-ai/network-namespace/internal/procnet"
+	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 )
 
 // Options configure a namespace.
 type Options struct {
-	// Command is the command to run inside, and Dir its working directory.
-	Command []string
-	Dir     string
-
 	// Address is the namespace's address on its TAP device, Gateway the address it routes
 	// through, and MTU the device's MTU.
 	Address netip.Prefix
 	Gateway netip.Addr
 	MTU     int
 
-	// Fallback, when valid, is where connections to 127.0.0.1 inside go when nothing inside listens
-	// on their port: an address on the gateway's side of the link, where the supervisor decides.
+	// Fallback is where connections to 127.0.0.1 inside go, while the fallback is on, when nothing
+	// inside listens on their port: an address on the gateway's side of the link.
 	Fallback netip.Addr
 }
 
@@ -45,18 +41,11 @@ type Namespace struct {
 	conn   *os.File
 	mu     sync.Mutex
 	done   chan struct{}
-	code   int
 }
 
-// Start starts the helper in new namespaces. The command doesn't run until Run.
+// Start starts the helper in new namespaces.
 func Start(options Options) (*Namespace, error) {
-	if len(options.Command) == 0 {
-		return nil, errors.New("no command")
-	}
-
 	config, err := json.Marshal(helperConfig{
-		Command:  options.Command,
-		Dir:      options.Dir,
 		Address:  options.Address,
 		Gateway:  options.Gateway,
 		MTU:      options.MTU,
@@ -82,7 +71,7 @@ func Start(options Options) (*Namespace, error) {
 	}
 
 	helper := exec.Command(self, HelperCommand, string(config))
-	helper.Stdin, helper.Stdout, helper.Stderr = os.Stdin, os.Stdout, os.Stderr
+	helper.Stdout, helper.Stderr = os.Stderr, os.Stderr
 	helper.ExtraFiles = []*os.File{child}
 	helper.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNET | unix.CLONE_NEWPID |
@@ -106,8 +95,7 @@ func Start(options Options) (*Namespace, error) {
 		}
 		started <- nil
 
-		err := helper.Wait()
-		n.code = exitCode(helper, err)
+		_ = helper.Wait()
 		conn.Close()
 		close(n.done)
 		select {}
@@ -126,37 +114,88 @@ func (n *Namespace) Pid() int {
 
 // Tap takes the namespace's TAP device. It can be taken once.
 func (n *Namespace) Tap() (*os.File, error) {
-	file, _, err := n.call(request{Op: opTap})
-	if err == nil && file == nil {
-		err = errors.New("no TAP device passed back")
+	files, _, err := n.call(request{Op: opTap})
+	if err != nil {
+		return nil, err
 	}
-	return file, err
+	if len(files) != 1 {
+		seqpacket.Close(files)
+		return nil, errors.New("no TAP device passed back")
+	}
+	return files[0], nil
 }
 
-// Run starts the command with env.
-func (n *Namespace) Run(env []string) error {
-	_, _, err := n.call(request{Op: opStart, Env: env})
+// Process is a command running inside the namespace.
+type Process struct {
+	// Pid is the command's pid inside the namespace.
+	Pid int
+
+	n      *Namespace
+	status *os.File
+}
+
+// Exec starts `command` inside the namespace, with `env`, in `dir`, on the files `stdio`: its
+// stdin, stdout and stderr.
+func (n *Namespace) Exec(command, env []string, dir string, stdio [3]*os.File) (*Process, error) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	status := os.NewFile(uintptr(fds[0]), "exit")
+	remote := os.NewFile(uintptr(fds[1]), "exit")
+	defer remote.Close()
+
+	_, result, err := n.call(request{Op: opExec, Command: command, Env: env, Dir: dir},
+		stdio[0], stdio[1], stdio[2], remote)
+	if err != nil {
+		status.Close()
+		return nil, err
+	}
+	return &Process{Pid: result.Pid, n: n, status: status}, nil
+}
+
+// Wait waits for the process to exit, and returns its exit code: 128 plus the signal if one ended
+// it, and 137 if the namespace ended first.
+func (p *Process) Wait() int {
+	defer p.status.Close()
+
+	var e exit
+	if _, err := seqpacket.Receive(int(p.status.Fd()), &e); err != nil {
+		return 128 + int(unix.SIGKILL)
+	}
+	return e.Code
+}
+
+// Signal sends `sig` to the process's process group.
+func (p *Process) Signal(sig syscall.Signal) error {
+	_, _, err := p.n.call(request{Op: opSignal, Pid: p.Pid, Signal: int(sig)})
 	return err
 }
 
 // Dial connects to 127.0.0.1:port inside the namespace, or to [::1]:port if nothing listens there.
 func (n *Namespace) Dial(port uint16) (net.Conn, error) {
-	file, _, err := n.call(request{Op: opDial, Port: port})
+	files, _, err := n.call(request{Op: opDial, Port: port})
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-	return net.FileConn(file)
+	defer seqpacket.Close(files)
+	if len(files) != 1 {
+		return nil, errors.New("no connection passed back")
+	}
+	return net.FileConn(files[0])
 }
 
 // Listen listens on address inside the namespace.
 func (n *Namespace) Listen(address string) (net.Listener, error) {
-	file, _, err := n.call(request{Op: opListen, Address: address})
+	files, _, err := n.call(request{Op: opListen, Address: address})
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
-	return net.FileListener(file)
+	defer seqpacket.Close(files)
+	if len(files) != 1 {
+		return nil, errors.New("no listener passed back")
+	}
+	return net.FileListener(files[0])
 }
 
 // Listeners lists the listening TCP sockets inside the namespace.
@@ -176,9 +215,16 @@ func (n *Namespace) Listeners() ([]procnet.Listener, error) {
 	return listeners, nil
 }
 
-// Signal sends sig to the helper, which passes it on to the command.
-func (n *Namespace) Signal(sig os.Signal) error {
-	return n.helper.Process.Signal(sig)
+// SetFallback turns the localhost fallback on or off.
+func (n *Namespace) SetFallback(enable bool) error {
+	_, _, err := n.call(request{Op: opFallback, Enable: enable})
+	return err
+}
+
+// Close ends the namespace and everything in it.
+func (n *Namespace) Close() {
+	_ = n.helper.Process.Kill()
+	<-n.done
 }
 
 // Done is closed when the helper, and with it everything in the namespace, has exited.
@@ -186,13 +232,7 @@ func (n *Namespace) Done() <-chan struct{} {
 	return n.done
 }
 
-// ExitCode is the command's exit code, once Done is closed.
-func (n *Namespace) ExitCode() int {
-	<-n.done
-	return n.code
-}
-
-func (n *Namespace) call(r request) (*os.File, response, error) {
+func (n *Namespace) call(r request, files ...*os.File) ([]*os.File, response, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
@@ -202,33 +242,17 @@ func (n *Namespace) call(r request) (*os.File, response, error) {
 	default:
 	}
 
-	if err := send(int(n.conn.Fd()), r, nil); err != nil {
+	if err := seqpacket.Send(int(n.conn.Fd()), r, files...); err != nil {
 		return nil, response{}, err
 	}
 	var result response
-	file, err := receive(int(n.conn.Fd()), &result)
+	passed, err := seqpacket.Receive(int(n.conn.Fd()), &result)
 	if err != nil {
 		return nil, response{}, err
 	}
 	if result.Error != "" {
-		if file != nil {
-			file.Close()
-		}
+		seqpacket.Close(passed)
 		return nil, response{}, errors.New(result.Error)
 	}
-	return file, result, nil
-}
-
-func exitCode(cmd *exec.Cmd, err error) int {
-	if err == nil {
-		return 0
-	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			return 128 + int(status.Signal())
-		}
-		return exit.ExitCode()
-	}
-	return 125
+	return passed, result, nil
 }
