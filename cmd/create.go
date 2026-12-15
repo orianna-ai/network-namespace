@@ -28,6 +28,7 @@ Ingress carries an external port to an internal port inside, as [[external_ip:]e
 Egress decides what commands inside reach, and is nothing unless allowed:
   internet  public addresses, and the host's DNS resolvers
   host      the host's localhost: 127.0.0.1 inside reaches the host on any port nothing inside listens on, and the gateway address always does
+  docker=ADDRESS  the host's Docker daemon, at DOCKER_HOST inside; containers publish their ports on ADDRESS, and those ports reach localhost inside
 A rule can name one port: host:15432:5432 carries port 5432 inside to the host's 15432. Private and link-local addresses, like the pod network and the cloud's metadata server, are never reachable.`,
 	Example: `  network-namespace create web --ingress 32001:3000 --egress internet
   network-namespace create web -f web.json`,

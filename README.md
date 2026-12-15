@@ -42,9 +42,9 @@ network-namespace run --ingress 32002:3000 --egress internet -- npm run dev &
     "ingress_rules": [{"ports": [{"external_port": 32001, "internal_port": 3000}]}],
     "egress_rules": [
       {"to": [{"internet": {}}]},
-      {"to": [{"host": {}}], "ports": [{"internal_port": 5432, "external_port": 15432}]}
+      {"to": [{"host": {}}], "ports": [{"internal_port": 5432, "external_port": 15432}]},
+      {"to": [{"docker": {"address": "127.0.0.2"}}]}
     ],
-    "docker": {"address": "198.18.0.2"},
     "subnet": "192.168.127.0/24",
     "mtu": 65520
   },
@@ -58,8 +58,8 @@ network-namespace run --ingress 32002:3000 --egress internet -- npm run dev &
 }
 ```
 
-`update` changes ingress and egress while commands run; `docker`, `subnet` and `mtu` are fixed when
-the namespace is created. To script a change, edit the JSON and update from it, or use `update`'s
+`update` changes ingress and egress while commands run; `subnet` and `mtu` are fixed when the
+namespace is created. To script a change, edit the JSON and update from it, or use `update`'s
 flags:
 
 ```sh
@@ -72,8 +72,9 @@ network-namespace update web --remove-ingress 32001 --deny internet
 Rules are built from two pieces, the same for ingress and egress:
 
 - A **port** pairs an `internal_port`, inside the namespace, with an `external_port` outside it.
-- A **peer** is the other end of a connection: `{"internet": {}}` or `{"host": {}}`. Each kind has
-  its own type, so a kind can take options of its own later, such as domains or address ranges.
+- A **peer** is the other end of a connection: `{"internet": {}}`, `{"host": {}}` or
+  `{"docker": {"address": …}}`. Each kind has its own type, with options of its own, so kinds such as
+  domains or address ranges can come later.
 
 Rules only allow. A connection goes through when any rule matches it.
 
@@ -93,6 +94,7 @@ every port if it has none:
 |---|---|
 | `internet` | public addresses, and the host's DNS resolvers |
 | `host` | the host's `localhost`: at the gateway address, and at `127.0.0.1` on any port nothing inside listens on |
+| `docker` | the host's Docker daemon, at `DOCKER_HOST` inside: see [Docker](#docker) |
 
 A port to the host can map to another one: `{"internal_port": 5432, "external_port": 15432}` takes
 `localhost:5432` inside to the host's `15432`. On the command line that's `--egress host:15432:5432`.
@@ -107,10 +109,20 @@ a command inside listens on stays its own, and any other reaches the host's, if 
 
 ### Docker
 
-With `docker`, commands inside get a `DOCKER_HOST` whose containers publish their ports on
-`docker.address`, the namespace's own address on the host, and those ports reach `localhost` inside.
-Two namespaces can both run a container on port 5432. The containers run in the host's Docker
-daemon, so egress doesn't limit them.
+An egress rule to a `docker` peer serves the Docker API inside, on `localhost:2375` unless the rule
+names another `internal_port`, and sets `DOCKER_HOST` to it for commands `exec` starts:
+
+```json
+{"to": [{"docker": {"address": "127.0.0.2", "upstream": "127.0.0.1:2375"}}]}
+```
+
+On the command line that's `--egress docker=127.0.0.2`. The API passes through to `upstream`, the
+host's Docker daemon, except that ports a container publishes on the host's wildcard or loopback
+addresses are published on `address`, the namespace's own address on the host, instead, and reach
+`localhost` inside. Two namespaces with their own addresses can both run a container on port 5432.
+
+A docker rule has no other peers, and a namespace has at most one. Updating it starts, moves or
+stops the API. The containers run in the host's Docker daemon, so egress doesn't limit them.
 
 ## How it works
 
