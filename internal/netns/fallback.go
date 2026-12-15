@@ -12,13 +12,13 @@ import (
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 
-	"github.com/orianna-ai/network-namespace/internal/procnet"
+	"github.com/orianna-ai/network-namespace/internal/listening"
 )
 
 // fallbackInterval is how often the helper looks for ports the command started or stopped
 // listening on. The set it keeps is only a fast path: a connection to a port the command just
 // started listening on goes to the supervisor, which finds the listener and carries it back in.
-const fallbackInterval = 50 * time.Millisecond
+const fallbackInterval = 250 * time.Millisecond
 
 // insideMark marks the helper's own connections inside, which the NAT rule leaves alone.
 const insideMark = 0x6e6e
@@ -153,7 +153,7 @@ func ifname(name string) []byte {
 // sync puts the ports listening inside on 127.0.0.1 or a wildcard address in the set, and takes
 // out the ones that stopped.
 func (f *fallback) sync() error {
-	listeners, err := procnet.Listeners("/proc/self/net")
+	listeners, err := listening.Sockets()
 	if err != nil {
 		return err
 	}
