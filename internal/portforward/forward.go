@@ -22,13 +22,13 @@ type Namespace interface {
 // forward is a host port that reaches a port inside the namespace.
 // Mapping carries a port on the host to a port on localhost inside the namespace.
 type Mapping struct {
-	// HostIP and HostPort are where it listens on the host: every address if HostIP is empty, and a
-	// free port if HostPort is 0.
-	HostIP   string
-	HostPort uint16
+	// ExternalIP and ExternalPort are where it listens on the host: every address if ExternalIP is
+	// empty, and a free port if ExternalPort is 0.
+	ExternalIP   string
+	ExternalPort uint16
 
-	// NamespacePort is the port inside.
-	NamespacePort uint16
+	// InternalPort is the port inside.
+	InternalPort uint16
 }
 
 type forward struct {
@@ -62,8 +62,8 @@ func (f *Forwarder) Set(mappings []Mapping) ([]Mapping, error) {
 	var added []int
 
 	for i, mapping := range mappings {
-		if mapping.HostIP == "" {
-			mapping.HostIP = "0.0.0.0"
+		if mapping.ExternalIP == "" {
+			mapping.ExternalIP = "0.0.0.0"
 		}
 
 		existing := f.match(mapping, kept)
@@ -73,15 +73,15 @@ func (f *Forwarder) Set(mappings []Mapping) ([]Mapping, error) {
 			continue
 		}
 
-		kept[existing.mapping.HostPort] = true
-		retarget[existing.mapping.HostPort] = mapping.NamespacePort
+		kept[existing.mapping.ExternalPort] = true
+		retarget[existing.mapping.ExternalPort] = mapping.InternalPort
 		listening[i] = existing.mapping
-		listening[i].NamespacePort = mapping.NamespacePort
+		listening[i].InternalPort = mapping.InternalPort
 	}
 
 	// A mapping that moves an existing host port to another address must close it first.
 	for _, i := range added {
-		hostPort := listening[i].HostPort
+		hostPort := listening[i].ExternalPort
 		if existing, ok := f.forwards[hostPort]; ok && hostPort != 0 && !kept[hostPort] {
 			_ = existing.listener.Close()
 			delete(f.forwards, hostPort)
@@ -93,16 +93,16 @@ func (f *Forwarder) Set(mappings []Mapping) ([]Mapping, error) {
 	for _, i := range added {
 		mapping := listening[i]
 
-		listener, err := net.Listen("tcp", net.JoinHostPort(mapping.HostIP, strconv.Itoa(int(mapping.HostPort))))
+		listener, err := net.Listen("tcp", net.JoinHostPort(mapping.ExternalIP, strconv.Itoa(int(mapping.ExternalPort))))
 		if err != nil {
 			for _, o := range opened {
 				_ = o.listener.Close()
 			}
 
-			return nil, fmt.Errorf("route %s:%d -> %d: %w", mapping.HostIP, mapping.HostPort, mapping.NamespacePort, err)
+			return nil, fmt.Errorf("route %s:%d -> %d: %w", mapping.ExternalIP, mapping.ExternalPort, mapping.InternalPort, err)
 		}
 
-		mapping.HostPort = uint16(listener.Addr().(*net.TCPAddr).Port)
+		mapping.ExternalPort = uint16(listener.Addr().(*net.TCPAddr).Port)
 		listening[i] = mapping
 		opened = append(opened, &forward{mapping: mapping, listener: listener})
 	}
@@ -112,13 +112,13 @@ func (f *Forwarder) Set(mappings []Mapping) ([]Mapping, error) {
 			_ = existing.listener.Close()
 			delete(f.forwards, port)
 		} else {
-			existing.mapping.NamespacePort = retarget[port]
+			existing.mapping.InternalPort = retarget[port]
 		}
 	}
 
 	for _, o := range opened {
-		f.forwards[o.mapping.HostPort] = o
-		go serve(o.listener, f.dialer(o.mapping.HostPort))
+		f.forwards[o.mapping.ExternalPort] = o
+		go serve(o.listener, f.dialer(o.mapping.ExternalPort))
 	}
 
 	return listening, nil
@@ -127,8 +127,8 @@ func (f *Forwarder) Set(mappings []Mapping) ([]Mapping, error) {
 // match finds the existing forward `mapping` describes that isn't already kept: the one on its host
 // port and address, or with no host port, one on its address to the same port.
 func (f *Forwarder) match(mapping Mapping, kept map[uint16]bool) *forward {
-	if mapping.HostPort != 0 {
-		if existing, ok := f.forwards[mapping.HostPort]; ok && existing.mapping.HostIP == mapping.HostIP && !kept[mapping.HostPort] {
+	if mapping.ExternalPort != 0 {
+		if existing, ok := f.forwards[mapping.ExternalPort]; ok && existing.mapping.ExternalIP == mapping.ExternalIP && !kept[mapping.ExternalPort] {
 			return existing
 		}
 
@@ -136,7 +136,7 @@ func (f *Forwarder) match(mapping Mapping, kept map[uint16]bool) *forward {
 	}
 
 	for port, existing := range f.forwards {
-		if !kept[port] && existing.mapping.HostIP == mapping.HostIP && existing.mapping.NamespacePort == mapping.NamespacePort {
+		if !kept[port] && existing.mapping.ExternalIP == mapping.ExternalIP && existing.mapping.InternalPort == mapping.InternalPort {
 			return existing
 		}
 	}
@@ -155,7 +155,7 @@ func (f *Forwarder) dialer(hostPort uint16) func() (net.Conn, error) {
 			return nil, net.ErrClosed
 		}
 
-		return f.namespace.Dial(existing.mapping.NamespacePort)
+		return f.namespace.Dial(existing.mapping.InternalPort)
 	}
 }
 

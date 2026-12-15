@@ -53,7 +53,7 @@ func (s Spec) WithDefaults() Spec {
 		if route.ToDocker != nil {
 			docker := *route.ToDocker
 			docker.Upstream = cmp.Or(docker.Upstream, DefaultDockerUpstream)
-			docker.Port = cmp.Or(docker.Port, DefaultDockerPort)
+			docker.InternalPort = cmp.Or(docker.InternalPort, DefaultDockerPort)
 			s.Routes[i].ToDocker = &docker
 		}
 	}
@@ -97,18 +97,18 @@ func (r Route) validate() error {
 		return fmt.Errorf("set exactly one of %s, %s, %s and %s", KindFromHost, KindToInternet, KindToHost, KindToDocker)
 
 	case r.FromHost != nil:
-		if r.FromHost.Port == 0 {
+		if r.FromHost.InternalPort == 0 {
 			return fmt.Errorf("a route from the host needs its port inside")
 		}
 
-		if r.FromHost.HostIP != "" {
-			if _, err := netip.ParseAddr(r.FromHost.HostIP); err != nil {
+		if r.FromHost.ExternalIP != "" {
+			if _, err := netip.ParseAddr(r.FromHost.ExternalIP); err != nil {
 				return err
 			}
 		}
 
 	case r.ToHost != nil:
-		if r.ToHost.Port == 0 && r.ToHost.HostPort != 0 {
+		if r.ToHost.InternalPort == 0 && r.ToHost.ExternalPort != 0 {
 			return fmt.Errorf("a route to a host port needs the port inside it maps to")
 		}
 

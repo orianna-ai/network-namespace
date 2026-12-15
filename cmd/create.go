@@ -25,7 +25,7 @@ var createCmd = &cobra.Command{
 
 Routes decide what reaches what, and nothing does without one.
 
-An inbound route listens on a host port and carries connections to a port inside, as [[ip:]host_port:]port. Host port 0 picks a free one.
+An inbound route listens on a host port and carries connections to a port inside, as [[external_ip:]external_port:]internal_port. Host port 0 picks a free one.
 
 An outbound route lets commands inside reach:
   internet        public addresses, and the host's DNS resolvers
