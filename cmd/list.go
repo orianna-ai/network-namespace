@@ -15,7 +15,7 @@ var listCmd = &cobra.Command{
 	Short: "List the network namespaces running",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		namespaces, err := client.List()
+		namespaces, err := client.List(namespacesDir)
 		if err != nil {
 			return err
 		}

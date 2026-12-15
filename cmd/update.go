@@ -30,7 +30,7 @@ Inbound routes that stay keep listening, with their connections, and outbound ro
   network-namespace get web > web.json && $EDITOR web.json && network-namespace update web -f web.json`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		c := client.New(args[0])
+		c := client.New(namespacesDir, args[0])
 
 		namespace, err := c.Get()
 		if err != nil {
