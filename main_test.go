@@ -117,7 +117,7 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 	for _, name := range []string{"a", "b"} {
 		port := freePort(t)
 		command := exec.CommandContext(ctx, bin, "run", "--name", name,
-			"--ingress", fmt.Sprintf("127.0.0.1:%d:3000", port), "--", "python3", "-c", serve, name)
+			"--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port), "--", "python3", "-c", serve, name)
 		command.Env = env
 		if err := command.Start(); err != nil {
 			t.Fatal(err)
@@ -139,7 +139,7 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 }
 
 // A command listening only on ::1, as a dev server bound to "localhost" can, is reached too.
-func TestIngressIPv6(t *testing.T) {
+func TestInboundIPv6(t *testing.T) {
 	bin := build(t)
 	python(t)
 	if _, err := exec.LookPath("curl"); err != nil {
@@ -159,7 +159,7 @@ func TestIngressIPv6(t *testing.T) {
 	serveIPv6 := strings.Replace(serve, `socketserver.TCPServer(("127.0.0.1", 3000), H)`,
 		`type("S", (socketserver.TCPServer,), {"address_family": socket.AF_INET6})(("::1", 3000), H)`, 1)
 	command := exec.CommandContext(ctx, bin, "run", "--name", "v6",
-		"--ingress", fmt.Sprintf("127.0.0.1:%d:3000", port), "--", "python3", "-c", "import socket\n"+serveIPv6, "v6")
+		"--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port), "--", "python3", "-c", "import socket\n"+serveIPv6, "v6")
 	command.Env = testEnv(t)
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
@@ -204,9 +204,9 @@ print("localhost", tcp("127.0.0.1", tcp_port))
 print("shadowed", tcp("127.0.0.1", shadowed))
 `
 
-// With --egress host the command reaches the host at the gateway and at localhost, where its own
+// With --outbound host the command reaches the host at the gateway and at localhost, where its own
 // listeners come first. Without it, it reaches neither.
-func TestEgressToTheHost(t *testing.T) {
+func TestOutboundToTheHost(t *testing.T) {
 	bin := build(t)
 	python(t)
 
@@ -247,10 +247,10 @@ func TestEgressToTheHost(t *testing.T) {
 	}()
 	udpPort := udp.LocalAddr().(*net.UDPAddr).Port
 
-	run := func(egress ...string) map[string]string {
+	run := func(outbound ...string) map[string]string {
 		args := []string{"run"}
-		for _, e := range egress {
-			args = append(args, "--egress", e)
+		for _, e := range outbound {
+			args = append(args, "--outbound", e)
 		}
 		args = append(args, "--", "python3", "-c", connect, "192.168.127.1",
 			fmt.Sprint(tcpPort), fmt.Sprint(udpPort), fmt.Sprint(shadowed))
@@ -272,8 +272,8 @@ func TestEgressToTheHost(t *testing.T) {
 	}
 
 	tests := []struct {
-		egress []string
-		want   map[string]string
+		outbound []string
+		want     map[string]string
 	}{
 		{[]string{"host"}, map[string]string{
 			"gateway-tcp": "tcp",
@@ -295,10 +295,10 @@ func TestEgressToTheHost(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		got := run(test.egress...)
+		got := run(test.outbound...)
 		for key, value := range test.want {
 			if got[key] != value {
-				t.Errorf("--egress %v: %s = %q, want %q", test.egress, key, got[key], value)
+				t.Errorf("--outbound %v: %s = %q, want %q", test.outbound, key, got[key], value)
 			}
 		}
 	}
@@ -335,7 +335,7 @@ except OSError:
     sys.exit(1)
 `
 
-// A namespace created on its own runs commands with exec, changes its ingress and egress while it
+// A namespace created on its own runs commands with exec, changes its routes while it
 // runs, and takes everything in it with it when it's deleted.
 func TestLifecycle(t *testing.T) {
 	bin := build(t)
@@ -364,33 +364,38 @@ func TestLifecycle(t *testing.T) {
 		t.Helper()
 		var namespace struct {
 			Status struct {
-				IngressRules []struct {
-					Ports []struct {
-						ExternalPort int `json:"external_port"`
-					} `json:"ports"`
-				} `json:"ingress_rules"`
+				Routes []struct {
+					From struct {
+						Host *struct {
+							Port int `json:"port"`
+						} `json:"host"`
+					} `json:"from"`
+					To struct {
+						Namespace *struct{} `json:"namespace"`
+					} `json:"to"`
+				} `json:"routes"`
 			} `json:"status"`
 		}
 		if err := json.Unmarshal([]byte(out), &namespace); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
 		var ports []int
-		for _, rule := range namespace.Status.IngressRules {
-			for _, port := range rule.Ports {
-				ports = append(ports, port.ExternalPort)
+		for _, route := range namespace.Status.Routes {
+			if route.To.Namespace != nil {
+				ports = append(ports, route.From.Host.Port)
 			}
 		}
 		return ports
 	}
 
-	out, code := run("create", "web", "--ingress", "127.0.0.1:0:3000")
+	out, code := run("create", "web", "--inbound", "127.0.0.1:0:3000")
 	if code != 0 {
 		t.Fatalf("create exited %d", code)
 	}
 	t.Cleanup(func() { run("delete", "web") })
 	first := hostPorts(out)
 	if len(first) != 1 {
-		t.Fatalf("create gave ingress %v, want one rule", first)
+		t.Fatalf("create gave inbound routes on %v, want one", first)
 	}
 
 	server := exec.Command(bin, "exec", "web", "--", "python3", "-c", serve, "web")
@@ -406,7 +411,7 @@ func TestLifecycle(t *testing.T) {
 		t.Errorf("exec exit 3 exited %d", code)
 	}
 
-	// Egress to the host follows updates.
+	// Routes to the host follow updates.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -429,40 +434,40 @@ func TestLifecycle(t *testing.T) {
 	}
 	reaches := func() bool { return reachesOn(hostPort) }
 	if reaches() {
-		t.Error("reached the host's localhost without egress to it")
+		t.Error("reached the host's localhost without a route to it")
 	}
-	if _, code := run("update", "web", "--allow", "host"); code != 0 {
-		t.Fatalf("update --allow host exited %d", code)
+	if _, code := run("update", "web", "--add-outbound", "host"); code != 0 {
+		t.Fatalf("update --add-outbound host exited %d", code)
 	}
 	if !reaches() {
-		t.Error("didn't reach the host's localhost with egress to it")
+		t.Error("didn't reach the host's localhost with a route to it")
 	}
-	if _, code := run("update", "web", "--deny", "host"); code != 0 {
-		t.Fatalf("update --deny host exited %d", code)
+	if _, code := run("update", "web", "--remove-outbound", "host"); code != 0 {
+		t.Fatalf("update --remove-outbound host exited %d", code)
 	}
 	if reaches() {
-		t.Error("reached the host's localhost after egress to it was denied")
+		t.Error("reached the host's localhost after its route was removed")
 	}
 
-	// An egress rule with a port reaches the host on that port only, mapped to its external port.
-	if _, code := run("update", "web", "--allow", "host:"+hostPort+":5432"); code != 0 {
-		t.Fatalf("update --allow host:%s:5432 exited %d", hostPort, code)
+	// A route with a port reaches the host on that port only, mapped to its host port.
+	if _, code := run("update", "web", "--add-outbound", "host:"+hostPort+":5432"); code != 0 {
+		t.Fatalf("update --add-outbound host:%s:5432 exited %d", hostPort, code)
 	}
 	if !reachesOn("5432") {
 		t.Error("localhost:5432 didn't reach the host's port it maps to")
 	}
 	if reaches() {
-		t.Error("reached a host port no egress rule names")
+		t.Error("reached a host port no route names")
 	}
-	if _, code := run("update", "web", "--deny", "host"); code != 0 {
-		t.Fatalf("update --deny host exited %d", code)
+	if _, code := run("update", "web", "--remove-outbound", "host"); code != 0 {
+		t.Fatalf("update --remove-outbound host exited %d", code)
 	}
 
-	// Ingress added at runtime reaches the command, and the first rule keeps its host port.
-	out, _ = run("update", "web", "--add-ingress", "127.0.0.1:0:3000")
+	// An inbound route added at runtime reaches the command, and the first keeps its host port.
+	out, _ = run("update", "web", "--add-inbound", "127.0.0.1:0:3000")
 	both := hostPorts(out)
 	if len(both) != 2 || !strings.Contains(fmt.Sprint(both), fmt.Sprint(first[0])) {
-		t.Fatalf("after adding ingress: %v, want two rules including %d", both, first[0])
+		t.Fatalf("after adding a route: %v, want two including %d", both, first[0])
 	}
 	for _, port := range both {
 		waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", port), "web")

@@ -10,8 +10,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
-	"github.com/orianna-ai/network-namespace/internal/apiserver"
 	"github.com/orianna-ai/network-namespace/internal/daemon"
+	"github.com/orianna-ai/network-namespace/internal/server"
 )
 
 // daemonCommand is the hidden command create runs in the background: the namespace's daemon.
@@ -30,13 +30,13 @@ var daemonCmd = &cobra.Command{
 			return err
 		}
 
-		srv, err := daemon.Start(args[0], spec)
+		d, err := daemon.Start(args[0], spec)
 		if err != nil {
 			return err
 		}
-		defer srv.Close()
+		defer d.Close()
 
-		closeAPI, err := apiserver.Serve(args[0], srv)
+		closeAPI, err := server.Serve(args[0], d)
 		if err != nil {
 			return err
 		}
@@ -47,7 +47,7 @@ var daemonCmd = &cobra.Command{
 
 		select {
 		case <-signals:
-		case <-srv.Done():
+		case <-d.Done():
 		}
 
 		return nil
