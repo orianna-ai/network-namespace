@@ -71,6 +71,10 @@ func (c *Client) Delete() error {
 // Exec runs `command` in the namespace on the caller's stdin, stdout and stderr, passes on the
 // caller's signals, and returns its exit code.
 func (c *Client) Exec(command []string) (int, error) {
+	if err := api.CheckDir(); err != nil {
+		return 0, err
+	}
+
 	conn, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: api.ExecSocketPath(c.name), Net: "unixpacket"})
 	if err != nil {
 		return 0, notRunning(c.name, err)
@@ -117,6 +121,10 @@ func (c *Client) Exec(command []string) (int, error) {
 }
 
 func (c *Client) call(method, path string, body, result any) error {
+	if err := api.CheckDir(); err != nil {
+		return err
+	}
+
 	var reader *bytes.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -164,6 +172,10 @@ func notRunning(name string, err error) error {
 
 // List lists the namespaces running, by name, and removes what's left of ones that aren't.
 func List() ([]api.Namespace, error) {
+	if err := api.CheckDir(); err != nil {
+		return nil, err
+	}
+
 	paths, err := filepath.Glob(filepath.Join(api.Dir(), "*.sock"))
 	if err != nil {
 		return nil, err

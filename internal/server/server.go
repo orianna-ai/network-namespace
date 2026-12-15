@@ -20,7 +20,7 @@ import (
 
 // Serve serves `d`'s API for the namespace `name` until the returned function is called.
 func Serve(name string, d *daemon.Daemon) (func(), error) {
-	if err := os.MkdirAll(api.Dir(), 0o700); err != nil {
+	if err := api.MakeDir(); err != nil {
 		return nil, err
 	}
 

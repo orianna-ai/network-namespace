@@ -1,6 +1,9 @@
 package api
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestParseRoutes(t *testing.T) {
 	tests := []struct {
@@ -82,5 +85,21 @@ func TestValidate(t *testing.T) {
 	spec.RemoveRoutes(KindToHost)
 	if len(spec.Routes) != 1 || spec.HasRoute(KindToHost) || !spec.HasRoute(KindToInternet) {
 		t.Errorf("after adding and removing host: %v", spec.Routes)
+	}
+}
+
+func TestCheckDir(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+	if err := MakeDir(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(Dir(), 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CheckDir(); err == nil {
+		t.Error("a directory others can write to passed")
 	}
 }
