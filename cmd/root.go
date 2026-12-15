@@ -2,8 +2,10 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -50,4 +52,12 @@ func Execute() {
 		fmt.Fprintln(os.Stderr, "network-namespace:", err)
 		os.Exit(125)
 	}
+}
+
+// printJSON prints `v` as indented JSON.
+func printJSON(w io.Writer, v any) error {
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+
+	return encoder.Encode(v)
 }

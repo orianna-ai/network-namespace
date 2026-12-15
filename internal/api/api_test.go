@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -79,10 +80,42 @@ func TestValidate(t *testing.T) {
 		t.Error("two routes to docker validated")
 	}
 
-	spec := Spec{Routes: []Route{parse("internet"), parse("host")}}
-	spec.AddRoute(parse("host"))
-	spec.RemoveRoutes(KindToHost)
-	if len(spec.Routes) != 1 || spec.HasRoute(KindToHost) || !spec.HasRoute(KindToInternet) {
-		t.Errorf("after adding and removing host: %v", spec.Routes)
+}
+
+func TestAddRoute(t *testing.T) {
+	inbound := func(s string) Route {
+		route, err := ParseInboundRoute(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return route
+	}
+	outbound := func(s string) Route {
+		route, err := ParseOutboundRoute(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return route
+	}
+
+	spec := Spec{Routes: []Route{inbound("32001:3000"), inbound("0:3000"), outbound("internet"), outbound("docker:127.0.0.2")}}
+	for _, route := range []Route{
+		inbound("32001:3000"),           // already there
+		inbound("32001:4000"),           // replaces 32001:3000
+		inbound("127.0.0.1:32002:3000"), // new
+		inbound("0:3000"),               // already there
+		outbound("internet:443"),        // new
+		outbound("docker:127.0.0.3"),    // replaces docker:127.0.0.2
+	} {
+		spec.AddRoute(route)
+	}
+
+	var got []string
+	for _, route := range spec.Routes {
+		got = append(got, route.String())
+	}
+	want := []string{"in 32001:4000", "in 0:3000", "out internet", "out docker:127.0.0.3", "in 127.0.0.1:32002:3000", "out internet:443"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("routes = %q, want %q", got, want)
 	}
 }

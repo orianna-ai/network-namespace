@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -17,7 +19,11 @@ import (
 )
 
 var (
-	configureFlags     specFlags
+	configureFile      string
+	configureInbound   []string
+	configureOutbound  []string
+	configureSubnet    string
+	configureMTU       int
 	configureOverwrite bool
 )
 
@@ -26,7 +32,7 @@ var configureCmd = &cobra.Command{
 	Short: "Create a network namespace, or add to its routes",
 	Long: `Create a network namespace, or add routes to one that's running, and print it as JSON. A namespace runs in the background until it's deleted, and commands run in it with exec.
 
-Configuring a running namespace adds the routes given to the ones it has, and a route it already has is left as it is. With --overwrite, the routes given replace all of its routes instead. Inbound routes that stay keep listening, with their connections, and keep the host port they picked. Outbound routes apply to new connections. A running namespace's subnet and MTU can't change.
+Configuring a running namespace adds the routes given to the ones it has. A route it already has is left as it is, and a route replaces the one it would clash with: an inbound route on the same host port, or the route to Docker. With --overwrite, the routes given replace all of its routes instead. Inbound routes that stay keep listening, with their connections, and keep the host port they picked. Outbound routes apply to new connections. A running namespace's subnet and MTU can't change.
 
 Routes decide what reaches what, and nothing does without one.
 
@@ -48,8 +54,43 @@ internet and host can name one port: host:15432:5432 carries port 5432 inside to
 			return err
 		}
 
-		spec, err := configureFlags.spec(name)
-		if err != nil {
+		var spec api.Spec
+
+		if configureFile != "" {
+			namespace, err := readNamespace(configureFile)
+			if err != nil {
+				return err
+			}
+
+			if namespace.Name != "" && namespace.Name != name {
+				return fmt.Errorf("%s describes %s, not %s", configureFile, namespace.Name, name)
+			}
+
+			spec = namespace.Spec
+		}
+
+		for _, s := range configureInbound {
+			route, err := api.ParseInboundRoute(s)
+			if err != nil {
+				return err
+			}
+
+			spec.AddRoute(route)
+		}
+
+		for _, s := range configureOutbound {
+			route, err := api.ParseOutboundRoute(s)
+			if err != nil {
+				return err
+			}
+
+			spec.AddRoute(route)
+		}
+
+		spec.Subnet = cmp.Or(configureSubnet, spec.Subnet)
+		spec.MTU = cmp.Or(configureMTU, spec.MTU)
+
+		if err := spec.WithDefaults().Validate(); err != nil {
 			return err
 		}
 
@@ -140,6 +181,32 @@ internet and host can name one port: host:15432:5432 carries port 5432 inside to
 
 func init() {
 	rootCmd.AddCommand(configureCmd)
-	configureFlags.register(configureCmd.Flags())
-	configureCmd.Flags().BoolVar(&configureOverwrite, "overwrite", false, "replace a running namespace's routes with the ones given, rather than adding them")
+
+	flags := configureCmd.Flags()
+	flags.StringVarP(&configureFile, "filename", "f", "", "a namespace as JSON, as get prints it, or - for stdin")
+	flags.StringArrayVar(&configureInbound, "inbound", nil, "route a host port to a port inside, as [[external_ip:]external_port:]internal_port, repeated for each one")
+	flags.StringSliceVar(&configureOutbound, "outbound", nil, "route out to internet[:external_port], host[:[external_port:]internal_port] or docker:EXTERNAL_IP, repeated for each one")
+	flags.StringVar(&configureSubnet, "subnet", "", "the subnet between the namespace and its gateway (default "+api.DefaultSubnet+")")
+	flags.IntVar(&configureMTU, "mtu", 0, "the namespace's MTU (default "+strconv.Itoa(api.DefaultMTU)+")")
+	flags.BoolVar(&configureOverwrite, "overwrite", false, "replace a running namespace's routes with the ones given, rather than adding them")
+}
+
+// readNamespace reads a namespace as JSON from `path`, or stdin if it's -.
+func readNamespace(path string) (api.Namespace, error) {
+	file := os.Stdin
+
+	if path != "-" {
+		var err error
+		if file, err = os.Open(path); err != nil {
+			return api.Namespace{}, err
+		}
+		defer file.Close()
+	}
+
+	namespace, err := api.DecodeNamespace(file)
+	if err != nil {
+		return api.Namespace{}, fmt.Errorf("%s: %w", path, err)
+	}
+
+	return namespace, nil
 }
