@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -264,6 +265,10 @@ func (s *Stack) carryUDP(inside, upstream net.Conn, destination netip.AddrPort) 
 	flow.relayDatagrams(upstream, inside, answer)
 }
 
+// datagramBuffers hold buffers for the largest UDP datagram, which the relays of flows that have
+// ended pass on to new ones rather than each allocating 64 KiB.
+var datagramBuffers = sync.Pool{New: func() any { return new(make([]byte, 65535)) }}
+
 // udpFlow is a UDP flow between the namespace and a destination, which ends once no datagram has
 // gone either way for its idle time.
 type udpFlow struct {
@@ -303,15 +308,16 @@ func (f *udpFlow) relayDatagrams(dst, src net.Conn, answer func([]byte) []byte) 
 		return
 	}
 
-	buffer := make([]byte, 65535)
+	buffer := datagramBuffers.Get().(*[]byte)
+	defer datagramBuffers.Put(buffer)
 
 	for {
-		n, err := f.read(src, buffer)
+		n, err := f.read(src, *buffer)
 		if err != nil {
 			return
 		}
 
-		out, to := buffer[:n], dst
+		out, to := (*buffer)[:n], dst
 		if answer != nil {
 			if reply := answer(out); reply != nil {
 				out, to = reply, src
