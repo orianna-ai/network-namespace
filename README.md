@@ -143,9 +143,10 @@ inbound routes listen on, and `status.listening_ports` the ports commands inside
   and swarm services are refused.
 
 `external_ip` is a loopback address other than `127.0.0.1`, such as `127.0.0.2`, and each namespace
-needs its own. The ports of the namespace's running containers stay forwarded however the
-containers start, across changes to the route to Docker, and across restarts of the daemon. A port
-that can't be forwarded, because something inside already listens on it, is logged as a warning to
+needs its own: a namespace locks it while it uses it, with a file in `~/.network-namespace`. The
+ports of the namespace's running containers stay forwarded however the containers start, across
+changes to the route to Docker, and across restarts of the daemon. A port that can't be forwarded,
+because something inside already listens on it, is logged as a warning to
 `~/.network-namespace/NAME.log`.
 
 A namespace has at most one route to Docker. The containers run in the host's daemon, so the

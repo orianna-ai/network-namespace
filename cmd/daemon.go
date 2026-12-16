@@ -29,7 +29,7 @@ var daemonCmd = &cobra.Command{
 			return err
 		}
 
-		d, err := daemon.Start(args[0], spec)
+		d, err := daemon.Start(namespacesDir, args[0], spec)
 		if err != nil {
 			return err
 		}

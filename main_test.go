@@ -704,3 +704,19 @@ func TestLoopbackResolver(t *testing.T) {
 		}
 	}
 }
+
+// Two namespaces can't publish their containers' ports on the same address.
+func TestDockerExternalIPInUse(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("a", "--outbound", "docker:127.0.0.2")
+
+	out, code := c.run("configure", "b", "--outbound", "docker:127.0.0.2")
+	if code == 0 {
+		_ = c.command("delete", "b").Run()
+
+		t.Fatalf("b configured with a's docker external_ip: %s", out)
+	}
+
+	c.namespace("a", "--outbound", "docker:127.0.0.3")
+	c.namespace("b", "--outbound", "docker:127.0.0.2")
+}
