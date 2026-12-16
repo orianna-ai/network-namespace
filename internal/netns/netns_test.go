@@ -9,11 +9,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// socket opens an unconnected TCP socket, as the helper does.
-func socket(t *testing.T) *os.File {
+// socket opens an unconnected TCP socket of `family`, as the helper does.
+func socket(t *testing.T, family int) *os.File {
 	t.Helper()
 
-	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	fd, err := unix.Socket(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,9 +27,20 @@ func socket(t *testing.T) *os.File {
 
 // Connections that are accepted at once connect at once, and refused ones fail.
 func TestConnect(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	testConnect(t, "127.0.0.1:0", unix.AF_INET)
+}
+
+// The same holds over IPv6, where the host has it.
+func TestConnectIPv6(t *testing.T) {
+	testConnect(t, "[::1]:0", unix.AF_INET6)
+}
+
+func testConnect(t *testing.T, listen string, family int) {
+	t.Helper()
+
+	l, err := net.Listen("tcp", listen)
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("can't listen on %s: %v", listen, err)
 	}
 	defer l.Close()
 
@@ -50,7 +61,7 @@ func TestConnect(t *testing.T) {
 	for range 100 {
 		start := time.Now()
 
-		conn, err := connect(socket(t), address, 5*time.Second)
+		conn, err := connect(socket(t, family), address, 5*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +80,7 @@ func TestConnect(t *testing.T) {
 
 	l.Close()
 
-	if _, err := connect(socket(t), address, 5*time.Second); err == nil {
+	if _, err := connect(socket(t, family), address, 5*time.Second); err == nil {
 		t.Error("connected to a closed port")
 	}
 }

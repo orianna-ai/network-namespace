@@ -347,11 +347,10 @@ func connect(socket *os.File, address netip.AddrPort, timeout time.Duration) (ne
 	file := os.NewFile(uintptr(fd), "socket")
 	defer file.Close()
 
-	var sockaddr unix.Sockaddr = &unix.SockaddrInet4{
-		Port: int(address.Port()),
-		Addr: address.Addr().As4(),
-	}
-	if address.Addr().Is6() {
+	var sockaddr unix.Sockaddr
+	if address.Addr().Is4() {
+		sockaddr = &unix.SockaddrInet4{Port: int(address.Port()), Addr: address.Addr().As4()}
+	} else {
 		sockaddr = &unix.SockaddrInet6{Port: int(address.Port()), Addr: address.Addr().As16()}
 	}
 
