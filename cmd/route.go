@@ -11,10 +11,10 @@ import (
 
 // routeFields are the flags that set a route's fields, by name.
 var routeFields = map[string]string{
-	"external-ip":      "the host address from-host listens on, or Docker publishes on",
-	"external-port":    "the host port",
-	"internal-port":    "the port inside",
-	"external-address": "to-docker's Docker daemon on the host (default 127.0.0.1:2375)",
+	"external-ip":      "the host `IP` from-host listens on, or Docker publishes on",
+	"external-port":    "the host `PORT`",
+	"internal-port":    "the `PORT` inside the namespace",
+	"external-address": "to-docker's Docker daemon, as `HOST:PORT` (default 127.0.0.1:2375)",
 }
 
 var (
@@ -27,11 +27,12 @@ var routeCmd = &cobra.Command{
 	Use:   "route NAME (KIND [--FIELD VALUE]... [--remove] | -f FILE [--overwrite])",
 	Short: "Add routes to a running network namespace, or remove routes from it",
 	Long: `Add a route of the kind KIND to the running namespace NAME, or, with --remove, remove
-the routes of that kind that have every field given, and print the namespace as JSON. Commands
-running in it keep running. get shows its routes: each reads as this command takes it.
+the routes of that kind that have every field given. Then print the namespace as JSON. Commands
+running in it keep running. list shows routes in the same form this command takes them.
 
--f takes a namespace as JSON, as get prints it, ignoring status, and adds its routes, or, with
---overwrite, replaces the namespace's routes with them.
+-f FILE is a namespace as JSON, in the form get prints, or - for stdin. route adds its routes, or,
+with --overwrite, replaces all of the namespace's routes with them. -f doesn't go with a KIND or
+--remove. route doesn't create a namespace: create does.
 
 Kinds and their fields:
   from-host --internal-port PORT [--external-port PORT] [--external-ip IP]
@@ -59,6 +60,7 @@ from-host route on a host port something else uses is an error, and changes noth
 
 --remove with no fields removes every route of the kind. A from-host route whose host port was
 picked matches that port too. It's an error if no route matches.`,
+	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web to-internet
   network-namespace route web to-host --internal-port 5432 --external-port 15432
@@ -154,7 +156,8 @@ func init() {
 
 	flags.BoolVar(&routeRemove, "remove", false,
 		"remove the routes of the kind that have every field given, instead of adding one")
-	flags.StringVarP(&routeFile, "filename", "f", "", "a namespace as JSON, or - for stdin")
+	flags.StringVarP(&routeFile, "filename", "f", "",
+		"a namespace as JSON in `FILE`, or - for stdin")
 	flags.BoolVar(&routeOverwrite, "overwrite", false,
 		"replace the namespace's routes with -f's, instead of adding them")
 }

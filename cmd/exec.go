@@ -23,6 +23,7 @@ Flags after NAME belong to COMMAND, so -- is optional: a -- right after NAME is 
 Inside, NETWORK_NAMESPACE is NAME. With a route to Docker, DOCKER_HOST is the Docker API inside.
 Without one, a DOCKER_HOST on the host's loopback is moved to the gateway, on port 2375 if it
 names none, which a route to the host reaches.`,
+	DisableFlagsInUseLine: true,
 	Example: `  network-namespace exec web -- npm run dev
   network-namespace exec web ls -la
   network-namespace exec web -- sh -c 'curl -s localhost:3000'`,

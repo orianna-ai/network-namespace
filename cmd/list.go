@@ -14,11 +14,15 @@ var listCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List the network namespaces running",
 	Long: `List the running namespaces, one per line, with their pid, address and routes, each
-route as the route command takes it. Use get for JSON.
+route in the form the route command takes it:
 
-A namespace that doesn't answer is listed with "?" for its pid, address and routes, and why on
-stderr.`,
-	Args: cobra.NoArgs,
+  NAME  PID   ADDRESS        ROUTES
+  web   4123  192.168.127.2  to-internet, to-host --internal-port 5432
+
+Use get for one namespace as JSON. A namespace that doesn't answer is listed with "?" for its
+pid, address and routes, and why on stderr.`,
+	DisableFlagsInUseLine: true,
+	Args:                  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		listed, err := client.List(namespacesDir)
 		if err != nil {

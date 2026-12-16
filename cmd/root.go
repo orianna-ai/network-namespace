@@ -26,19 +26,29 @@ var version = "dev"
 var rootCmd = &cobra.Command{
 	Use:   "network-namespace",
 	Short: "Run commands in network namespaces of their own, with routes in and out",
-	Long: `Give commands a private localhost, without root. Commands in different namespaces
-can listen on the same port, and routes decide what reaches them and what they reach: with no
-routes, nothing gets in or out.
+	Long: `Give commands a private network with its own localhost, without root. Commands in
+different namespaces can listen on the same port without clashing. Routes decide what reaches
+them and what they reach: a namespace with no routes can't reach anything, and nothing can reach
+it.
 
-Create a namespace with create, give it routes with route, and run commands in it with
-exec. A namespace runs in the
-background until it's deleted, and doesn't survive a reboot. Each namespace's sockets, log and lock
-are in a directory of ~/.network-namespace named for a hash of its name.
+A typical session:
+
+  network-namespace create web                          # start an empty namespace
+  network-namespace route web to-internet               # let it reach the internet
+  network-namespace route web from-host --internal-port 3000
+                                                        # reach its port 3000 from the host
+  network-namespace exec web -- npm run dev             # run a command inside
+  network-namespace get web                             # see its routes and host ports
+  network-namespace delete web                          # stop everything in it
+
+A namespace runs in the background until it's deleted, and doesn't survive a reboot. Its
+sockets, log and lock are in a directory of ~/.network-namespace named for a hash of its name.
 
 A NAME can be any string that isn't empty and has no control characters. Put -- before a NAME
 that starts with -, as in get -- -x.
 
-create, route and get print the namespace as JSON on stdout. Errors go to stderr.
+create, route and get print the namespace as JSON on stdout. Errors go to stderr, each line
+starting with "network-namespace: ".
 
 Exit status: exec exits with its command's status, or 128+N if signal N ended it. If the command
 doesn't start, exec exits 127 if it wasn't found and 126 if it couldn't be run. If exec itself

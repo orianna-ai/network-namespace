@@ -10,12 +10,31 @@ import (
 var getCmd = &cobra.Command{
 	Use:   "get NAME",
 	Short: "Print a network namespace as JSON",
-	Long: `Print the running namespace NAME as JSON. routes, subnet and mtu are what it should
-be, and create -f and route -f take them back. status is what's running: pid, address,
-gateway, routes with the host ports inbound routes listen on, and listening_ports, the ports
-commands inside listen on.`,
-	Example: `  network-namespace get web | jq '.status.routes[].from_host.external_port // empty'`,
-	Args:    cobra.ExactArgs(1),
+	Long: `Print the running namespace NAME as JSON:
+
+  {
+    "name": "web",
+    "routes": [{"from_host": {"external_port": 0, "internal_port": 3000}}, {"to_internet": {}}],
+    "subnet": "192.168.127.0/24",
+    "mtu": 65520,
+    "status": {
+      "pid": 4123,
+      "address": "192.168.127.2",
+      "gateway": "192.168.127.1",
+      "routes": [{"from_host": {"external_ip": "0.0.0.0", "external_port": 32001,
+                                "internal_port": 3000}}, {"to_internet": {}}],
+      "listening_ports": [3000]
+    }
+  }
+
+routes, subnet and mtu are what the namespace was given, and create -f and route -f take them
+back. An external_port of 0 asks for a free port. status is what's running: its pid 1 on the
+host, its address, the gateway address that reaches the host, its routes with the host ports
+from-host routes picked, and listening_ports, the ports commands inside listen on.`,
+	DisableFlagsInUseLine: true,
+	Example: `  network-namespace get web
+  network-namespace get web | jq '.status.routes[].from_host.external_port // empty'`,
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := api.ValidateName(args[0]); err != nil {
 			return err
