@@ -22,5 +22,5 @@
   "pre-commit": {
     "enabled": true
   },
-  "rebaseWhen": "never"
+  "rebaseWhen": "conflicted"
 }
