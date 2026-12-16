@@ -73,7 +73,7 @@ func List(ctx context.Context, root paths.RootDir) ([]ListEntry, error) {
 
 		wg.Go(func() {
 			namespace, err := New(root, name).Get(ctx)
-			if errors.Is(err, errNotRunning) {
+			if errors.Is(err, ErrNotRunning) {
 				removeStale(ctx, root, name)
 				return
 			}
@@ -109,7 +109,7 @@ func removeStale(ctx context.Context, root paths.RootDir, name string) {
 		return
 	}
 
-	if _, err := New(root, name).Get(ctx); errors.Is(err, errNotRunning) {
+	if _, err := New(root, name).Get(ctx); errors.Is(err, ErrNotRunning) {
 		_ = os.Remove(dir.APISocket())
 		_ = os.Remove(dir.ExecSocket())
 	}

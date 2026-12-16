@@ -135,3 +135,55 @@ func TestDeleteRemovesFolder(t *testing.T) {
 		t.Errorf("the log has %d starts, want 1: %s", n, log)
 	}
 }
+
+// TestDeleteIgnoreNotFound checks that --ignore-not-found makes each name that isn't running a
+// success, while still deleting the names that are, and that without it such a name is an error.
+func TestDeleteIgnoreNotFound(t *testing.T) {
+	c := newCLI(t)
+
+	tests := []struct {
+		name    string
+		args    []string
+		running []string
+		code    int
+	}{
+		{"a missing name", []string{"missing", "--ignore-not-found"}, nil, 0},
+		{"a missing name without the flag", []string{"missing"}, nil, 125},
+		{"a running name", []string{"--ignore-not-found", "up"}, []string{"up"}, 0},
+		{
+			"running and missing names",
+			[]string{"up", "missing", "--ignore-not-found", "up2"},
+			[]string{"up", "up2"},
+			0,
+		},
+		{
+			"running and missing names without the flag",
+			[]string{"up", "missing"},
+			[]string{"up"},
+			125,
+		},
+		{"a name that isn't valid", []string{"a b", "--ignore-not-found"}, nil, 125},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c := c.with(t)
+
+			for _, name := range test.running {
+				c.namespace(name)
+			}
+
+			if out, code := c.run(append([]string{"delete"}, test.args...)...); code != test.code ||
+				out != "" {
+				t.Errorf("delete %q exited %d with %q, want %d and nothing", test.args, code, out,
+					test.code)
+			}
+
+			for _, name := range test.running {
+				if _, code := c.run("get", name); code == 0 {
+					t.Errorf("%s is still running", name)
+				}
+			}
+		})
+	}
+}
