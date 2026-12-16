@@ -19,7 +19,7 @@ import (
 // listen on its port inside; if something has started to since, the connection goes to it,
 // whatever the routes to the host allow, as it never leaves the namespace.
 func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, error) {
-	if network == "tcp" && destination.Addr() == d.localhost &&
+	if network == "tcp" && destination.Addr() == d.localhostIP &&
 		d.listeningInside(destination.Port()) {
 		return d.ns.Dial(destination.Port())
 	}
@@ -36,22 +36,18 @@ func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, err
 // logRefused logs a refused connection, once a minute for each destination. It forgets
 // destinations last refused over a minute ago, so what it remembers stays bounded.
 func (d *Daemon) logRefused(destination netip.AddrPort, err error) {
-	d.deniedMu.Lock()
-	defer d.deniedMu.Unlock()
+	d.refusedMu.Lock()
+	defer d.refusedMu.Unlock()
 
-	if last, ok := d.denied[destination]; ok && time.Since(last) <= time.Minute {
+	if last, ok := d.refused[destination]; ok && time.Since(last) <= time.Minute {
 		return
 	}
 
-	if d.denied == nil {
-		d.denied = map[netip.AddrPort]time.Time{}
-	}
-
-	maps.DeleteFunc(d.denied, func(_ netip.AddrPort, last time.Time) bool {
+	maps.DeleteFunc(d.refused, func(_ netip.AddrPort, last time.Time) bool {
 		return time.Since(last) > time.Minute
 	})
 
-	d.denied[destination] = time.Now()
+	d.refused[destination] = time.Now()
 	slog.Warn("refused a connection", "destination", destination, "err", err)
 }
 

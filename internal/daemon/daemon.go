@@ -32,18 +32,18 @@ type Daemon struct {
 	// name names the namespace.
 	name string
 
-	// gateway is the address on the host's side of the link, which reaches the host.
-	gateway netip.Addr
+	// gatewayIP is the address on the host's side of the link, which reaches the host.
+	gatewayIP netip.Addr
 
-	// address is the namespace's address.
-	address netip.Addr
+	// ip is the namespace's address.
+	ip netip.Addr
 
-	// localhost is where connections to 127.0.0.1 inside go when nothing inside listens on their
-	// port.
-	localhost netip.Addr
+	// localhostIP is where connections to 127.0.0.1 inside go when nothing inside listens on
+	// their port.
+	localhostIP netip.Addr
 
-	// dns is where DNS queries to a loopback resolver go.
-	dns netip.Addr
+	// dnsIP is where DNS queries to a loopback resolver go.
+	dnsIP netip.Addr
 
 	// ns is the namespace's helper.
 	ns *netns.Namespace
@@ -71,11 +71,11 @@ type Daemon struct {
 	// policy decides where connections commands inside open may go.
 	policy atomic.Pointer[firewall.Policy]
 
-	// deniedMu guards denied.
-	deniedMu sync.Mutex
+	// refusedMu guards refused.
+	refusedMu sync.Mutex
 
-	// denied is when each destination was last logged as refused.
-	denied map[netip.AddrPort]time.Time
+	// refused is when each destination was last logged as refused.
+	refused map[netip.AddrPort]time.Time
 
 	// mu guards the fields below it.
 	mu sync.Mutex
@@ -99,8 +99,8 @@ type Daemon struct {
 	// without a route to Docker.
 	heldIP *heldIP
 
-	// fallback is whether the localhost fallback is on.
-	fallback bool
+	// localhostFallback is whether the localhost fallback is on.
+	localhostFallback bool
 }
 
 // Start starts the namespace `name` in `root` as `spec` describes.
@@ -112,23 +112,24 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 
 	subnet := netip.MustParsePrefix(spec.Subnet).Masked()
 	d := &Daemon{
-		name:    name,
-		root:    root,
-		gateway: subnet.Addr().Next(),
-		done:    make(chan struct{}),
+		name:      name,
+		root:      root,
+		gatewayIP: subnet.Addr().Next(),
+		refused:   map[netip.AddrPort]time.Time{},
+		done:      make(chan struct{}),
 	}
-	d.address = d.gateway.Next()
-	d.localhost = d.address.Next()
-	d.dns = d.localhost.Next()
+	d.ip = d.gatewayIP.Next()
+	d.localhostIP = d.ip.Next()
+	d.dnsIP = d.localhostIP.Next()
 	d.policy.Store(&firewall.Policy{})
 
 	ns, err := netns.Start(netns.Options{
-		Address:           netip.PrefixFrom(d.address, subnet.Bits()),
-		Gateway:           d.gateway,
+		Address:           netip.PrefixFrom(d.ip, subnet.Bits()),
+		Gateway:           d.gatewayIP,
 		MTU:               spec.MTU,
-		LocalhostFallback: d.localhost,
+		LocalhostFallback: d.localhostIP,
 		Resolvers:         loopbackResolvers(firewall.Resolvers(resolvConf())),
-		DNS:               d.dns,
+		DNS:               d.dnsIP,
 	})
 	if err != nil {
 		return nil, err
@@ -143,8 +144,8 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	}
 
 	d.stack, err = netstack.Start(tap, netstack.Options{
-		Gateway:   netip.PrefixFrom(d.gateway, subnet.Bits()),
-		Addresses: []netip.Addr{d.localhost, d.dns},
+		Gateway:   netip.PrefixFrom(d.gatewayIP, subnet.Bits()),
+		Addresses: []netip.Addr{d.localhostIP, d.dnsIP},
 		MTU:       uint32(spec.MTU),
 		Dial:      d.dial,
 		Answer:    d.answer,
@@ -187,8 +188,8 @@ func (d *Daemon) Get() api.Namespace {
 		NamespaceSpec: spec,
 		Status: &api.NamespaceStatus{
 			PID:            d.ns.PID(),
-			IP:             d.address.String(),
-			GatewayIP:      d.gateway.String(),
+			IP:             d.ip.String(),
+			GatewayIP:      d.gatewayIP.String(),
 			Dir:            paths.NamespaceDir(d.root, d.name),
 			ListeningPorts: d.listening(),
 		},
@@ -372,19 +373,19 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		routes[i] = route
 	}
 
-	if host := spec.HasRoute(api.KindToHost); host != d.fallback {
+	if host := spec.HasRoute(api.KindToHost); host != d.localhostFallback {
 		if err := d.ns.SetLocalhostFallback(host); err != nil {
 			return fmt.Errorf("turn the localhost fallback %s: %w", onOff(host), err)
 		}
 
-		d.fallback = host
+		d.localhostFallback = host
 	}
 
 	d.policy.Store(&firewall.Policy{
 		Routes:    spec.Routes,
-		Gateway:   d.gateway,
-		Localhost: d.localhost,
-		DNS:       d.dns,
+		Gateway:   d.gatewayIP,
+		Localhost: d.localhostIP,
+		DNS:       d.dnsIP,
 		Resolvers: firewall.Resolvers(resolvConf()),
 		IsHost:    firewall.IsHost,
 	})
@@ -498,7 +499,7 @@ func loopbackResolvers(resolvers []netip.Addr) []netip.Addr {
 	})
 }
 
-// onOff writes `on` as "on" or "off", for the log.
+// onOff writes `on` as "on" or "off", for an error message.
 func onOff(on bool) string {
 	if on {
 		return "on"

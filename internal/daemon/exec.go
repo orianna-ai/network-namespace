@@ -11,7 +11,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/netns"
 )
 
-// Exec starts `command` inside, with `env` naming the namespace, in `dir`, on `stdio`.
+// Exec starts `command` inside, in `dir`, on `stdio`, with the environment env makes of `env`.
 func (d *Daemon) Exec(
 	command, env []string,
 	dir string,
