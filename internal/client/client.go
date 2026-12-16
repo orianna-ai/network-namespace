@@ -74,8 +74,9 @@ func (c *Client) Add(ctx context.Context, spec api.NamespaceSpec) (api.Namespace
 	return namespace, c.call(ctx, http.MethodPatch, "/v1/namespace", spec, &namespace)
 }
 
-// RemoveRoutes removes the routes that match `filter`, as [api.Route.Matches] has it, and returns
-// the namespace as it is then. It's an error if none does.
+// RemoveRoutes removes the routes that match `filter`, as [api.Route.MatchesKey] has it, and
+// returns the namespace as it is then. It's an error if none does, or if a setting `filter` gives
+// differs.
 func (c *Client) RemoveRoutes(ctx context.Context, filter api.Route) (api.Namespace, error) {
 	var namespace api.Namespace
 	return namespace, c.call(ctx, http.MethodDelete, "/v1/namespace/routes", filter, &namespace)

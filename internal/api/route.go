@@ -42,7 +42,7 @@ type FromHost struct {
 	// or :: listens on every address, which the network can reach.
 	ExternalIP string `json:"external_ip,omitempty"`
 
-	// ExternalPort is the host port it listens on. If 0, it takes a free port, which status shows.
+	// ExternalPort is the host port it listens on. If 0, it takes a free port, which get shows.
 	ExternalPort uint16 `json:"external_port"`
 
 	// InternalPort is the port inside that connections go to.
@@ -52,7 +52,7 @@ type FromHost struct {
 // validate reports what's wrong with the route, if anything.
 func (f FromHost) validate() error {
 	if f.InternalPort == 0 {
-		return errors.New("a route from the host needs its port inside")
+		return errors.New("from-host needs --internal-port (internal_port)")
 	}
 
 	if f.ExternalIP != "" {
@@ -202,7 +202,7 @@ type ToHost struct {
 // validate reports what's wrong with the route, if anything.
 func (t ToHost) validate() error {
 	if t.InternalPort == 0 && t.ExternalPort != 0 {
-		return errors.New("a route to a host port needs the port inside it maps to")
+		return errors.New("to-host's --external-port needs --internal-port (internal_port)")
 	}
 
 	return nil
@@ -215,8 +215,8 @@ type ToDocker struct {
 	InternalPort uint16 `json:"internal_port,omitempty"`
 
 	// DockerHost is the Docker daemon requests pass through to, written as DOCKER_HOST is:
-	// unix:///var/run/docker.sock or tcp://127.0.0.1:2375. If empty, route and create use their own
-	// DOCKER_HOST, or DefaultDockerHost without one.
+	// unix:///var/run/docker.sock or tcp://127.0.0.1:2375. If empty, route, create and replace use
+	// their own DOCKER_HOST, or DefaultDockerHost without one.
 	DockerHost string `json:"docker_host,omitempty"`
 
 	// ExternalIP is the host loopback address containers publish their ports on. If empty, the
@@ -317,7 +317,7 @@ func (r Route) Kind() string {
 	return kind
 }
 
-// String writes the route as route add takes it: its kind, then each field that isn't empty as a
+// String writes the route as route takes it: its kind, then each field that isn't empty as a
 // flag, as in "from-host --external-port 8080 --internal-port 3000". A route of no kind or of
 // several is written as such.
 func (r Route) String() string {
@@ -427,7 +427,8 @@ func ParseRoute(args []string) (Route, error) {
 
 // field is one of a route's fields, by its flag's name.
 type field struct {
-	// name is the field's flag, without its dashes: its JSON name, with - for _.
+	// name is the field's flag, without its dashes: its JSON name, with - for _, in the
+	// singular for a list.
 	name string
 
 	// get writes the field's values: none if it's empty, and one unless it's a list.
@@ -576,7 +577,7 @@ func portField(name string, p *uint16) field {
 	}
 }
 
-// newRoute is an empty route of the kind `kind`, as route add names it.
+// newRoute is an empty route of the kind `kind`, as route names it.
 func newRoute(kind string) (Route, error) {
 	switch kind {
 	case commandKind(KindFromHost):
@@ -596,12 +597,12 @@ func newRoute(kind string) (Route, error) {
 	}
 }
 
-// commandKind is the kind `kind` as route add names it: from-host for from_host.
+// commandKind is the kind `kind` as route names it: from-host for from_host.
 func commandKind(kind string) string {
 	return strings.ReplaceAll(kind, "_", "-")
 }
 
-// commandKinds are the kinds of route, as route add names them.
+// commandKinds are the kinds of route, as route names them.
 func commandKinds() []string {
 	kinds := []string{KindFromHost, KindToInternet, KindToHost, KindToDocker}
 	for i, kind := range kinds {
