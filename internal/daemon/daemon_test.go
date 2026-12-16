@@ -4,13 +4,22 @@ package daemon
 
 import (
 	"errors"
+	"io"
 	"maps"
+	"net"
+	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/firewall"
 	"github.com/orianna-ai/network-namespace/internal/netns"
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
@@ -156,6 +165,475 @@ func TestListeningPorts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := listeningPorts(listeners, test.dockerPort); !slices.Equal(got, test.want) {
 				t.Errorf("listeningPorts = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// TestLogRefusedForgets checks that logRefused remembers each destination it logged, and forgets
+// those last refused over a minute ago.
+func TestLogRefusedForgets(t *testing.T) {
+	old := netip.MustParseAddrPort("10.0.0.1:80")
+	recent := netip.MustParseAddrPort("10.0.0.2:80")
+	next := netip.MustParseAddrPort("10.0.0.3:80")
+
+	d := &Daemon{refused: map[netip.AddrPort]time.Time{
+		old:    time.Now().Add(-2 * time.Minute),
+		recent: time.Now(),
+	}}
+
+	d.logRefused(next, errors.New("refused"))
+
+	got := slices.SortedFunc(maps.Keys(d.refused), netip.AddrPort.Compare)
+	if want := []netip.AddrPort{recent, next}; !slices.Equal(got, want) {
+		t.Errorf("remembers %v, want %v", got, want)
+	}
+}
+
+// TestAnswer checks that answer refuses a query on port 53 for a name a route to the internet
+// blocks, with NXDOMAIN, and leaves every other datagram to go on.
+func TestAnswer(t *testing.T) {
+	blocking := []api.Route{{ToInternet: &api.ToInternet{BlockedDomains: []string{"example.com"}}}}
+
+	tests := []struct {
+		name        string
+		routes      []api.Route
+		destination string
+		query       string
+		nxdomain    bool
+	}{
+		{
+			name:        "a blocked name",
+			routes:      blocking,
+			destination: "1.1.1.1:53",
+			query:       "api.example.com.",
+			nxdomain:    true,
+		},
+		{
+			name:        "an allowed name",
+			routes:      blocking,
+			destination: "1.1.1.1:53",
+			query:       "example.org.",
+		},
+		{
+			name:        "another port",
+			routes:      blocking,
+			destination: "1.1.1.1:5353",
+			query:       "api.example.com.",
+		},
+		{
+			name:        "nothing blocked",
+			destination: "1.1.1.1:53",
+			query:       "api.example.com.",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			d := &Daemon{}
+			d.policy.Store(&firewall.Policy{Routes: test.routes})
+
+			reply := d.answer(netip.MustParseAddrPort(test.destination), query(t, test.query))
+			if !test.nxdomain {
+				if reply != nil {
+					t.Errorf("answer = %x, want none", reply)
+				}
+
+				return
+			}
+
+			var message dnsmessage.Message
+			if err := message.Unpack(reply); err != nil {
+				t.Fatalf("answer = %x: %v", reply, err)
+			}
+
+			if message.RCode != dnsmessage.RCodeNameError {
+				t.Errorf("answer's rcode = %v, want NXDOMAIN", message.RCode)
+			}
+		})
+	}
+}
+
+// query is a DNS query for the A records of `name`.
+func query(t *testing.T, name string) []byte {
+	t.Helper()
+
+	message := dnsmessage.Message{
+		ID:               7,
+		RecursionDesired: true,
+		Questions: []dnsmessage.Question{{
+			Name:  dnsmessage.MustNewName(name),
+			Type:  dnsmessage.TypeA,
+			Class: dnsmessage.ClassINET,
+		}},
+	}
+
+	packed, err := message.Pack()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return packed
+}
+
+// TestSameDocker checks which routes to Docker sameDocker counts as the one running.
+func TestSameDocker(t *testing.T) {
+	running := api.ToDocker{
+		InternalPort: 2375,
+		DockerHost:   "unix:///d.sock",
+		ExternalIP:   "127.0.0.2",
+	}
+
+	tests := []struct {
+		name  string
+		route api.ToDocker
+		want  bool
+	}{
+		{name: "the same", route: running, want: true},
+		{
+			name:  "no external IP",
+			route: api.ToDocker{InternalPort: 2375, DockerHost: "unix:///d.sock"},
+			want:  true,
+		},
+		{
+			name: "another external IP",
+			route: api.ToDocker{
+				InternalPort: 2375,
+				DockerHost:   "unix:///d.sock",
+				ExternalIP:   "127.0.0.3",
+			},
+			want: false,
+		},
+		{
+			name:  "another internal port",
+			route: api.ToDocker{InternalPort: 2376, DockerHost: "unix:///d.sock"},
+			want:  false,
+		},
+		{
+			name:  "another Docker host",
+			route: api.ToDocker{InternalPort: 2375, DockerHost: "unix:///e.sock"},
+			want:  false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sameDocker(test.route, running); got != test.want {
+				t.Errorf("sameDocker = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// TestLockExternalIP checks which external IP a route to Docker gets, and that one another
+// namespace holds is refused.
+func TestLockExternalIP(t *testing.T) {
+	tests := []struct {
+		name string
+
+		// others are the IPs other namespaces hold.
+		others []string
+
+		// held is the IP the namespace holds already, if any.
+		held string
+
+		// route is the route's external IP.
+		route string
+
+		// want is the IP the route gets, or "" if it's refused.
+		want string
+	}{
+		{name: "the first free one", want: "127.0.0.2"},
+		{name: "skipping a taken one", others: []string{"127.0.0.2"}, want: "127.0.0.3"},
+		{name: "keeping its own", held: "127.0.0.5", want: "127.0.0.5"},
+		{name: "naming its own", held: "127.0.0.5", route: "127.0.0.5", want: "127.0.0.5"},
+		{name: "naming a free one", held: "127.0.0.5", route: "127.0.0.6", want: "127.0.0.6"},
+		{name: "naming another namespace's", others: []string{"127.0.0.7"}, route: "127.0.0.7"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+
+			for _, ip := range test.others {
+				other := &Daemon{root: root}
+
+				held, err := other.tryLockIP(netip.MustParseAddr(ip))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				t.Cleanup(func() { other.setIPLock(nil) })
+				other.setIPLock(held)
+			}
+
+			d := &Daemon{root: root}
+
+			t.Cleanup(func() { d.setIPLock(nil) })
+
+			if test.held != "" {
+				held, err := d.tryLockIP(netip.MustParseAddr(test.held))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				d.setIPLock(held)
+			}
+
+			held, err := d.lockExternalIP(&api.ToDocker{ExternalIP: test.route})
+			if test.want == "" {
+				if err == nil {
+					t.Errorf("lockExternalIP = %s, want an error", held.ip)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if held != d.heldIP {
+				defer held.lock.Close()
+			}
+
+			if got := held.ip.String(); got != test.want {
+				t.Errorf("lockExternalIP = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
+// TestDockerRollback checks that a change to the route to Docker that fails, here because its
+// internal port is taken inside, goes back to the route as it was, with the IP it held.
+func TestDockerRollback(t *testing.T) {
+	route := api.Route{ToDocker: &api.ToDocker{InternalPort: 2375, DockerHost: "unix:///none.sock"}}
+
+	spec := api.NamespaceSpec{Routes: map[string]api.Route{"docker": route}}
+
+	d, err := Start(t.TempDir(), "rollback", spec)
+	if err != nil {
+		t.Skipf("can't start a namespace here: %v", err)
+	}
+	defer d.Close()
+
+	taken, err := d.ns.Listen("127.0.0.1:2376")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+
+	moved := api.Route{ToDocker: &api.ToDocker{InternalPort: 2376, DockerHost: "unix:///none.sock"}}
+
+	err = d.Replace(api.NamespaceSpec{Routes: map[string]api.Route{"docker": moved}})
+	if err == nil {
+		t.Fatal("Replace onto a taken port succeeded")
+	}
+
+	got := d.Get().Routes
+	if len(got) != 1 || got["docker"].ToDocker == nil {
+		t.Fatalf("routes after the rollback = %v, want the route to Docker", got)
+	}
+
+	if docker := *got["docker"].ToDocker; docker.InternalPort != 2375 || docker.ExternalIP == "" {
+		t.Errorf("route to Docker after the rollback = %+v, want port 2375 and its IP", docker)
+	}
+}
+
+// TestRemoveDocker checks that removing the route to Docker, or moving it to another Docker daemon,
+// removes the namespace's containers, volumes and networks from the daemon it used, and that a
+// change that keeps the daemon removes nothing.
+func TestRemoveDocker(t *testing.T) {
+	tests := []struct {
+		name string
+
+		// change changes the routes of a namespace whose route to Docker reaches `dockerHost`.
+		change func(d *Daemon, dockerHost string) error
+
+		// removes is whether the namespace's objects are removed.
+		removes bool
+	}{
+		{
+			name: "removing the route",
+			change: func(d *Daemon, _ string) error {
+				return d.RemoveRoutes([]string{"docker"})
+			},
+			removes: true,
+		},
+		{
+			name: "another docker_host",
+			change: func(d *Daemon, dockerHost string) error {
+				return d.Replace(api.NamespaceSpec{Routes: map[string]api.Route{
+					"docker": {ToDocker: &api.ToDocker{DockerHost: dockerHost + "-other"}},
+				}})
+			},
+			removes: true,
+		},
+		{
+			name: "another internal_port",
+			change: func(d *Daemon, dockerHost string) error {
+				return d.Replace(api.NamespaceSpec{Routes: map[string]api.Route{
+					"docker": {ToDocker: &api.ToDocker{InternalPort: 2376, DockerHost: dockerHost}},
+				}})
+			},
+			removes: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			docker := startRemoveDocker(t)
+			route := api.Route{ToDocker: &api.ToDocker{DockerHost: docker.host}}
+
+			spec := api.NamespaceSpec{Routes: map[string]api.Route{"docker": route}}
+
+			d, err := Start(t.TempDir(), "removes", spec)
+			if err != nil {
+				t.Skipf("can't start a namespace here: %v", err)
+			}
+			defer d.Close()
+
+			if err := test.change(d, docker.host); err != nil {
+				t.Fatal(err)
+			}
+
+			want := []string(nil)
+			if test.removes {
+				want = []string{"/containers/c1", "/volumes/v1", "/networks/n1"}
+			}
+
+			if got := docker.removed(); !slices.Equal(got, want) {
+				t.Errorf("removed %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// removeDocker is a fake Docker daemon with one container, volume and network, which records
+// what's removed.
+type removeDocker struct {
+	// host is the daemon's address, as DOCKER_HOST names it.
+	host string
+
+	// mu guards deleted.
+	mu sync.Mutex
+
+	// deleted are the paths of the objects removed.
+	deleted []string
+}
+
+// startRemoveDocker serves a fake Docker daemon on a Unix socket until the test ends.
+func startRemoveDocker(t *testing.T) *removeDocker {
+	t.Helper()
+
+	socket := filepath.Join(t.TempDir(), "d.sock")
+
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	docker := &removeDocker{host: "unix://" + socket}
+	server := &http.Server{Handler: docker, ReadHeaderTimeout: time.Minute}
+
+	go func() { _ = server.Serve(listener) }()
+
+	t.Cleanup(func() { _ = server.Close() })
+
+	return docker
+}
+
+func (f *removeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodDelete:
+		f.mu.Lock()
+		f.deleted = append(f.deleted, r.URL.Path)
+		f.mu.Unlock()
+	case r.URL.Path == "/containers/json":
+		_, _ = io.WriteString(w, `[{"Id":"c1"}]`)
+	case r.URL.Path == "/volumes":
+		_, _ = io.WriteString(w, `{"Volumes":[{"Name":"v1"}]}`)
+	case r.URL.Path == "/networks":
+		_, _ = io.WriteString(w, `[{"Id":"n1"}]`)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// removed is the paths of the objects removed so far.
+func (f *removeDocker) removed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.deleted)
+}
+
+// TestEnv checks a command's environment inside, with and without a route to Docker.
+func TestEnv(t *testing.T) {
+	d := &Daemon{name: "web"}
+
+	tests := []struct {
+		name       string
+		env        []string
+		dockerPort uint16
+		want       []string
+	}{
+		{
+			name: "no Docker",
+			env:  []string{"A=1"},
+			want: []string{"A=1", "NETWORK_NAMESPACE=web"},
+		},
+		{
+			name:       "a route to Docker",
+			env:        []string{"DOCKER_HOST=unix:///var/run/docker.sock"},
+			dockerPort: 2375,
+			want: []string{
+				"NETWORK_NAMESPACE=web",
+				"COMPOSE_PROJECT_NAME=web",
+				"DOCKER_HOST=tcp://127.0.0.1:2375",
+			},
+		},
+		{
+			name:       "a route to Docker, and a Compose project set",
+			env:        []string{"COMPOSE_PROJECT_NAME=mine"},
+			dockerPort: 2375,
+			want: []string{
+				"COMPOSE_PROJECT_NAME=mine",
+				"NETWORK_NAMESPACE=web",
+				"DOCKER_HOST=tcp://127.0.0.1:2375",
+			},
+		},
+		{
+			name: "a namespace's name already set",
+			env:  []string{"NETWORK_NAMESPACE=db"},
+			want: []string{"NETWORK_NAMESPACE=web"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := d.env(test.env, test.dockerPort); !slices.Equal(got, test.want) {
+				t.Errorf("env = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// TestComposeProjectName checks that a namespace's name becomes a Compose project name Compose
+// takes: lower case, with no dots.
+func TestComposeProjectName(t *testing.T) {
+	tests := []struct {
+		name string
+		want string
+	}{
+		{name: "web", want: "web"},
+		{name: "PR-1.web_2", want: "pr-1-web_2"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := composeProjectName(test.name); got != test.want {
+				t.Errorf("composeProjectName(%q) = %q, want %q", test.name, got, test.want)
 			}
 		})
 	}
