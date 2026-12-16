@@ -947,7 +947,7 @@ func TestLogAppends(t *testing.T) {
 	c.run("delete", "logged")
 	c.namespace("logged")
 
-	log, err := os.ReadFile(paths.Log(c.dir(), "logged"))
+	log, err := os.ReadFile(paths.LogFile(c.dir(), "logged"))
 	if err != nil {
 		t.Fatal(err)
 	}
