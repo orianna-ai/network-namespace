@@ -6,6 +6,8 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
+// TestBlocked checks that blocked matches a blocked domain and the names under it, in any case
+// and with or without a trailing dot, and no other name.
 func TestBlocked(t *testing.T) {
 	domains := []string{"example.com"}
 
@@ -14,25 +16,27 @@ func TestBlocked(t *testing.T) {
 		query   string
 		blocked bool
 	}{
-		{"the name itself", "example.com", true},
-		{"a subdomain", "api.example.com", true},
-		{"a deeper subdomain", "a.b.example.com", true},
-		{"a lookalike", "notexample.com", false},
-		{"a parent", "com", false},
-		{"another case", "API.Example.COM", true},
-		{"a trailing dot", "example.com.", true},
-		{"another name", "example.org", false},
+		{name: "the name itself", query: "example.com", blocked: true},
+		{name: "a subdomain", query: "api.example.com", blocked: true},
+		{name: "a deeper subdomain", query: "a.b.example.com", blocked: true},
+		{name: "a lookalike", query: "notexample.com", blocked: false},
+		{name: "a parent", query: "com", blocked: false},
+		{name: "another case", query: "API.Example.COM", blocked: true},
+		{name: "a trailing dot", query: "example.com.", blocked: true},
+		{name: "another name", query: "example.org", blocked: false},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := Blocked(test.query, domains); got != test.blocked {
-				t.Errorf("Blocked(%q) = %v, want %v", test.query, got, test.blocked)
+			if got := blocked(test.query, domains); got != test.blocked {
+				t.Errorf("blocked(%q) = %v, want %v", test.query, got, test.blocked)
 			}
 		})
 	}
 }
 
+// TestReply checks that Reply answers a query about a blocked name with NXDOMAIN, whatever its
+// type, and leaves other names and responses alone.
 func TestReply(t *testing.T) {
 	domains := []string{"example.com"}
 
@@ -43,10 +47,34 @@ func TestReply(t *testing.T) {
 		response bool
 		answered bool
 	}{
-		{"a blocked name", "api.example.com.", dnsmessage.TypeA, false, true},
-		{"another type", "example.com.", dnsmessage.TypeAAAA, false, true},
-		{"an allowed name", "example.org.", dnsmessage.TypeA, false, false},
-		{"a response", "example.com.", dnsmessage.TypeA, true, false},
+		{
+			name:     "a blocked name",
+			query:    "api.example.com.",
+			kind:     dnsmessage.TypeA,
+			response: false,
+			answered: true,
+		},
+		{
+			name:     "another type",
+			query:    "example.com.",
+			kind:     dnsmessage.TypeAAAA,
+			response: false,
+			answered: true,
+		},
+		{
+			name:     "an allowed name",
+			query:    "example.org.",
+			kind:     dnsmessage.TypeA,
+			response: false,
+			answered: false,
+		},
+		{
+			name:     "a response",
+			query:    "example.com.",
+			kind:     dnsmessage.TypeA,
+			response: true,
+			answered: false,
+		},
 	}
 
 	for _, test := range tests {
