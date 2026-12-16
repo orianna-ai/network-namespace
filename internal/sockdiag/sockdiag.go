@@ -33,10 +33,10 @@ type Socket struct {
 	Port uint16
 }
 
-// Sockets lists the listening TCP sockets in the caller's network namespace. It asks the kernel's
+// Listeners lists the listening TCP sockets in the caller's network namespace. It asks the kernel's
 // socket diagnostics for listening sockets only, which, unlike reading /proc/net/tcp, doesn't walk
 // the kernel's table of every connection. A host without IPv6 has only IPv4 sockets.
-func Sockets() ([]Socket, error) {
+func Listeners() ([]Socket, error) {
 	fd, err := unix.Socket(
 		unix.AF_NETLINK,
 		unix.SOCK_DGRAM|unix.SOCK_CLOEXEC,

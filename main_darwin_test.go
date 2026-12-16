@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -149,7 +150,7 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 				port := freePort(t)
 
 				c.create(name, "from-host", "--internal-port", "3000", "--external-port",
-					fmt.Sprint(port))
+					strconv.Itoa(port))
 				c.start(dir, append([]string{"exec", name, "--"}, s.command(t, dir)...)...)
 				c.waitFor(fmt.Sprintf("http://127.0.0.1:%d%s", port, s.path), name)
 			}
@@ -254,7 +255,7 @@ func TestProtectedProgramsRunWithoutShim(t *testing.T) {
 
 	c := newCLI(t)
 	port := freePort(t)
-	c.create("sip", "from-host", "--internal-port", "3000", "--external-port", fmt.Sprint(port))
+	c.create("sip", "from-host", "--internal-port", "3000", "--external-port", strconv.Itoa(port))
 	c.start(filesFor(t, "sip"), "exec", "sip", "--", "python3", "-m", "http.server", "3000")
 	c.waitFor(fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "sip")
 
@@ -374,7 +375,7 @@ func TestDeleteEndsCommands(t *testing.T) {
 
 	c := newCLI(t)
 	port := freePort(t)
-	c.create("end", "from-host", "--internal-port", "3000", "--external-port", fmt.Sprint(port))
+	c.create("end", "from-host", "--internal-port", "3000", "--external-port", strconv.Itoa(port))
 
 	dir := filesFor(t, "end")
 	server := c.start(dir, "exec", "end", "--", "sh", "-c", "python3 -m http.server 3000")
@@ -400,7 +401,7 @@ func TestGetListeningPorts(t *testing.T) {
 
 	c := newCLI(t)
 	port := freePort(t)
-	c.create("ports", "from-host", "--internal-port", "3000", "--external-port", fmt.Sprint(port))
+	c.create("ports", "from-host", "--internal-port", "3000", "--external-port", strconv.Itoa(port))
 	c.start(filesFor(t, "ports"), "exec", "ports", "--", "python3", "-m", "http.server", "3000")
 	c.waitFor(fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "ports")
 
@@ -560,7 +561,7 @@ func newCLI(t *testing.T) cli {
 
 		build := exec.Command("go", "build", "-o", binary, ".")
 		if out, err := build.CombinedOutput(); err != nil {
-			buildErr = fmt.Errorf("%v: %s", err, out)
+			buildErr = fmt.Errorf("%w: %s", err, out)
 		}
 	})
 

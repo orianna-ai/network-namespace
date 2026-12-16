@@ -215,7 +215,7 @@ func (f *fakeOutbound) List() []tcpproxy.OutboundPort {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	var ports []tcpproxy.OutboundPort
+	ports := make([]tcpproxy.OutboundPort, 0, len(f.ports))
 	for _, forward := range f.ports {
 		ports = append(ports, forward)
 	}
@@ -280,4 +280,39 @@ func startProxy(t *testing.T, proxy *Proxy) string {
 	t.Cleanup(proxy.Close)
 
 	return listener.Addr().String()
+}
+
+// TestLabelsVolumesAndNetworks checks that the volumes and networks created inside are labelled
+// with the namespace, as containers are, so that it removes them when it ends.
+func TestLabelsVolumesAndNetworks(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		body string
+	}{
+		{name: "network", path: "/v1.47/networks/create", body: `{"Name":"app_default"}`},
+		{name: "volume", path: "/volumes/create", body: `{"Name":"app_pgdata","Labels":{"x":"y"}}`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, docker, _ := newProxy(t)
+			address := startProxy(t, proxy)
+
+			response, err := http.Post("http://"+address+test.path, "application/json",
+				strings.NewReader(test.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			response.Body.Close()
+
+			requests := docker.passed()
+			labelled := `"network-namespace.name":"a"`
+
+			if len(requests) != 1 || !strings.Contains(requests[0], labelled) {
+				t.Errorf("passed %q, want the create labelled", requests)
+			}
+		})
+	}
 }

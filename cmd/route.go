@@ -147,10 +147,10 @@ func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
 
 	c := client.New(namespacesDir, args[0])
 	if routeRemove {
-		return c.RemoveRoutes(route)
+		return c.RemoveRoutes(cmd.Context(), route)
 	}
 
-	return c.Add(api.NamespaceSpec{Routes: []api.Route{route}})
+	return c.Add(cmd.Context(), api.NamespaceSpec{Routes: []api.Route{route}})
 }
 
 // routeFromFile adds -f's routes to the namespace, or replaces its routes with them.
@@ -166,10 +166,10 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 
 	c := client.New(namespacesDir, args[0])
 	if routeOverwrite {
-		return c.Update(spec)
+		return c.Update(cmd.Context(), spec)
 	}
 
-	return c.Add(spec)
+	return c.Add(cmd.Context(), spec)
 }
 
 // changedFields are the field flags given on the command line, as --name VALUE pairs.

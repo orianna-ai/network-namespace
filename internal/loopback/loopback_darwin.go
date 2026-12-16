@@ -65,12 +65,12 @@ func Reserve() (netip.Addr, *flock.Flock, error) {
 
 	for _, ip := range aliases {
 		lock, err := tryLock(ip)
-		if err != nil {
-			return netip.Addr{}, nil, err
+		if err == nil {
+			return ip, lock, nil
 		}
 
-		if lock != nil {
-			return ip, lock, nil
+		if !errors.Is(err, errTaken) {
+			return netip.Addr{}, nil, err
 		}
 	}
 
@@ -83,7 +83,10 @@ func Reserve() (netip.Addr, *flock.Flock, error) {
 	)
 }
 
-// tryLock locks `ip` for a namespace, or returns nil if another holds it.
+// errTaken is returned when another namespace holds an alias.
+var errTaken = errors.New("another namespace holds it")
+
+// tryLock locks `ip` for a namespace, or returns errTaken if another holds it.
 func tryLock(ip netip.Addr) (*flock.Flock, error) {
 	if err := os.MkdirAll(lockDir, 0o700); err != nil {
 		return nil, err
@@ -98,7 +101,7 @@ func tryLock(ip netip.Addr) (*flock.Flock, error) {
 
 	if !locked {
 		_ = lock.Close()
-		return nil, nil
+		return nil, errTaken
 	}
 
 	return lock, nil

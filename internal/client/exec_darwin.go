@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,8 +20,8 @@ const ExecCommand = "__exec"
 // Exec replaces this program with `command`, in the namespace: it runs ExecCommand with the shim
 // loaded, which runs `command`. It returns only if that fails. If the command isn't found or can't
 // be run, the error is a [*StartError].
-func (c *Client) Exec(command []string) (int, error) {
-	namespace, err := c.Get()
+func (c *Client) Exec(ctx context.Context, command []string) (int, error) {
+	namespace, err := c.Get(ctx)
 	if err != nil {
 		return 0, err
 	}

@@ -314,7 +314,7 @@ func route(t *testing.T, s string) Route {
 
 // routeStrings writes each of `routes` as String does.
 func routeStrings(routes []Route) []string {
-	var s []string
+	s := make([]string, 0, len(routes))
 	for _, route := range routes {
 		s = append(s, route.String())
 	}
