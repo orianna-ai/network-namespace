@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"os/signal"
 	"runtime"
@@ -25,30 +24,8 @@ import (
 // HelperCommand is the hidden argument that makes the binary run as the helper.
 const HelperCommand = "__helper"
 
-// helperConfig is what the daemon tells the helper on its command line.
-type helperConfig struct {
-	// Address is the namespace's address on its TAP device.
-	Address netip.Prefix `json:"address"`
-
-	// Gateway is the address the namespace routes through.
-	Gateway netip.Addr `json:"gateway"`
-
-	// MTU is the TAP device's MTU.
-	MTU int `json:"mtu"`
-
-	// TapName is the TAP device's name.
-	TapName string `json:"tap_name"`
-
-	// Fallback is where connections to 127.0.0.1 go, while the fallback is on, when nothing
-	// inside listens on their port.
-	Fallback netip.Addr `json:"fallback"`
-
-	// Resolvers are the host's DNS resolvers on loopback addresses.
-	Resolvers []netip.Addr `json:"resolvers"`
-
-	// DNS is where DNS queries to Resolvers inside go.
-	DNS netip.Addr `json:"dns"`
-}
+// tapName is the name of the namespace's TAP device.
+const tapName = "tap0"
 
 // controlFD is the helper's end of the socket pair, passed as its first extra file.
 const controlFD = 3
@@ -65,10 +42,10 @@ func RunHelper(arg string) int {
 
 	unix.CloseOnExec(controlFD)
 
-	var config helperConfig
-	if err := json.Unmarshal([]byte(arg), &config); err != nil {
-		slog.Error("read the helper's config", "err", err)
-		_ = seqpacket.Send(controlFD, response{Error: "read the helper's config: " + err.Error()})
+	var options Options
+	if err := json.Unmarshal([]byte(arg), &options); err != nil {
+		slog.Error("read the options", "err", err)
+		_ = seqpacket.Send(controlFD, response{Error: "read the options: " + err.Error()})
 
 		return api.ExitFailure
 	}
@@ -80,7 +57,7 @@ func RunHelper(arg string) int {
 		return 125
 	}
 
-	tap, err := setupNetwork(config)
+	tap, err := setupNetwork(options)
 	if err != nil {
 		slog.Error("set up the network", "err", err)
 		_ = seqpacket.Send(controlFD, response{Error: "set up the network: " + err.Error()})
@@ -88,7 +65,7 @@ func RunHelper(arg string) int {
 		return api.ExitFailure
 	}
 
-	if err := setupDNS(config.TapName, config.Resolvers, config.DNS); err != nil {
+	if err := setupDNS(tapName, options.Resolvers, options.DNS); err != nil {
 		slog.Warn("send DNS queries to the host's resolver", "err", err)
 	}
 
@@ -96,15 +73,20 @@ func RunHelper(arg string) int {
 		return api.ExitFailure
 	}
 
-	h := &helper{config: config, tap: tap, execs: make(chan execRequest), exits: map[int]*os.File{}}
+	h := &helper{
+		options: options,
+		tap:     tap,
+		execs:   make(chan execRequest),
+		exits:   map[int]*os.File{},
+	}
 
 	return h.run()
 }
 
 // helper is the state of the helper process.
 type helper struct {
-	// config is what the daemon told the helper.
-	config helperConfig
+	// options are the namespace's options, as the daemon passed them.
+	options Options
 
 	// tap is the TAP device until the daemon takes it.
 	tap *os.File
@@ -351,7 +333,7 @@ func openSocket(ipv6 bool) (*os.File, error) {
 func (h *helper) setFallback(enable bool) error {
 	switch {
 	case enable && h.fallback == nil:
-		f, err := startFallback(h.config)
+		f, err := startFallback(h.options)
 		if err != nil {
 			return err
 		}

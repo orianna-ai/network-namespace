@@ -61,14 +61,14 @@ type fallback struct {
 	stopped chan struct{}
 }
 
-// startFallback installs the fallback `config` describes and keeps its set in step until stop.
-func startFallback(config helperConfig) (*fallback, error) {
-	f, err := setupFallback(config.TapName, config.Fallback)
+// startFallback installs the fallback `options` describe and keeps its set in step until stop.
+func startFallback(options Options) (*fallback, error) {
+	f, err := setupFallback(tapName, options.LocalhostFallback)
 	if err != nil {
 		return nil, err
 	}
 
-	f.keepLocalnet = len(config.Resolvers) > 0
+	f.keepLocalnet = len(options.Resolvers) > 0
 
 	if err := f.sync(); err != nil {
 		_ = f.remove()

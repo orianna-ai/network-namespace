@@ -81,7 +81,7 @@ func TestStack(t *testing.T) {
 		},
 	}
 
-	namespace := start(t, Config{
+	namespace := start(t, Options{
 		Gateway: gateway,
 		MTU:     1500,
 		Dial: func(network string, destination netip.AddrPort) (net.Conn, error) {
@@ -123,9 +123,9 @@ func TestStack(t *testing.T) {
 	}
 }
 
-// start starts a Stack with `config` on one end of a SOCK_SEQPACKET socket pair, and returns a
+// start starts a Stack with `options` on one end of a SOCK_SEQPACKET socket pair, and returns a
 // second gVisor stack on the other end, which stands in for the namespace.
-func start(t *testing.T, config Config) *stack.Stack {
+func start(t *testing.T, options Options) *stack.Stack {
 	t.Helper()
 
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
@@ -133,7 +133,7 @@ func start(t *testing.T, config Config) *stack.Stack {
 		t.Fatal(err)
 	}
 
-	s, err := Start(os.NewFile(uintptr(fds[0]), "tap"), config)
+	s, err := Start(os.NewFile(uintptr(fds[0]), "tap"), options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func start(t *testing.T, config Config) *stack.Stack {
 
 	endpoint, err := fdbased.New(&fdbased.Options{
 		FDs:            []int{fds[1]},
-		MTU:            config.MTU,
+		MTU:            options.MTU,
 		EthernetHeader: true,
 		Address:        tcpip.LinkAddress("\x02\x00\x00\x00\x00\x02"),
 	})
