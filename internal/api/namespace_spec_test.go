@@ -81,9 +81,26 @@ func TestDockerDefaults(t *testing.T) {
 }
 
 func TestValidateNamesTheRoute(t *testing.T) {
-	err := (NamespaceSpec{Routes: []Route{{}}}).Validate()
-	if err == nil || !strings.Contains(err.Error(), "route 0, an empty route:") {
-		t.Errorf("an empty route: %v, want it named", err)
+	tests := []struct {
+		name  string
+		route Route
+		want  string
+	}{
+		{"no kind", Route{}, "route 0, an empty route:"},
+		{
+			"two kinds",
+			Route{ToInternet: &ToInternet{}, ToHost: &ToHost{}},
+			"route 0, a route of several kinds:",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := (NamespaceSpec{Routes: []Route{test.route}}).Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("%v, want an error with %q", err, test.want)
+			}
+		})
 	}
 }
 
