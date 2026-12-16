@@ -215,7 +215,7 @@ func (f *fakeOutbound) List() []tcpproxy.OutboundPort {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	var ports []tcpproxy.OutboundPort
+	ports := make([]tcpproxy.OutboundPort, 0, len(f.ports))
 	for _, forward := range f.ports {
 		ports = append(ports, forward)
 	}

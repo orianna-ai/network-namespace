@@ -142,7 +142,7 @@ func (s *Stack) Close() {
 
 // prefixes are `addresses`, each with the prefix length `bits`.
 func prefixes(addresses []netip.Addr, bits int) []netip.Prefix {
-	var result []netip.Prefix
+	result := make([]netip.Prefix, 0, len(addresses))
 	for _, address := range addresses {
 		result = append(result, netip.PrefixFrom(address, bits))
 	}

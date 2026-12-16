@@ -37,7 +37,7 @@ func setupDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
 		Table:    table,
 		Type:     nftables.ChainTypeNAT,
 		Hooknum:  nftables.ChainHookOutput,
-		Priority: nftables.ChainPriorityRef(*nftables.ChainPriorityNATDest - 1),
+		Priority: new(*nftables.ChainPriorityNATDest - 1),
 	})
 
 	for _, resolver := range resolvers {
