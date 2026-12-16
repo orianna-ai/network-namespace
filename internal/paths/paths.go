@@ -26,6 +26,9 @@ func (r Root) IP(ip netip.Addr) IPDir { return IPDir(filepath.Join(string(r), "i
 // NamespaceDir is a namespace's folder, which holds its sockets, log and lock.
 type NamespaceDir string
 
+// Root is the folder that holds the namespace's folder, and every other namespace's.
+func (d NamespaceDir) Root() Root { return Root(filepath.Dir(filepath.Dir(string(d)))) }
+
 // APISocket is the socket the namespace's daemon serves the API on.
 func (d NamespaceDir) APISocket() string { return filepath.Join(string(d), "api.sock") }
 
@@ -45,3 +48,19 @@ type IPDir string
 // LockFile is the file that reserves the IP for the one namespace whose Docker containers publish
 // their ports on it.
 func (d IPDir) LockFile() string { return filepath.Join(string(d), "lock") }
+
+// Shim is the folder that holds the library macOS loads into each command, built once for each
+// version of its source and of cc.
+func (r Root) Shim() string { return filepath.Join(string(r), "shim") }
+
+// ShimRoutesFile is the file that holds the namespace's routes, for the library in its commands to
+// read, on macOS.
+func (d NamespaceDir) ShimRoutesFile() string { return filepath.Join(string(d), "shim_routes.txt") }
+
+// PIDs is the folder that holds a file for each process in the namespace, named for its PID, on
+// macOS.
+func (d NamespaceDir) PIDs() string { return filepath.Join(string(d), "pids") }
+
+// ListeningPorts is the folder that holds a file for each port commands in the namespace listened
+// on, named for the port, on macOS.
+func (d NamespaceDir) ListeningPorts() string { return filepath.Join(string(d), "listening_ports") }

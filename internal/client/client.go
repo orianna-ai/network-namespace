@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 // Package client starts namespaces, calls a running namespace's API, and lists the namespaces
 // running.
@@ -19,7 +19,6 @@ import (
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/paths"
-	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
 
@@ -212,35 +211,4 @@ func notRunning(name string, err error) error {
 	}
 
 	return err
-}
-
-// Exec runs `command` in the namespace on the caller's stdin, stdout and stderr, passes on the
-// caller's signals, and returns its exit code. If the command doesn't start, the error is a
-// [*StartError].
-func (c *Client) Exec(ctx context.Context, command []string) (int, error) {
-	socket := c.dir.ExecSocket()
-
-	conn, err := unixsocket.Dial(ctx, "unixpacket", socket)
-	if err != nil {
-		return 0, notRunning(c.name, err)
-	}
-	defer conn.Close()
-
-	if err := startCommand(conn, command); err != nil {
-		return 0, err
-	}
-
-	stop := forwardSignals(conn)
-	defer stop()
-
-	for {
-		var message api.ExecStatus
-		if _, err := seqpacket.ReceiveUnix(conn, &message); err != nil {
-			return 0, fmt.Errorf("lost %s before the command exited: %w", c.name, err)
-		}
-
-		if message.ExitCode != nil {
-			return *message.ExitCode, nil
-		}
-	}
 }

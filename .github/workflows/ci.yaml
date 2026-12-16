@@ -32,6 +32,24 @@ jobs:
       # Every file that needs Linux says so, so other systems build a binary that says it needs Linux.
       - run: GOOS=darwin go build ./...
       - run: go test -race -v ./...
+  macos:
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # Each namespace takes a loopback address of its own, which lo0 needs as an alias. CI's Macs
+      # run with System Integrity Protection off, so they can't show what it strips.
+      - run: sudo scripts/macos-loopback-aliases.sh 8
+      - run: csrutil status
+      - run: go vet ./...
+      - run: go test -race -v ./...
+      # The manual check for a Mac with System Integrity Protection on runs here too, with it off.
+      - run: scripts/macos-check.sh
   pre-commit:
     permissions:
       contents: write

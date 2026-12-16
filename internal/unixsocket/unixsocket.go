@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 // Package unixsocket listens on and dials Unix sockets at paths of any length. Linux refuses a
 // socket path over 107 bytes, so each call opens the socket's folder and passes the kernel a short
@@ -7,12 +7,8 @@ package unixsocket
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"os"
-	"path/filepath"
-
-	"golang.org/x/sys/unix"
 )
 
 // IsSame reports whether the file at `path` is still `socket`, as os.Stat gave it. A new socket
@@ -63,16 +59,4 @@ func Dial(ctx context.Context, network, path string) (*net.UnixConn, error) {
 	}
 
 	return conn.(*net.UnixConn), nil
-}
-
-// throughFolder calls `f` with a short path to `path`, through an open handle to its folder that
-// stays open until `f` returns.
-func throughFolder(path string, f func(short string) error) error {
-	fd, err := unix.Open(filepath.Dir(path), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return &net.OpError{Op: "open", Net: "unix", Err: fmt.Errorf("%s: %w", path, err)}
-	}
-	defer unix.Close(fd)
-
-	return f(fmt.Sprintf("/proc/self/fd/%d/%s", fd, filepath.Base(path)))
 }
