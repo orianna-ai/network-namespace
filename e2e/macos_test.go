@@ -327,8 +327,10 @@ func TestMacOSRefusesBlockedDomains(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("domains")
 
-	if _, code := c.route("domains", "to-internet --blocked-domain example.com"); code == 0 {
-		t.Error("a route blocking domains was taken")
+	_, stderr, code := c.runWithStderr("route", "domains", "to-internet", "--blocked-domain",
+		"example.com")
+	if code == 0 || !strings.Contains(stderr, "blocked_domains isn't supported on macOS") {
+		t.Errorf("a route blocking domains exited %d: %s", code, stderr)
 	}
 }
 
