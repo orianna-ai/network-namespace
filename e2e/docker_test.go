@@ -150,6 +150,33 @@ func TestDockerNamesPerNamespace(t *testing.T) {
 	}
 }
 
+// TestDockerHexNames checks that a container or volume whose name looks like a short ID can be
+// used by that name.
+func TestDockerHexNames(t *testing.T) {
+	c := newCLI(t)
+	needsCompose(t)
+	c.namespace("hex", "to-docker")
+
+	steps := [][]string{
+		{"docker", "run", "-d", "--name", "deadbeefcafe", "busybox:1.36", "sleep", "60"},
+		{"docker", "inspect", "-f", "{{.Name}}", "deadbeefcafe"},
+		{"docker", "rm", "-f", "deadbeefcafe"},
+		{"docker", "volume", "create", "cafebabe1234"},
+		{"docker", "volume", "inspect", "-f", "{{.Name}}", "cafebabe1234"},
+		{"docker", "volume", "rm", "cafebabe1234"},
+	}
+
+	for _, step := range steps {
+		if out, code := c.run(append([]string{"exec", "hex", "--"}, step...)...); code != 0 {
+			t.Errorf("%s: exited %d: %s", strings.Join(step, " "), code, out)
+		}
+	}
+
+	if _, code := c.run("delete", "hex"); code != 0 {
+		t.Fatal("delete failed")
+	}
+}
+
 // namedComposeApp writes a Compose project to a directory of its own, whose one service has the
 // container name db, publishes port 5432, keeps a volume called data, and answers with `reply`,
 // and returns the directory.

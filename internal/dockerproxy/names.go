@@ -41,8 +41,9 @@ var (
 	// versionPrefix is the API version a path may start with.
 	versionPrefix = regexp.MustCompile(`^/v[0-9.]+`)
 
-	// idPattern is a full or short ID, which names leaves as it is.
-	idPattern = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
+	// idPattern is a full ID, which names leaves as it is without looking it up. A short ID
+	// may also be a name, so names looks for the namespace's object of that name first.
+	idPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // verbs are the words after /containers/, /networks/ or /volumes/ that name an action, not an

@@ -13,6 +13,9 @@ import (
 	"testing"
 )
 
+// fullID is a container's full ID.
+const fullID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 // fakeNames are the names of the namespace a, on a daemon that has the objects `existing`, as
 // their inspect paths, and whose container db.a is named /db.a.
 func fakeNames(existing ...string) *names {
@@ -61,6 +64,20 @@ func TestScopeRequest(t *testing.T) {
 			method:   http.MethodPost,
 			target:   "/containers/0123456789ab/start",
 			wantPath: "/containers/0123456789ab/start",
+		},
+		{
+			name:     "a name that looks like a short ID",
+			method:   http.MethodDelete,
+			target:   "/containers/deadbeefcafe",
+			existing: []string{"/containers/deadbeefcafe.a/json"},
+			wantPath: "/containers/deadbeefcafe.a",
+		},
+		{
+			name:     "a full ID, which isn't looked up",
+			method:   http.MethodPost,
+			target:   "/containers/" + fullID + "/start",
+			existing: []string{"/containers/" + fullID + ".a/json"},
+			wantPath: "/containers/" + fullID + "/start",
 		},
 		{
 			name:     "a volume",
