@@ -99,7 +99,7 @@ func TestDockerDefaults(t *testing.T) {
 	docker := NamespaceSpec{
 		Routes: []Route{route(t, "to-docker --external-ip 127.0.0.2")},
 	}.WithDefaults().
-		Docker()
+		ToDocker()
 
 	if docker.DockerHost != DefaultDockerHost || docker.InternalPort != DefaultDockerInternalPort {
 		t.Errorf("Docker() = %+v, want the default Docker host and port", docker)
@@ -122,7 +122,7 @@ func TestWithDockerHost(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			spec := NamespaceSpec{Routes: []Route{route(t, test.route)}}
 
-			got := spec.WithDockerHost("tcp://localhost:2375").Docker()
+			got := spec.WithDockerHost("tcp://localhost:2375").ToDocker()
 			if got.DockerHost != test.want {
 				t.Errorf("docker_host = %q, want %q", got.DockerHost, test.want)
 			}

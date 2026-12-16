@@ -25,15 +25,15 @@ func ExecSocket(root, name string) string {
 // LogFile is the daemon's log, which each start of the namespace appends to.
 func LogFile(root, name string) string { return filepath.Join(NamespaceDir(root, name), "log") }
 
-// NamespaceLock is the file create and replace lock while they check for the namespace and start
+// LockFile is the file create and replace lock while they check for the namespace and start
 // it, delete while it removes the namespace's folder, and list while it removes stale sockets.
-func NamespaceLock(root, name string) string {
+func LockFile(root, name string) string {
 	return filepath.Join(NamespaceDir(root, name), "lock")
 }
 
 // IPDir is the folder of `ip`, an address a namespace's Docker containers publish ports on.
 func IPDir(root, ip string) string { return filepath.Join(root, "ip", ip) }
 
-// IPLock is the file that reserves `ip` for the one namespace whose Docker containers publish
+// IPLockFile is the file that reserves `ip` for the one namespace whose Docker containers publish
 // their ports on it.
-func IPLock(root, ip string) string { return filepath.Join(IPDir(root, ip), "lock") }
+func IPLockFile(root, ip string) string { return filepath.Join(IPDir(root, ip), "lock") }

@@ -13,17 +13,17 @@ import (
 func TestListedJSON(t *testing.T) {
 	tests := []struct {
 		name   string
-		listed Listed
+		listed ListEntry
 		want   string
 	}{
 		{
 			"running",
-			Listed{Name: "web", Namespace: api.Namespace{Name: "web"}},
+			ListEntry{Name: "web", Namespace: api.Namespace{Name: "web"}},
 			`{"name":"web","routes":null}`,
 		},
 		{
 			"not answering",
-			Listed{Name: "web", Err: errors.New("timed out")},
+			ListEntry{Name: "web", Err: errors.New("timed out")},
 			`{"name":"web","error":"timed out"}`,
 		},
 	}

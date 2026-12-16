@@ -59,7 +59,7 @@ again. A running namespace's subnet and mtu can't change: delete it first.`,
 			return err
 		}
 
-		namespace, err := client.Replace(cmd.Context(), namespacesDir, name, spec)
+		namespace, err := client.Replace(cmd.Context(), rootDir, name, spec)
 		if err != nil {
 			return err
 		}

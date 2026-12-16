@@ -153,7 +153,7 @@ func (d *Daemon) tryLockIP(ip netip.Addr) (*heldIP, error) {
 		return nil, err
 	}
 
-	lock := flock.New(paths.IPLock(d.root, ip.String()))
+	lock := flock.New(paths.IPLockFile(d.root, ip.String()))
 
 	locked, err := lock.TryLock()
 	if err != nil {
