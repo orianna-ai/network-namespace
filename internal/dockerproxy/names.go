@@ -32,6 +32,9 @@ var (
 	// connectPath connects a container to a network, or disconnects it.
 	connectPath = regexp.MustCompile(`^(/v[0-9.]+)?/networks/[^/]+/(connect|disconnect)$`)
 
+	// eventsPath streams Docker's events.
+	eventsPath = regexp.MustCompile(`^(/v[0-9.]+)?/events$`)
+
 	// renamePath renames a container.
 	renamePath = regexp.MustCompile(`^(/v[0-9.]+)?/containers/[^/]+/rename$`)
 
@@ -45,6 +48,9 @@ var (
 // verbs are the words after /containers/, /networks/ or /volumes/ that name an action, not an
 // object.
 var verbs = []string{"create", "json", "prune"}
+
+// eventTypes are the types of Docker's events whose actors are containers, networks or volumes.
+var eventTypes = []string{"container", "network", "volume"}
 
 // builtinNetworks are the network modes every Docker daemon has, which belong to no namespace and
 // take no aliases.
@@ -468,9 +474,17 @@ func addLabelFilter(query url.Values, label string) error {
 }
 
 // unscopeResponse translates the names in the daemon's answer to a request that lists or inspects
-// containers, networks or volumes, or creates a volume, back to the names the commands gave.
+// containers, networks or volumes, creates a volume, or streams events, back to the names the
+// commands gave.
 func (n *names) unscopeResponse(response *http.Response) error {
-	edit := n.responseEdit(response.Request)
+	request := response.Request
+	if request.Method == http.MethodGet && eventsPath.MatchString(path.Clean(request.URL.Path)) &&
+		response.StatusCode/100 == 2 {
+		response.Body = n.unscopeEvents(response.Body)
+		return nil
+	}
+
+	edit := n.responseEdit(request)
 	if edit == nil || response.StatusCode/100 != 2 {
 		return nil
 	}
@@ -526,6 +540,73 @@ func (n *names) responseEdit(request *http.Request) func(any) {
 	}
 
 	return nil
+}
+
+// eventReader translates the names in a stream of Docker's events as it's read, one event at a
+// time, so each reaches the command as soon as the daemon sends it.
+type eventReader struct {
+	io.Closer
+
+	// names translates the names.
+	names *names
+
+	// decoder reads the daemon's events.
+	decoder *json.Decoder
+
+	// pending is the end of the translated event that hasn't been read yet.
+	pending []byte
+}
+
+// unscopeEvents translates the names in `body`, a stream of Docker's events, as it's read.
+func (n *names) unscopeEvents(body io.ReadCloser) io.ReadCloser {
+	decoder := json.NewDecoder(body)
+	decoder.UseNumber()
+
+	return &eventReader{Closer: body, names: n, decoder: decoder}
+}
+
+// Read reads the translated events.
+func (e *eventReader) Read(p []byte) (int, error) {
+	if len(e.pending) == 0 {
+		var event any
+		if err := e.decoder.Decode(&event); err != nil {
+			return 0, err
+		}
+
+		e.names.unscopeEvent(event)
+
+		var err error
+		if e.pending, err = json.Marshal(event); err != nil {
+			return 0, err
+		}
+
+		e.pending = append(e.pending, '\n')
+	}
+
+	read := copy(p, e.pending)
+	e.pending = e.pending[read:]
+
+	return read, nil
+}
+
+// unscopeEvent translates the name of an event's container, network or volume. A volume's ID is
+// its name.
+func (n *names) unscopeEvent(v any) {
+	event, _ := v.(map[string]any)
+
+	kind, _ := event["Type"].(string)
+	if !slices.Contains(eventTypes, kind) {
+		return
+	}
+
+	actor, _ := event["Actor"].(map[string]any)
+	if attributes, ok := actor["Attributes"].(map[string]any); ok {
+		n.unscopeKey(attributes, "name")
+	}
+
+	if kind == "volume" {
+		n.unscopeKey(actor, "ID")
+	}
 }
 
 // unscopeContainer translates a container's names, its networks' and its volumes'.

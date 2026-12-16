@@ -215,6 +215,19 @@ func TestUnscopeResponse(t *testing.T) {
 			want:   `{"Name":"data"}`,
 		},
 		{
+			name:   "events",
+			method: http.MethodGet,
+			target: "/v1.47/events",
+			body: `{"Type":"container","Actor":{"ID":"0123","Attributes":{"name":"db.a"}},` +
+				`"timeNano":1765000000123456789}` + "\n" +
+				`{"Type":"volume","Actor":{"ID":"data.a","Attributes":{"driver":"local"}}}` +
+				"\n" + `{"Type":"image","Actor":{"ID":"x.a","Attributes":{"name":"x.a"}}}`,
+			want: `{"Actor":{"Attributes":{"name":"db"},"ID":"0123"},"Type":"container",` +
+				`"timeNano":1765000000123456789}` + "\n" +
+				`{"Actor":{"Attributes":{"driver":"local"},"ID":"data"},"Type":"volume"}` + "\n" +
+				`{"Actor":{"Attributes":{"name":"x.a"},"ID":"x.a"},"Type":"image"}` + "\n",
+		},
+		{
 			name:   "a container's logs",
 			method: http.MethodGet,
 			target: "/containers/db.a/logs",
