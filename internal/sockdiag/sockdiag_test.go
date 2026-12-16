@@ -1,4 +1,4 @@
-package listening
+package sockdiag
 
 import (
 	"net"
@@ -12,7 +12,11 @@ func TestSockets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	want := Socket{Address: netip.MustParseAddr("127.0.0.1"), Port: uint16(l.Addr().(*net.TCPAddr).Port)}
+
+	want := Socket{
+		Address: netip.MustParseAddr("127.0.0.1"),
+		Port:    uint16(l.Addr().(*net.TCPAddr).Port),
+	}
 
 	// A connection to it, which isn't listening, mustn't be listed.
 	conn, err := net.Dial("tcp", l.Addr().String())
@@ -20,6 +24,7 @@ func TestSockets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+
 	local := uint16(conn.LocalAddr().(*net.TCPAddr).Port)
 
 	sockets, err := Sockets()
@@ -28,14 +33,17 @@ func TestSockets(t *testing.T) {
 	}
 
 	found := false
+
 	for _, socket := range sockets {
 		if socket == want {
 			found = true
 		}
+
 		if socket.Port == local {
 			t.Errorf("listed the connection's port %d", local)
 		}
 	}
+
 	if !found {
 		t.Errorf("Sockets() = %v, want %v in it", sockets, want)
 	}

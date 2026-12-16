@@ -10,6 +10,13 @@ formatters:
   exclusions:
     generated: lax
 linters:
+  enable:
+    - lll
+    - wsl_v5
+  settings:
+    lll:
+      line-length: 100
+      tab-width: 4
   exclusions:
     generated: lax
     presets:

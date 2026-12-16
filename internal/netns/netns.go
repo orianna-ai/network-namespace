@@ -1,7 +1,7 @@
-// Package netns runs network namespaces. The calling process, the supervisor, stays in its own
+// Package netns runs network namespaces. The calling process, the daemon, stays in its own
 // namespaces; a helper it starts as pid 1 of new ones sets up the network, runs commands, and opens
-// sockets inside for the supervisor on request. A multithreaded Go process can't enter a user
-// namespace itself, so this is how the supervisor reaches inside.
+// sockets inside for the daemon on request. A multithreaded Go process can't enter a user
+// namespace itself, so this is how the daemon reaches inside.
 package netns
 
 import (
@@ -18,8 +18,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/orianna-ai/network-namespace/internal/listening"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
+	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
 
 // Options configure a namespace.
@@ -60,7 +60,9 @@ func Start(options Options) (*Namespace, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn := os.NewFile(uintptr(fds[0]), "supervisor")
+
+	conn := os.NewFile(uintptr(fds[0]), "daemon")
+
 	child := os.NewFile(uintptr(fds[1]), "helper")
 	defer child.Close()
 
@@ -76,8 +78,12 @@ func Start(options Options) (*Namespace, error) {
 	helper.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNET | unix.CLONE_NEWPID |
 			unix.CLONE_NEWIPC | unix.CLONE_NEWUTS,
-		UidMappings:                []syscall.SysProcIDMap{{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1}},
-		GidMappings:                []syscall.SysProcIDMap{{ContainerID: os.Getgid(), HostID: os.Getgid(), Size: 1}},
+		UidMappings: []syscall.SysProcIDMap{
+			{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1},
+		},
+		GidMappings: []syscall.SysProcIDMap{
+			{ContainerID: os.Getgid(), HostID: os.Getgid(), Size: 1},
+		},
 		GidMappingsEnableSetgroups: false,
 		AmbientCaps:                []uintptr{unix.CAP_NET_ADMIN},
 		Pdeathsig:                  unix.SIGKILL,
@@ -87,23 +93,30 @@ func Start(options Options) (*Namespace, error) {
 	// from a thread that never exits.
 	started := make(chan error, 1)
 	n := &Namespace{helper: helper, conn: conn, done: make(chan struct{})}
+
 	go func() {
 		runtime.LockOSThread()
+
 		if err := helper.Start(); err != nil {
 			started <- err
 			return
 		}
+
 		started <- nil
 
 		_ = helper.Wait()
+
 		conn.Close()
 		close(n.done)
+
 		select {}
 	}()
+
 	if err := <-started; err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("start the helper: %w", err)
 	}
+
 	return n, nil
 }
 
@@ -118,10 +131,12 @@ func (n *Namespace) Tap() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	if len(files) != 1 {
 		seqpacket.Close(files)
 		return nil, errors.New("no TAP device passed back")
 	}
+
 	return files[0], nil
 }
 
@@ -141,7 +156,9 @@ func (n *Namespace) Exec(command, env []string, dir string, stdio [3]*os.File) (
 	if err != nil {
 		return nil, err
 	}
+
 	status := os.NewFile(uintptr(fds[0]), "exit")
+
 	remote := os.NewFile(uintptr(fds[1]), "exit")
 	defer remote.Close()
 
@@ -151,6 +168,7 @@ func (n *Namespace) Exec(command, env []string, dir string, stdio [3]*os.File) (
 		status.Close()
 		return nil, err
 	}
+
 	return &Process{Pid: result.Pid, n: n, status: status}, nil
 }
 
@@ -163,6 +181,7 @@ func (p *Process) Wait() int {
 	if _, err := seqpacket.Receive(int(p.status.Fd()), &e); err != nil {
 		return 128 + int(unix.SIGKILL)
 	}
+
 	return e.Code
 }
 
@@ -179,9 +198,11 @@ func (n *Namespace) Dial(port uint16) (net.Conn, error) {
 		return nil, err
 	}
 	defer seqpacket.Close(files)
+
 	if len(files) != 1 {
 		return nil, errors.New("no connection passed back")
 	}
+
 	return net.FileConn(files[0])
 }
 
@@ -192,26 +213,32 @@ func (n *Namespace) Listen(address string) (net.Listener, error) {
 		return nil, err
 	}
 	defer seqpacket.Close(files)
+
 	if len(files) != 1 {
 		return nil, errors.New("no listener passed back")
 	}
+
 	return net.FileListener(files[0])
 }
 
 // Listeners lists the listening TCP sockets inside the namespace.
-func (n *Namespace) Listeners() ([]listening.Socket, error) {
+func (n *Namespace) Listeners() ([]sockdiag.Socket, error) {
 	_, result, err := n.call(request{Op: opListeners})
 	if err != nil {
 		return nil, err
 	}
-	var listeners []listening.Socket
+
+	var listeners []sockdiag.Socket
+
 	for _, l := range result.Listeners {
 		address, err := netip.ParseAddr(l.Address)
 		if err != nil {
 			return nil, err
 		}
-		listeners = append(listeners, listening.Socket{Address: address, Port: l.Port})
+
+		listeners = append(listeners, sockdiag.Socket{Address: address, Port: l.Port})
 	}
+
 	return listeners, nil
 }
 
@@ -245,14 +272,18 @@ func (n *Namespace) call(r request, files ...*os.File) ([]*os.File, response, er
 	if err := seqpacket.Send(int(n.conn.Fd()), r, files...); err != nil {
 		return nil, response{}, err
 	}
+
 	var result response
+
 	passed, err := seqpacket.Receive(int(n.conn.Fd()), &result)
 	if err != nil {
 		return nil, response{}, err
 	}
+
 	if result.Error != "" {
 		seqpacket.Close(passed)
 		return nil, response{}, errors.New(result.Error)
 	}
+
 	return passed, result, nil
 }

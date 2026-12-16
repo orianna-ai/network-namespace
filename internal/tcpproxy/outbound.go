@@ -9,12 +9,12 @@ import (
 	"sync"
 )
 
-// OutboundPort is a port inside the namespace that reaches a port on the host, such as a container's
-// port the Docker proxy carries in.
+// OutboundPort is a port inside the namespace that reaches a port on the host, such as a
+// container's port the Docker proxy carries in.
 type OutboundPort struct {
-	Port   uint16 `json:"port"`
-	Target string `json:"target"`
-	Owner  string `json:"owner"`
+	Port   uint16
+	Target string
+	Owner  string
 
 	listener net.Listener
 }

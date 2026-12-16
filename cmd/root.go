@@ -23,9 +23,19 @@ var namespacesDir = func() string {
 var version = "dev"
 
 var rootCmd = &cobra.Command{
-	Use:           "network-namespace",
-	Short:         "Run commands in network namespaces of their own, with routes in and out",
-	Long:          "Create network namespaces without root, so each gets a private localhost and several commands can listen on the same port, and control what reaches them and what they reach. Create one with configure and run commands in it with exec.",
+	Use:   "network-namespace",
+	Short: "Run commands in network namespaces of their own, with routes in and out",
+	Long: `Give commands a private localhost, without root. Commands in different namespaces
+can listen on the same port, and routes decide what reaches them and what they reach: with no
+routes, nothing gets in or out.
+
+Create a namespace with configure and run commands in it with exec. A namespace runs in the
+background until it's deleted, and doesn't survive a reboot. Its state is in ~/.network-namespace.
+
+configure and get print the namespace as JSON on stdout. Errors go to stderr.
+
+Exit status: exec exits with its command's status, or 128+N if signal N ended it. The other
+commands exit 0, or 125 on an error.`,
 	SilenceErrors: true,
 	SilenceUsage:  true,
 	Version:       version,

@@ -63,6 +63,7 @@ func (c *Client) Delete() error {
 		if _, err := os.Stat(api.SocketPath(c.dir, c.name)); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
+
 		time.Sleep(20 * time.Millisecond)
 	}
 
@@ -72,7 +73,11 @@ func (c *Client) Delete() error {
 // Exec runs `command` in the namespace on the caller's stdin, stdout and stderr, passes on the
 // caller's signals, and returns its exit code.
 func (c *Client) Exec(command []string) (int, error) {
-	conn, err := net.DialUnix("unixpacket", nil, &net.UnixAddr{Name: api.ExecSocketPath(c.dir, c.name), Net: "unixpacket"})
+	conn, err := net.DialUnix(
+		"unixpacket",
+		nil,
+		&net.UnixAddr{Name: api.ExecSocketPath(c.dir, c.name), Net: "unixpacket"},
+	)
 	if err != nil {
 		return 0, notRunning(c.name, err)
 	}
@@ -92,12 +97,21 @@ func (c *Client) Exec(command []string) (int, error) {
 	if _, err := seqpacket.ReceiveUnix(conn, &started); err != nil {
 		return 0, err
 	}
+
 	if started.Error != "" {
 		return 0, errors.New(started.Error)
 	}
 
 	signals := make(chan os.Signal, 8)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGWINCH)
+
+	signal.Notify(
+		signals,
+		syscall.SIGINT,
+		syscall.SIGTERM,
+		syscall.SIGHUP,
+		syscall.SIGQUIT,
+		syscall.SIGWINCH,
+	)
 	defer signal.Stop(signals)
 
 	go func() {
@@ -111,6 +125,7 @@ func (c *Client) Exec(command []string) (int, error) {
 		if _, err := seqpacket.ReceiveUnix(conn, &message); err != nil {
 			return 0, fmt.Errorf("lost %s before the command exited: %w", c.name, err)
 		}
+
 		if message.ExitCode != nil {
 			return *message.ExitCode, nil
 		}
@@ -119,11 +134,13 @@ func (c *Client) Exec(command []string) (int, error) {
 
 func (c *Client) call(method, path string, body, result any) error {
 	var reader *bytes.Reader
+
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
+
 		reader = bytes.NewReader(data)
 	} else {
 		reader = bytes.NewReader(nil)
@@ -133,6 +150,7 @@ func (c *Client) call(method, path string, body, result any) error {
 	if err != nil {
 		return err
 	}
+
 	response, err := c.http.Do(request)
 	if err != nil {
 		return notRunning(c.name, err)
@@ -141,15 +159,19 @@ func (c *Client) call(method, path string, body, result any) error {
 
 	if response.StatusCode != http.StatusOK {
 		var failure struct{ Error string }
+
 		_ = json.NewDecoder(response.Body).Decode(&failure)
 		if failure.Error == "" {
 			failure.Error = response.Status
 		}
+
 		return errors.New(failure.Error)
 	}
+
 	if result == nil {
 		return nil
 	}
+
 	return json.NewDecoder(response.Body).Decode(result)
 }
 
@@ -157,9 +179,11 @@ func (c *Client) call(method, path string, body, result any) error {
 var ErrNotRunning = errors.New("no namespace of that name is running")
 
 func notRunning(name string, err error) error {
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ENOENT) {
 		return fmt.Errorf("%s: %w", name, ErrNotRunning)
 	}
+
 	return err
 }
 
@@ -182,8 +206,10 @@ func List(dir string) ([]api.Namespace, error) {
 		if errors.Is(err, ErrNotRunning) {
 			_ = os.Remove(path)
 			_ = os.Remove(api.ExecSocketPath(dir, name))
+
 			continue
 		}
+
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -191,7 +217,10 @@ func List(dir string) ([]api.Namespace, error) {
 		namespaces = append(namespaces, namespace)
 	}
 
-	slices.SortFunc(namespaces, func(a, b api.Namespace) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(
+		namespaces,
+		func(a, b api.Namespace) int { return strings.Compare(a.Name, b.Name) },
+	)
 
 	return namespaces, nil
 }

@@ -33,6 +33,7 @@ func TestParseRoutes(t *testing.T) {
 		}
 
 		route, err := parse(test.s)
+
 		got := ""
 		if err == nil {
 			got = route.String()
@@ -50,16 +51,20 @@ func TestValidate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		return route
 	}
 
-	valid := Spec{Routes: []Route{parse("internet"), parse("host:15432:5432"), parse("docker:127.0.0.2")}}.WithDefaults()
+	valid := Spec{
+		Routes: []Route{parse("internet"), parse("host:15432:5432"), parse("docker:127.0.0.2")},
+	}.WithDefaults()
 	if err := valid.Validate(); err != nil {
 		t.Fatal(err)
 	}
 
 	docker := valid.Docker()
-	if docker == nil || docker.ExternalAddress != DefaultDockerExternalAddress || docker.InternalPort != DefaultDockerPort {
+	if docker == nil || docker.ExternalAddress != DefaultDockerExternalAddress ||
+		docker.InternalPort != DefaultDockerInternalPort {
 		t.Errorf("Docker() = %+v", docker)
 	}
 
@@ -76,10 +81,10 @@ func TestValidate(t *testing.T) {
 		}
 	}
 
-	if (Spec{Routes: []Route{parse("docker:127.0.0.2"), parse("docker:127.0.0.3")}}).Validate() == nil {
+	twoDockers := Spec{Routes: []Route{parse("docker:127.0.0.2"), parse("docker:127.0.0.3")}}
+	if twoDockers.Validate() == nil {
 		t.Error("two routes to docker validated")
 	}
-
 }
 
 func TestAddRoute(t *testing.T) {
@@ -88,6 +93,7 @@ func TestAddRoute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		return route
 	}
 	outbound := func(s string) Route {
@@ -95,10 +101,18 @@ func TestAddRoute(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		return route
 	}
 
-	spec := Spec{Routes: []Route{inbound("32001:3000"), inbound("0:3000"), outbound("internet"), outbound("docker:127.0.0.2")}}
+	spec := Spec{
+		Routes: []Route{
+			inbound("32001:3000"),
+			inbound("0:3000"),
+			outbound("internet"),
+			outbound("docker:127.0.0.2"),
+		},
+	}
 	for _, route := range []Route{
 		inbound("32001:3000"),           // already there
 		inbound("32001:4000"),           // replaces 32001:3000
@@ -114,7 +128,15 @@ func TestAddRoute(t *testing.T) {
 	for _, route := range spec.Routes {
 		got = append(got, route.String())
 	}
-	want := []string{"in 32001:4000", "in 0:3000", "out internet", "out docker:127.0.0.3", "in 127.0.0.1:32002:3000", "out internet:443"}
+
+	want := []string{
+		"in 32001:4000",
+		"in 0:3000",
+		"out internet",
+		"out docker:127.0.0.3",
+		"in 127.0.0.1:32002:3000",
+		"out internet:443",
+	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("routes = %q, want %q", got, want)
 	}

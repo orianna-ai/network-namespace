@@ -28,25 +28,42 @@ var (
 )
 
 var configureCmd = &cobra.Command{
-	Use:   "configure NAME [-f FILE] [--inbound ROUTE]... [--outbound ROUTE]... [--overwrite]",
-	Short: "Create a network namespace, or add to its routes",
-	Long: `Create a network namespace, or add routes to one that's running, and print it as JSON. A namespace runs in the background until it's deleted, and commands run in it with exec.
+	Use:   "configure NAME [flags]",
+	Short: "Create a network namespace, or add routes to a running one",
+	Long: `Create the namespace NAME if it isn't running, or add routes to it if it is, and
+print it as JSON. Commands running in it keep running.
 
-Configuring a running namespace adds the routes given to the ones it has. A route it already has is left as it is, and a route replaces the one it would clash with: an inbound route on the same host port, or the route to Docker. With --overwrite, the routes given replace all of its routes instead. Inbound routes that stay keep listening, with their connections, and keep the host port they picked. Outbound routes apply to new connections. A running namespace's subnet and MTU can't change.
+Routes:
+  --inbound [[EXTERNAL_IP:]EXTERNAL_PORT:]INTERNAL_PORT
+      Listen on EXTERNAL_PORT on the host, on EXTERNAL_IP or every address, and carry each
+      connection to INTERNAL_PORT inside. A lone port is the same port on both sides.
+      EXTERNAL_PORT 0 takes a free port, which status.routes shows.
+  --outbound internet[:EXTERNAL_PORT]
+      Reach public addresses, on every port or only EXTERNAL_PORT, and the host's DNS resolvers.
+  --outbound host[:[EXTERNAL_PORT:]INTERNAL_PORT]
+      Reach the host's localhost, on every port or only one. 127.0.0.1:INTERNAL_PORT inside
+      reaches the host's EXTERNAL_PORT (the same port by default), unless a command inside
+      listens on it. status.gateway reaches the host too.
+  --outbound docker:EXTERNAL_IP
+      Use the host's Docker daemon, at DOCKER_HOST inside. Containers publish their ports on
+      EXTERNAL_IP on the host, and those ports reach localhost inside.
+Private and link-local addresses, such as the cloud's metadata server, are never reachable.
 
-Routes decide what reaches what, and nothing does without one.
+On a running namespace:
+  - A route it already has stays as it is, so configuring it twice the same way changes nothing.
+  - An inbound route on a host port it already listens on replaces that route, and a route to
+    Docker replaces the one it has. Other routes are added.
+  - --overwrite replaces all its routes with the ones given, which is how routes are removed.
+  - --subnet and --mtu can't change: delete the namespace first.
+Inbound routes that stay keep their host ports and connections. Outbound changes apply to new
+connections.
 
-An inbound route listens on a host port and carries connections to a port inside, as [[external_ip:]external_port:]internal_port. Host port 0 picks a free one.
-
-An outbound route lets commands inside reach:
-  internet            public addresses, and the host's DNS resolvers
-  host                the host's localhost: 127.0.0.1 inside reaches the host on any port nothing inside listens on, and the gateway address always does
-  docker:EXTERNAL_IP  the host's Docker daemon, at DOCKER_HOST inside; containers publish their ports on EXTERNAL_IP, and those ports reach localhost inside
-internet and host can name one port: host:15432:5432 carries port 5432 inside to the host's 15432. Private and link-local addresses, like the pod network and the cloud's metadata server, are never reachable.`,
+-f takes a namespace as JSON, as get prints it, ignoring status. Its routes count as given.`,
 	Example: `  network-namespace configure web --inbound 32001:3000 --outbound internet
   network-namespace configure web --outbound host:15432:5432
   network-namespace configure web --overwrite --inbound 32001:3000
-  network-namespace get web | jq 'del(.spec.routes[] | select(.to_internet))' | network-namespace configure web --overwrite -f -`,
+  network-namespace get web | jq 'del(.spec.routes[] | select(.to_internet))' |
+    network-namespace configure web --overwrite -f -`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
@@ -100,6 +117,7 @@ internet and host can name one port: host:15432:5432 carries port 5432 inside to
 		if err == nil {
 			if !configureOverwrite {
 				routes := spec.Routes
+
 				spec.Routes = namespace.Spec.Routes
 				for _, route := range routes {
 					spec.AddRoute(route)
@@ -138,17 +156,19 @@ internet and host can name one port: host:15432:5432 carries port 5432 inside to
 			return err
 		}
 
-		serve := exec.Command(self, daemonCommand, name, string(specJSON))
-		serve.Stdout, serve.Stderr = logFile, logFile
-		serve.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		process := exec.Command(self, daemonCommand, name, string(specJSON))
+		process.Stdout, process.Stderr = logFile, logFile
+		process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
-		if err := serve.Start(); err != nil {
+		if err := process.Start(); err != nil {
 			return err
 		}
 
 		exited := make(chan struct{})
+
 		go func() {
-			_ = serve.Wait()
+			_ = process.Wait()
+
 			close(exited)
 		}()
 
@@ -160,8 +180,13 @@ internet and host can name one port: host:15432:5432 carries port 5432 inside to
 				out, _ := os.ReadFile(api.LogPath(namespacesDir, name))
 				return fmt.Errorf("%s failed to start: %s", name, strings.TrimSpace(string(out)))
 			case <-deadline:
-				_ = serve.Process.Kill()
-				return fmt.Errorf("%s didn't start within 30s; see %s", name, api.LogPath(namespacesDir, name))
+				_ = process.Process.Kill()
+
+				return fmt.Errorf(
+					"%s didn't start within 30s; see %s",
+					name,
+					api.LogPath(namespacesDir, name),
+				)
 			case <-time.After(20 * time.Millisecond):
 			}
 
@@ -183,12 +208,15 @@ func init() {
 	rootCmd.AddCommand(configureCmd)
 
 	flags := configureCmd.Flags()
-	flags.StringVarP(&configureFile, "filename", "f", "", "a namespace as JSON, as get prints it, or - for stdin")
-	flags.StringArrayVar(&configureInbound, "inbound", nil, "route a host port to a port inside, as [[external_ip:]external_port:]internal_port, repeated for each one")
-	flags.StringSliceVar(&configureOutbound, "outbound", nil, "route out to internet[:external_port], host[:[external_port:]internal_port] or docker:EXTERNAL_IP, repeated for each one")
-	flags.StringVar(&configureSubnet, "subnet", "", "the subnet between the namespace and its gateway (default "+api.DefaultSubnet+")")
-	flags.IntVar(&configureMTU, "mtu", 0, "the namespace's MTU (default "+strconv.Itoa(api.DefaultMTU)+")")
-	flags.BoolVar(&configureOverwrite, "overwrite", false, "replace a running namespace's routes with the ones given, rather than adding them")
+	flags.StringVarP(&configureFile, "filename", "f", "", "a namespace as JSON, or - for stdin")
+	flags.StringArrayVar(&configureInbound, "inbound", nil, "a route in; repeat for more")
+	flags.StringSliceVar(&configureOutbound, "outbound", nil, "a route out; repeat for more")
+	flags.StringVar(&configureSubnet, "subnet", "",
+		"the IPv4 subnet between the namespace and its gateway (default "+api.DefaultSubnet+")")
+	flags.IntVar(&configureMTU, "mtu", 0,
+		"the MTU between the namespace and its gateway (default "+strconv.Itoa(api.DefaultMTU)+")")
+	flags.BoolVar(&configureOverwrite, "overwrite", false,
+		"replace a running namespace's routes with the ones given, instead of adding them")
 }
 
 // readNamespace reads a namespace as JSON from `path`, or stdin if it's -.

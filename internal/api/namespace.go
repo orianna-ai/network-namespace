@@ -14,11 +14,11 @@ type Namespace struct {
 	// Name names the namespace on this host.
 	Name string `json:"name"`
 
-	// Spec is what the namespace should be. Update changes its routes; the rest is
-	// fixed when the namespace is created.
+	// Spec is what the namespace should be. Configuring a running namespace changes its routes; the
+	// rest is fixed when the namespace is created.
 	Spec Spec `json:"spec"`
 
-	// Status is what the namespace is, while it runs. Update ignores it.
+	// Status is what the namespace is, while it runs. Configuring a namespace ignores it.
 	Status *Status `json:"status,omitempty"`
 }
 

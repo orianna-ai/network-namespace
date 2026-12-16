@@ -26,7 +26,10 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 
 	path := api.SocketPath(dir, name)
 	if len(api.ExecSocketPath(dir, name)) >= len(unix.RawSockaddrUnix{}.Path) {
-		return nil, fmt.Errorf("%s is too long for a socket path: use a shorter name", api.ExecSocketPath(dir, name))
+		return nil, fmt.Errorf(
+			"%s is too long for a socket path: use a shorter name",
+			api.ExecSocketPath(dir, name),
+		)
 	}
 
 	if conn, err := net.Dial("unix", path); err == nil {
@@ -37,7 +40,10 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 	_ = os.Remove(path)
 	_ = os.Remove(api.ExecSocketPath(dir, name))
 
-	execListener, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: api.ExecSocketPath(dir, name), Net: "unixpacket"})
+	execListener, err := net.ListenUnix(
+		"unixpacket",
+		&net.UnixAddr{Name: api.ExecSocketPath(dir, name), Net: "unixpacket"},
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -58,14 +64,17 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+
 		if err := d.Update(spec); err != nil {
 			reply(w, nil, err)
 			return
 		}
+
 		reply(w, d.Get(), nil)
 	})
 	mux.HandleFunc("DELETE /v1/namespace", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, struct{}{}, nil)
+
 		go d.Close()
 	})
 
@@ -78,6 +87,7 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 			if err != nil {
 				return
 			}
+
 			go serveExec(conn, d)
 		}
 	}()
@@ -85,6 +95,7 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 	return func() {
 		server.Close()
 		execListener.Close()
+
 		_ = os.Remove(path)
 		_ = os.Remove(api.ExecSocketPath(dir, name))
 	}, nil
@@ -92,11 +103,14 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 
 func reply(w http.ResponseWriter, v any, err error) {
 	w.Header().Set("Content-Type", "application/json")
+
 	if err != nil {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+
 		return
 	}
+
 	_ = json.NewEncoder(w).Encode(v)
 }
 
@@ -104,6 +118,7 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 	defer conn.Close()
 
 	var request api.ExecRequest
+
 	files, err := seqpacket.ReceiveUnix(conn, &request)
 	if err != nil {
 		return
@@ -111,12 +126,20 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 
 	if len(files) != 3 {
 		seqpacket.Close(files)
+
 		_ = seqpacket.SendUnix(conn, api.ExecMessage{Error: "exec needs stdin, stdout and stderr"})
+
 		return
 	}
 
-	process, err := d.Exec(request.Command, request.Env, request.Dir, [3]*os.File{files[0], files[1], files[2]})
+	process, err := d.Exec(
+		request.Command,
+		request.Env,
+		request.Dir,
+		[3]*os.File{files[0], files[1], files[2]},
+	)
 	seqpacket.Close(files)
+
 	if err != nil {
 		_ = seqpacket.SendUnix(conn, api.ExecMessage{Error: err.Error()})
 		return
@@ -128,6 +151,7 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 
 	// Pass on the client's signals, and hang up on the command if the client goes away.
 	exited := make(chan struct{})
+
 	go func() {
 		for {
 			var message api.ExecMessage
@@ -137,8 +161,10 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 				default:
 					_ = process.Signal(syscall.SIGHUP)
 				}
+
 				return
 			}
+
 			if message.Signal != 0 {
 				_ = process.Signal(syscall.Signal(message.Signal))
 			}
@@ -146,6 +172,8 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 	}()
 
 	code := process.Wait()
+
 	close(exited)
+
 	_ = seqpacket.SendUnix(conn, api.ExecMessage{ExitCode: &code})
 }
