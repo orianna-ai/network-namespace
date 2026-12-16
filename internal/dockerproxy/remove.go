@@ -18,26 +18,34 @@ import (
 // removeTimeout bounds how long Remove takes.
 const removeTimeout = time.Minute
 
+// objectKind is a kind of Docker object a namespace creates.
+type objectKind struct {
+	// list lists the objects of the kind, given a filter.
+	list string
+
+	// remove removes one, by its ID.
+	remove string
+
+	// ids reads the IDs, or for volumes the names, from what list answers.
+	ids func(answer []byte) ([]string, error)
+}
+
+// objectKinds are the kinds of Docker objects Remove removes, in the order it removes them:
+// containers with their anonymous volumes, then volumes, then networks.
+var objectKinds = []objectKind{
+	{list: "/containers/json?all=1&filters=", remove: "/containers/%s?force=1&v=1", ids: objectIDs},
+	{list: "/volumes?filters=", remove: "/volumes/%s", ids: volumeNames},
+	{list: "/networks?filters=", remove: "/networks/%s", ids: objectIDs},
+}
+
 // Remove removes the namespace's containers with their anonymous volumes, then its volumes, then
 // its networks, as a namespace ends. It logs what it can't remove.
 func (p *Proxy) Remove() {
 	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 	defer cancel()
 
-	kinds := []struct {
-		// list lists the objects of the kind.
-		list string
-
-		// remove removes one, by its ID.
-		remove string
-	}{
-		{list: "/containers/json?all=1&filters=", remove: "/containers/%s?force=1&v=1"},
-		{list: "/volumes?filters=", remove: "/volumes/%s"},
-		{list: "/networks?filters=", remove: "/networks/%s"},
-	}
-
-	for _, kind := range kinds {
-		ids, err := p.listIDs(ctx, kind.list+p.filters(nil))
+	for _, kind := range objectKinds {
+		ids, err := p.listIDs(ctx, kind)
 		if err != nil {
 			slog.Error("list the namespace's Docker objects", "path", kind.list, "err", err)
 			continue
@@ -52,41 +60,46 @@ func (p *Proxy) Remove() {
 	}
 }
 
-// listIDs lists the IDs, or for volumes the names, of the objects `path` lists.
-func (p *Proxy) listIDs(ctx context.Context, path string) ([]string, error) {
-	var raw json.RawMessage
-	if err := p.call(ctx, http.MethodGet, path, nil, &raw); err != nil {
+// listIDs lists the IDs, or for volumes the names, of the namespace's objects of `kind`.
+func (p *Proxy) listIDs(ctx context.Context, kind objectKind) ([]string, error) {
+	var answer json.RawMessage
+	if err := p.call(ctx, http.MethodGet, kind.list+p.filters(nil), nil, &answer); err != nil {
 		return nil, err
 	}
 
-	var volumes struct {
-		Volumes []struct{ Name string }
-	}
+	return kind.ids(answer)
+}
 
-	if strings.HasPrefix(strings.TrimSpace(string(raw)), "{") {
-		if err := json.Unmarshal(raw, &volumes); err != nil {
-			return nil, err
-		}
-
-		var names []string
-		for _, volume := range volumes.Volumes {
-			names = append(names, volume.Name)
-		}
-
-		return names, nil
-	}
-
+// objectIDs reads the IDs from a list of containers or networks.
+func objectIDs(answer []byte) ([]string, error) {
 	var objects []struct{ ID string }
-	if err := json.Unmarshal(raw, &objects); err != nil {
+	if err := json.Unmarshal(answer, &objects); err != nil {
 		return nil, err
 	}
 
-	var ids []string
+	ids := make([]string, 0, len(objects))
 	for _, object := range objects {
 		ids = append(ids, object.ID)
 	}
 
 	return ids, nil
+}
+
+// volumeNames reads the names from a list of volumes.
+func volumeNames(answer []byte) ([]string, error) {
+	var volumes struct {
+		Volumes []struct{ Name string }
+	}
+	if err := json.Unmarshal(answer, &volumes); err != nil {
+		return nil, err
+	}
+
+	names := make([]string, 0, len(volumes.Volumes))
+	for _, volume := range volumes.Volumes {
+		names = append(names, volume.Name)
+	}
+
+	return names, nil
 }
 
 // createVolume creates the volume `name`, labelled with the namespace's name, unless it exists.
