@@ -53,11 +53,13 @@ var (
 	sixToFour = netip.MustParsePrefix("2002::/16")
 )
 
-// Target is where a connection the command opened to `destination` goes, or why it may not.
-// Private, link-local, loopback and other special-purpose addresses, like the pod network and the
-// cloud's metadata server, are never reachable, and neither are the host's own addresses but
-// through a route to the host. A route to the internet allows the host's DNS resolvers on port 53
-// whatever its ports, so names still resolve.
+// Target is where a connection a command inside opens to `destination` goes, or why it may not.
+//
+// A route to the host reaches the host's localhost through the gateway address. A route to the
+// internet reaches public addresses, and the host's DNS resolvers on port 53 whichever ports it
+// allows, so names still resolve. Nothing else is reachable: not private, link-local, loopback or
+// other special-purpose addresses, such as the pod network and the cloud's metadata server, and
+// not the host's own addresses.
 func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 	address := destination.Addr().Unmap()
 
