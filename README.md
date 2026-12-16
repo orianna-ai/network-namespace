@@ -45,7 +45,7 @@ network-namespace exec b -- npm run dev &
 | `route NAME -f FILE [--overwrite]` | Adds a file's routes to it, or replaces its routes with them |
 | `exec NAME [--] COMMAND...` | Runs a command in it, on exec's stdio, directory and environment |
 | `get NAME` | Prints it as JSON |
-| `list` | Lists the running namespaces |
+| `list [-o json]` | Lists the running namespaces, as a table or a JSON array of what `get` prints |
 | `delete NAME...` | Ends every command in each namespace, and the namespace |
 
 A `NAME` is up to 63 letters, digits, `.`, `_` and `-`, starting with a letter or digit, such as

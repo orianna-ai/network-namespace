@@ -376,6 +376,12 @@ func TestListAndDelete(t *testing.T) {
 		t.Errorf("list = %q, want web in it", out)
 	}
 
+	var listed []api.Namespace
+	if out, _ := c.run("list", "-o", "json"); json.Unmarshal([]byte(out), &listed) != nil ||
+		len(listed) != 1 || listed[0].Name != "web" || listed[0].Status == nil {
+		t.Errorf("list -o json = %q, want web with its status", out)
+	}
+
 	if _, code := c.run("delete", "web"); code != 0 {
 		t.Fatalf("delete exited %d", code)
 	}
@@ -607,6 +613,33 @@ func TestListBrokenNamespace(t *testing.T) {
 	if code != 0 || !regexp.MustCompile(`(?m)^broken +\? +\? +\?$`).MatchString(out) ||
 		!strings.Contains(out, "fine ") || !strings.Contains(stderr, "broken:") {
 		t.Errorf("list exited %d: %q, %q; want broken as ? and fine", code, out, stderr)
+	}
+
+	var listed []struct {
+		Name  string `json:"name"`
+		Error string `json:"error"`
+	}
+
+	out, _ = c.run("list", "-o", "json")
+	if json.Unmarshal([]byte(out), &listed) != nil || len(listed) != 2 ||
+		listed[0].Name != "broken" || listed[0].Error == "" ||
+		listed[1].Name != "fine" || listed[1].Error != "" {
+		t.Errorf("list -o json = %q, want broken with an error, then fine", out)
+	}
+}
+
+// TestListOutputs checks that list prints [] as JSON with nothing running, and refuses other
+// outputs.
+func TestListOutputs(t *testing.T) {
+	c := newCLI(t)
+
+	if out, code := c.run("list", "-o", "json"); code != 0 || out != "[]\n" {
+		t.Errorf("list -o json with nothing running exited %d: %q, want []", code, out)
+	}
+
+	if _, stderr, code := c.runWithStderr("list", "-o", "yaml"); code != 125 ||
+		!strings.Contains(stderr, "table or json") {
+		t.Errorf("list -o yaml exited %d: %q", code, stderr)
 	}
 }
 
