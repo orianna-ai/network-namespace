@@ -617,3 +617,17 @@ func rewrite(t *testing.T, proxy *Proxy, body, key string, v any) {
 		t.Fatal(err)
 	}
 }
+
+// TestStartWithAnUpstreamThatIsNoURL checks that a proxy whose upstream can't be in a URL stops
+// watching events, instead of panicking.
+func TestStartWithAnUpstreamThatIsNoURL(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxy := &Proxy{Name: "a", Address: netip.MustParseAddr("127.0.0.2"), Upstream: "a b:1"}
+	proxy.Start(listener)
+	proxy.watching.Wait()
+	proxy.Close()
+}

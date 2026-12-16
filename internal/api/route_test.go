@@ -114,6 +114,42 @@ func TestDockerExternalIP(t *testing.T) {
 	}
 }
 
+func TestDockerExternalAddress(t *testing.T) {
+	tests := []struct {
+		name    string
+		address string
+		valid   bool
+	}{
+		{"an IPv4 address", "127.0.0.1:2375", true},
+		{"an IPv6 address", "[::1]:2375", true},
+		{"a name", "docker:2375", true},
+		{"a dotted name", "docker.internal:2376", true},
+		{"a name with an underscore", "docker_host:2375", true},
+		{"empty", "", true},
+		{"no port", "127.0.0.1", false},
+		{"port 0", "127.0.0.1:0", false},
+		{"a port too big", "127.0.0.1:65536", false},
+		{"no host", ":2375", false},
+		{"a space", "a b:1", false},
+		{"a percent sign", "%zz:1", false},
+		{"a leading hyphen", "-docker:2375", false},
+		{"a unix socket", "unix:///var/run/d.sock", false},
+		{"a URL", "tcp://127.0.0.1:2375", false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			spec := NamespaceSpec{Routes: []Route{{ToDocker: &ToDocker{
+				ExternalIP:      "127.0.0.2",
+				ExternalAddress: test.address,
+			}}}}
+			if err := spec.Validate(); (err == nil) != test.valid {
+				t.Errorf("external_address %q: %v, want valid %v", test.address, err, test.valid)
+			}
+		})
+	}
+}
+
 // TestInboundRoutesClash checks that from-host routes clash on one host port when their addresses
 // overlap, an empty address being 127.0.0.1.
 func TestInboundRoutesClash(t *testing.T) {

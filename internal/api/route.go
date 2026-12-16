@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"fmt"
+	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -104,7 +105,58 @@ func (t ToDocker) validate() error {
 		)
 	}
 
+	if t.ExternalAddress != "" && !validHostPort(t.ExternalAddress) {
+		return fmt.Errorf(
+			"docker external_address %q isn't HOST:PORT with a port from 1 to 65535, "+
+				"such as 127.0.0.1:2375",
+			t.ExternalAddress,
+		)
+	}
+
 	return nil
+}
+
+// validHostPort reports whether `address` is a host and a port from 1 to 65535, as HOST:PORT or
+// [IPv6]:PORT, with a host that's an IP address or a DNS name.
+func validHostPort(address string) bool {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || host == "" {
+		return false
+	}
+
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return false
+	}
+
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
+
+	return validDNSName(host)
+}
+
+// validDNSName reports whether `name` is a DNS name: dot-separated labels of 1 to 63 letters,
+// digits, hyphens and underscores, neither starting nor ending with a hyphen, 253 bytes at most.
+func validDNSName(name string) bool {
+	if len(name) > 253 {
+		return false
+	}
+
+	for label := range strings.SplitSeq(name, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
+			strings.ContainsFunc(label, notInDNSName) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// notInDNSName reports whether `c` can't be in a DNS name's label: it isn't an ASCII letter, a
+// digit, a hyphen or an underscore, which Docker's and Compose's names may have.
+func notInDNSName(c rune) bool {
+	return (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' &&
+		c != '_'
 }
 
 // The kinds of route, by their field's name.
