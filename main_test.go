@@ -472,7 +472,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("api", "to-internet")
 
-	socket := paths.Namespace(c.dir(), "api").APISocket
+	socket := paths.New(c.dir(), "api").APISocket
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
@@ -546,7 +546,7 @@ func TestListBrokenNamespace(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fine")
 
-	broken := paths.Namespace(c.dir(), "broken")
+	broken := paths.New(c.dir(), "broken")
 	if err := os.MkdirAll(broken.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +633,7 @@ func TestLogAppends(t *testing.T) {
 	c.run("delete", "logged")
 	c.namespace("logged")
 
-	log, err := os.ReadFile(paths.Namespace(c.dir(), "logged").Log)
+	log, err := os.ReadFile(paths.New(c.dir(), "logged").Log)
 	if err != nil {
 		t.Fatal(err)
 	}

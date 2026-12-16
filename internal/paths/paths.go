@@ -33,8 +33,8 @@ type Files struct {
 	Lock string
 }
 
-// Namespace lays out the files of the namespace `name` in `root`, the namespaces' folder.
-func Namespace(root, name string) Files {
+// New lays out the files of the namespace `name` in `root`, the namespaces' folder.
+func New(root, name string) Files {
 	sum := sha256.Sum256([]byte(name))
 	dir := filepath.Join(root, hex.EncodeToString(sum[:])[:32])
 

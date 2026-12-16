@@ -17,8 +17,8 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/netstack"
 )
 
-// Namespace is what the proxies need from a running namespace.
-type Namespace interface {
+// Network is the network inside a namespace, which the proxies dial and listen in.
+type Network interface {
 	Dial(port uint16) (net.Conn, error)
 	Listen(address string) (net.Listener, error)
 }
@@ -34,8 +34,8 @@ type inboundPort struct {
 
 // Inbound carries a namespace's from_host routes: host ports that reach ports inside.
 type Inbound struct {
-	// namespace is the namespace the routes reach.
-	namespace Namespace
+	// network is the network inside the namespace, which the routes reach.
+	network Network
 
 	// mu guards ports.
 	mu sync.Mutex
@@ -44,9 +44,9 @@ type Inbound struct {
 	ports map[netip.AddrPort]*inboundPort
 }
 
-// NewInbound returns an inbound proxy for `namespace`.
-func NewInbound(namespace Namespace) *Inbound {
-	return &Inbound{namespace: namespace, ports: map[netip.AddrPort]*inboundPort{}}
+// NewInbound returns an inbound proxy into `network`.
+func NewInbound(network Network) *Inbound {
+	return &Inbound{network: network, ports: map[netip.AddrPort]*inboundPort{}}
 }
 
 // Set makes the proxied ports `routes`, and returns them as they listen, in the same order. A port
@@ -265,7 +265,7 @@ func (p *Inbound) dialer(key netip.AddrPort) func() (net.Conn, error) {
 			return nil, net.ErrClosed
 		}
 
-		return p.namespace.Dial(internalPort)
+		return p.network.Dial(internalPort)
 	}
 }
 
