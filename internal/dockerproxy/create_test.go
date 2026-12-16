@@ -138,6 +138,13 @@ func TestRewriteCreateBodyRefuses(t *testing.T) {
 			body: `{"HostConfig":{"NetworkMode":"container:gone"}}`,
 		},
 		{name: "not an object", body: `[]`},
+		{name: "a HostConfig that isn't an object", body: `{"HostConfig":[]}`},
+		{name: "labels that aren't strings", body: `{"Labels":{"a":1}}`},
+		{name: "a NetworkMode that isn't a string", body: `{"HostConfig":{"NetworkMode":1}}`},
+		{
+			name: "VolumeOptions that aren't an object",
+			body: `{"HostConfig":{"Mounts":[{"Type":"volume","VolumeOptions":[]}]}}`,
+		},
 	}
 
 	for _, test := range tests {
@@ -326,5 +333,41 @@ func TestCreateLabelsNamedVolumes(t *testing.T) {
 	if len(requests) != 2 || !strings.HasPrefix(requests[0], volume) ||
 		!strings.HasPrefix(requests[1], "POST /containers/create") {
 		t.Errorf("passed %q, want the volume created labelled, then the container", requests)
+	}
+}
+
+// TestDecodeMember checks that decodeMember decodes a key's value, leaves the value as it is if the
+// key is missing or null, and names the key when its value doesn't decode.
+func TestDecodeMember(t *testing.T) {
+	tests := []struct {
+		name    string
+		object  string
+		want    string
+		wantErr bool
+	}{
+		{name: "a value", object: `{"Mode":"bridge"}`, want: "bridge"},
+		{name: "a missing key", object: `{}`, want: "unchanged"},
+		{name: "null", object: `{"Mode":null}`, want: "unchanged"},
+		{name: "a value of another type", object: `{"Mode":1}`, want: "unchanged", wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var object map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(test.object), &object); err != nil {
+				t.Fatal(err)
+			}
+
+			got := "unchanged"
+
+			err := decodeMember(object, "Mode", &got)
+			if (err != nil) != test.wantErr || got != test.want {
+				t.Errorf("got %q, %v; want %q, error %t", got, err, test.want, test.wantErr)
+			}
+
+			if err != nil && !strings.Contains(err.Error(), "Mode") {
+				t.Errorf("error %q doesn't name the key", err)
+			}
+		})
 	}
 }

@@ -90,24 +90,18 @@ func (p *Proxy) rewriteCreateBody(body []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	hostRaw := member(create, "HostConfig")
-
 	host := map[string]json.RawMessage{}
-	if hostRaw != nil {
-		if host, err = decodeObject(hostRaw); err != nil {
-			return nil, fmt.Errorf("HostConfig: %w", err)
-		}
+	if err := decodeMember(create, "HostConfig", &host); err != nil {
+		return nil, err
 	}
 
 	if err := p.checkNetworkMode(host); err != nil {
 		return nil, err
 	}
 
-	bindingsRaw := member(host, "PortBindings")
-
-	bindings, err := decodeBindings(bindingsRaw)
-	if err != nil {
-		return nil, fmt.Errorf("PortBindings: %w", err)
+	bindings := map[string][]*binding{}
+	if err := decodeMember(host, "PortBindings", &bindings); err != nil {
+		return nil, err
 	}
 
 	if err := p.publishAll(create, host, bindings); err != nil {
@@ -121,7 +115,7 @@ func (p *Proxy) rewriteCreateBody(body []byte) ([]byte, error) {
 	}
 
 	if len(bindings) > 0 {
-		if host["PortBindings"], err = json.Marshal(bindings); err != nil {
+		if err := setMember(host, "PortBindings", bindings); err != nil {
 			return nil, err
 		}
 	}
@@ -130,8 +124,8 @@ func (p *Proxy) rewriteCreateBody(body []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	if hostRaw != nil {
-		if create["HostConfig"], err = json.Marshal(host); err != nil {
+	if member(create, "HostConfig") != nil {
+		if err := setMember(create, "HostConfig", host); err != nil {
 			return nil, err
 		}
 	}
@@ -146,14 +140,9 @@ func (p *Proxy) rewriteCreateBody(body []byte) ([]byte, error) {
 // labelMounts labels the volumes the container's mounts of type volume create with the namespace's
 // name, through their VolumeOptions, so that the namespace removes them when it ends.
 func (p *Proxy) labelMounts(host map[string]json.RawMessage) error {
-	raw := member(host, "Mounts")
-	if raw == nil {
-		return nil
-	}
-
 	var mounts []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &mounts); err != nil {
-		return fmt.Errorf("mounts: %w", err)
+	if err := decodeMember(host, "Mounts", &mounts); err != nil || mounts == nil {
+		return err
 	}
 
 	for _, mount := range mounts {
@@ -162,43 +151,27 @@ func (p *Proxy) labelMounts(host map[string]json.RawMessage) error {
 		}
 	}
 
-	var err error
-
-	host["Mounts"], err = json.Marshal(mounts)
-
-	return err
+	return setMember(host, "Mounts", mounts)
 }
 
 // labelMount labels the volume `mount` creates with the namespace's name, through its
 // VolumeOptions, if it's a mount of type volume.
 func (p *Proxy) labelMount(mount map[string]json.RawMessage) error {
 	var kind string
-	if raw := member(mount, "Type"); raw != nil {
-		_ = json.Unmarshal(raw, &kind)
-	}
-
-	if kind != "volume" {
+	if decodeMember(mount, "Type", &kind) != nil || kind != "volume" {
 		return nil
 	}
 
 	options := map[string]json.RawMessage{}
-
-	if raw := member(mount, "VolumeOptions"); raw != nil {
-		var err error
-		if options, err = decodeObject(raw); err != nil {
-			return fmt.Errorf("VolumeOptions: %w", err)
-		}
+	if err := decodeMember(mount, "VolumeOptions", &options); err != nil {
+		return err
 	}
 
 	if err := p.label(options); err != nil {
 		return err
 	}
 
-	var err error
-
-	mount["VolumeOptions"], err = json.Marshal(options)
-
-	return err
+	return setMember(mount, "VolumeOptions", options)
 }
 
 // namedVolumes lists the named volumes a container create request's binds mount, as NAME:PATH.
@@ -229,14 +202,9 @@ func namedVolumes(body []byte) []string {
 // checkNetworkMode refuses the host's network, which has the host's ports, and the network of a
 // container another namespace created, which has that namespace's.
 func (p *Proxy) checkNetworkMode(host map[string]json.RawMessage) error {
-	raw := member(host, "NetworkMode")
-	if raw == nil {
-		return nil
-	}
-
 	var mode string
-	if err := json.Unmarshal(raw, &mode); err != nil {
-		return fmt.Errorf("NetworkMode: %w", err)
+	if err := decodeMember(host, "NetworkMode", &mode); err != nil {
+		return err
 	}
 
 	return p.checkNetwork(mode)
@@ -248,28 +216,18 @@ func (p *Proxy) publishAll(
 	create, host map[string]json.RawMessage,
 	bindings map[string][]*binding,
 ) error {
-	raw := member(host, "PublishAllPorts")
-
 	var publishAll bool
-	if raw != nil {
-		if err := json.Unmarshal(raw, &publishAll); err != nil {
-			return fmt.Errorf("PublishAllPorts: %w", err)
-		}
+	if err := decodeMember(host, "PublishAllPorts", &publishAll); err != nil || !publishAll {
+		return err
 	}
 
-	if !publishAll {
-		return nil
-	}
+	var (
+		image   string
+		exposed map[string]json.RawMessage
+	)
 
-	var image string
-	if raw := member(create, "Image"); raw != nil {
-		_ = json.Unmarshal(raw, &image)
-	}
-
-	var exposed map[string]json.RawMessage
-	if raw := member(create, "ExposedPorts"); raw != nil {
-		_ = json.Unmarshal(raw, &exposed)
-	}
+	_ = decodeMember(create, "Image", &image)
+	_ = decodeMember(create, "ExposedPorts", &exposed)
 
 	ports := p.imagePorts(image)
 	for port := range exposed {
@@ -329,36 +287,14 @@ func (p *Proxy) rewriteBindings(list []*binding) ([]*binding, error) {
 // label labels `object`, a container, network or volume create request's body or a volume's
 // options, with the namespace's name.
 func (p *Proxy) label(object map[string]json.RawMessage) error {
-	raw := member(object, "Labels")
-
 	labels := map[string]string{}
-	if raw != nil {
-		if err := json.Unmarshal(raw, &labels); err != nil {
-			return fmt.Errorf("labels: %w", err)
-		}
+	if err := decodeMember(object, "Labels", &labels); err != nil {
+		return err
 	}
 
 	labels[Label] = p.namespace
 
-	var err error
-
-	object["Labels"], err = json.Marshal(labels)
-
-	return err
-}
-
-// decodeBindings decodes HostConfig.PortBindings, which is null if `raw` is nil.
-func decodeBindings(raw json.RawMessage) (map[string][]*binding, error) {
-	bindings := map[string][]*binding{}
-	if raw == nil {
-		return bindings, nil
-	}
-
-	if err := json.Unmarshal(raw, &bindings); err != nil {
-		return nil, err
-	}
-
-	return bindings, nil
+	return setMember(object, "Labels", labels)
 }
 
 // decodeObject decodes a JSON object.
@@ -376,6 +312,33 @@ func member(object map[string]json.RawMessage, name string) json.RawMessage {
 	if value := object[name]; string(value) != "null" {
 		return value
 	}
+
+	return nil
+}
+
+// decodeMember decodes the value of the key `name` in `object` into `v`, and leaves `v` as it is
+// if the key is missing or null.
+func decodeMember(object map[string]json.RawMessage, name string, v any) error {
+	raw := member(object, name)
+	if raw == nil {
+		return nil
+	}
+
+	if err := json.Unmarshal(raw, v); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+
+	return nil
+}
+
+// setMember sets the key `name` in `object` to `v` as JSON.
+func setMember(object map[string]json.RawMessage, name string, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	object[name] = raw
 
 	return nil
 }
