@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package daemon runs a network namespace: it starts the namespace, carries its routes, and
 // applies updates to its spec.
 package daemon
