@@ -30,13 +30,13 @@ func TestChangeAfterClose(t *testing.T) {
 		{
 			name: "update",
 			change: func(d *Daemon) error {
-				return d.Update(api.NamespaceSpec{Routes: []api.Route{fromHost}}, false)
+				return d.Replace(api.NamespaceSpec{Routes: []api.Route{fromHost}})
 			},
 		},
 		{
 			name: "add",
 			change: func(d *Daemon) error {
-				return d.Update(api.NamespaceSpec{Routes: []api.Route{fromHost}}, true)
+				return d.Add(api.NamespaceSpec{Routes: []api.Route{fromHost}})
 			},
 		},
 		{
