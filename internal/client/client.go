@@ -175,6 +175,8 @@ func (c *Client) Exec(command []string) (int, error) {
 	}
 }
 
+// call sends `body` as JSON with `method` to `path` on the namespace's API, and decodes the reply
+// into `result`, or returns the error the API gave.
 func (c *Client) call(method, path string, body, result any) error {
 	if err := api.CheckSocketPaths(c.dir, c.name); err != nil {
 		return err
@@ -233,6 +235,7 @@ func (c *Client) call(method, path string, body, result any) error {
 // ErrNotRunning is returned when no namespace of the name is running.
 var ErrNotRunning = errors.New("no namespace of that name is running")
 
+// notRunning returns ErrNotRunning for a dial error that means nothing serves the namespace.
 func notRunning(name string, err error) error {
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.ENOENT) {
