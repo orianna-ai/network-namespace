@@ -13,5 +13,14 @@
   "pre-commit": {
     "enabled": true
   },
-  "rebaseWhen": "never"
+  "rebaseWhen": "never",
+  "packageRules": [
+    {
+      "description": "gVisor's Go module lives on its go branch, but Renovate's digest updates follow master, which doesn't build as a Go module. Update it by hand: go get gvisor.dev/gvisor@go && go mod tidy.",
+      "matchPackageNames": [
+        "gvisor.dev/gvisor"
+      ],
+      "enabled": false
+    }
+  ]
 }
