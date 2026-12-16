@@ -30,7 +30,7 @@ func TestDecodeRefuses(t *testing.T) {
 		{"an unknown name", `{"routes": [], "bogus": 1}`, "unknown object member"},
 		{"two objects", `{"routes": []} {}`, "more after"},
 		{"invalid JSON", `{"routes": [}`, "invalid character"},
-		{"an array", `[]`, "cannot unmarshal"},
+		{"an array", `[]`, "unmarshal JSON array"},
 		{"a name in another case", `{"Routes": []}`, "unknown"},
 		{"a nested name in another case", `{"routes": [{"TO_HOST": {}}]}`, "unknown"},
 		{"a name twice", `{"routes": [{"to_internet": {}}], "routes": []}`, "duplicate"},
