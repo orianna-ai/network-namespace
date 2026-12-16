@@ -2,10 +2,12 @@ package dockerproxy
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -49,5 +51,52 @@ func TestTunnelPassesOnlyUpgrades(t *testing.T) {
 
 	if passed := docker.passed(); len(passed) != 0 {
 		t.Errorf("the daemon got %q", passed)
+	}
+}
+
+// TestCloseWrite checks that closeWrite half-closes TCP and Unix connections alike: the other end
+// reads EOF, and can still write back. A Docker daemon on a Unix socket sees a container's stdin
+// end this way, as when `echo hi | docker run -i IMAGE cat` closes its input.
+func TestCloseWrite(t *testing.T) {
+	tests := []struct {
+		name    string
+		network string
+		address string
+	}{
+		{name: "tcp", network: "tcp", address: "127.0.0.1:0"},
+		{name: "unix", network: "unix", address: filepath.Join(t.TempDir(), "s")},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			listener, err := net.Listen(test.network, test.address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+
+			client, err := net.Dial(test.network, listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+
+			server, err := listener.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer server.Close()
+
+			closeWrite(client)
+
+			_ = server.SetReadDeadline(time.Now().Add(5 * time.Second))
+			if _, err := server.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+				t.Fatalf("server read %v, want EOF", err)
+			}
+
+			if _, err := server.Write([]byte("x")); err != nil {
+				t.Errorf("server couldn't write back: %v", err)
+			}
+		})
 	}
 }

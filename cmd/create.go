@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"cmp"
+	"os"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -58,6 +59,7 @@ routes to it.`,
 			}
 		}
 
+		spec = spec.WithDockerHost(os.Getenv("DOCKER_HOST"))
 		spec.Subnet = cmp.Or(createSubnet, spec.Subnet)
 		spec.MTU = cmp.Or(createMTU, spec.MTU)
 

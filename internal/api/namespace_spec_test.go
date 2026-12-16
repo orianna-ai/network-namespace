@@ -101,9 +101,32 @@ func TestDockerDefaults(t *testing.T) {
 	}.WithDefaults().
 		Docker()
 
-	if docker.ExternalAddress != DefaultDockerExternalAddress ||
-		docker.InternalPort != DefaultDockerInternalPort {
-		t.Errorf("Docker() = %+v, want the default address and port", docker)
+	if docker.DockerHost != DefaultDockerHost || docker.InternalPort != DefaultDockerInternalPort {
+		t.Errorf("Docker() = %+v, want the default Docker host and port", docker)
+	}
+}
+
+// TestWithDockerHost checks that routes to Docker that name no Docker daemon get the caller's
+// DOCKER_HOST, and that the others keep theirs.
+func TestWithDockerHost(t *testing.T) {
+	tests := []struct {
+		name  string
+		route string
+		want  string
+	}{
+		{"none named", "to-docker", "tcp://localhost:2375"},
+		{"one named", "to-docker --docker-host unix:///run/d.sock", "unix:///run/d.sock"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			spec := NamespaceSpec{Routes: []Route{route(t, test.route)}}
+
+			got := spec.WithDockerHost("tcp://localhost:2375").Docker()
+			if got.DockerHost != test.want {
+				t.Errorf("docker_host = %q, want %q", got.DockerHost, test.want)
+			}
+		})
 	}
 }
 

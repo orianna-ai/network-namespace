@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
@@ -72,8 +73,8 @@ type Proxy struct {
 	// Address is the namespace's own address on the host, where its containers publish ports.
 	Address netip.Addr
 
-	// Upstream is the Docker daemon, as host:port.
-	Upstream string
+	// DockerHost is the Docker daemon, as DOCKER_HOST names one: unix:///PATH or tcp://HOST:PORT.
+	DockerHost string
 
 	// Outbound carries the ports of the namespace's containers to localhost inside. It outlives
 	// the proxy, so a proxy that replaces this one keeps the forwards it made.
@@ -90,6 +91,12 @@ type Proxy struct {
 
 	// watching is done when watchEvents has returned.
 	watching sync.WaitGroup
+
+	// transportOnce makes transport once.
+	transportOnce sync.Once
+
+	// transport carries requests to the Docker daemon.
+	transport *http.Transport
 }
 
 // Start serves the Docker API on `listener` until the proxy is closed. It forwards the ports of the
@@ -98,7 +105,8 @@ func (p *Proxy) Start(listener net.Listener) {
 	p.listener = listener
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 
-	reverse := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: p.Upstream})
+	reverse := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: daemonHost})
+	reverse.Transport = p.daemonTransport()
 	reverse.FlushInterval = -1
 	reverse.ModifyResponse = p.afterStart
 
@@ -172,9 +180,38 @@ func (p *Proxy) Close() {
 	p.watching.Wait()
 }
 
-// upstreamClient makes the proxy's own calls to the Docker daemon, so one that hangs can't hold up
+// daemonHost is the host in the URLs of requests to the Docker daemon, which its transport
+// ignores.
+const daemonHost = "docker"
+
+// daemonTimeout bounds the proxy's own calls to the Docker daemon, so one that hangs can't hold up
 // a container's start forever.
-var upstreamClient = &http.Client{Timeout: 30 * time.Second}
+const daemonTimeout = 30 * time.Second
+
+// daemonTransport carries requests to the Docker daemon at DockerHost.
+func (p *Proxy) daemonTransport() *http.Transport {
+	p.transportOnce.Do(func() {
+		p.transport = &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return p.dial(ctx)
+			},
+		}
+	})
+
+	return p.transport
+}
+
+// dial connects to the Docker daemon at DockerHost.
+func (p *Proxy) dial(ctx context.Context) (net.Conn, error) {
+	network, address, err := api.ParseDockerHost(p.DockerHost)
+	if err != nil {
+		return nil, err
+	}
+
+	var dialer net.Dialer
+
+	return dialer.DialContext(ctx, network, address)
+}
 
 // get calls the Docker daemon's GET `path`, and decodes its JSON answer into `v`.
 func (p *Proxy) get(path string, v any) error {

@@ -337,6 +337,11 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 			route.FromHost, listening = &listening[0], listening[1:]
 		}
 
+		if route.ToDocker != nil {
+			running := d.dockerRoute
+			route.ToDocker = &running
+		}
+
 		routes[i] = route
 	}
 
