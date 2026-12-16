@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -372,14 +371,10 @@ func TestListAndDelete(t *testing.T) {
 		close(exited)
 	}()
 
-	if out, _ := c.run("list"); !strings.Contains(out, "web") {
-		t.Errorf("list = %q, want web in it", out)
-	}
-
 	var listed []api.Namespace
-	if out, _ := c.run("list", "-o", "json"); json.Unmarshal([]byte(out), &listed) != nil ||
+	if out, _ := c.run("list"); json.Unmarshal([]byte(out), &listed) != nil ||
 		len(listed) != 1 || listed[0].Name != "web" || listed[0].Status == nil {
-		t.Errorf("list -o json = %q, want web with its status", out)
+		t.Errorf("list = %q, want web with its status", out)
 	}
 
 	if _, code := c.run("delete", "web"); code != 0 {
@@ -581,8 +576,8 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	}
 }
 
-// TestListBrokenNamespace checks that list shows a namespace that doesn't answer as "?", and lists
-// the others.
+// TestListBrokenNamespace checks that list shows a namespace that doesn't answer with an error,
+// says why on stderr, and lists the others.
 func TestListBrokenNamespace(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fine")
@@ -609,37 +604,26 @@ func TestListBrokenNamespace(t *testing.T) {
 		}
 	}()
 
-	out, stderr, code := c.runWithStderr("list")
-	if code != 0 || !regexp.MustCompile(`(?m)^broken +\? +\? +\?$`).MatchString(out) ||
-		!strings.Contains(out, "fine ") || !strings.Contains(stderr, "broken:") {
-		t.Errorf("list exited %d: %q, %q; want broken as ? and fine", code, out, stderr)
-	}
-
 	var listed []struct {
 		Name  string `json:"name"`
 		Error string `json:"error"`
 	}
 
-	out, _ = c.run("list", "-o", "json")
-	if json.Unmarshal([]byte(out), &listed) != nil || len(listed) != 2 ||
+	out, stderr, code := c.runWithStderr("list")
+	if code != 0 || json.Unmarshal([]byte(out), &listed) != nil || len(listed) != 2 ||
 		listed[0].Name != "broken" || listed[0].Error == "" ||
-		listed[1].Name != "fine" || listed[1].Error != "" {
-		t.Errorf("list -o json = %q, want broken with an error, then fine", out)
+		listed[1].Name != "fine" || listed[1].Error != "" ||
+		!strings.Contains(stderr, "broken:") {
+		t.Errorf("list exited %d: %q, %q; want broken with an error, then fine", code, out, stderr)
 	}
 }
 
-// TestListOutputs checks that list prints [] as JSON with nothing running, and refuses other
-// outputs.
-func TestListOutputs(t *testing.T) {
+// TestListNothingRunning checks that list prints [] when no namespace is running.
+func TestListNothingRunning(t *testing.T) {
 	c := newCLI(t)
 
-	if out, code := c.run("list", "-o", "json"); code != 0 || out != "[]\n" {
-		t.Errorf("list -o json with nothing running exited %d: %q, want []", code, out)
-	}
-
-	if _, stderr, code := c.runWithStderr("list", "-o", "yaml"); code != 125 ||
-		!strings.Contains(stderr, "table or json") {
-		t.Errorf("list -o yaml exited %d: %q", code, stderr)
+	if out, code := c.run("list"); code != 0 || out != "[]\n" {
+		t.Errorf("list with nothing running exited %d: %q, want []", code, out)
 	}
 }
 

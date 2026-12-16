@@ -19,7 +19,7 @@ network-namespace exec web -- npm test   # exits with the command's status
 network-namespace route web to-host --internal-port 5432 --external-port 15432
 network-namespace route web to-internet --remove
 network-namespace get web                # the namespace as JSON
-network-namespace list
+network-namespace list                   # the namespaces running, as JSON
 network-namespace delete web             # ends everything in it
 ```
 
@@ -45,7 +45,7 @@ network-namespace exec b -- npm run dev &
 | `route NAME -f FILE [--overwrite]` | Adds a file's routes to it, or replaces its routes with them |
 | `exec NAME [--] COMMAND...` | Runs a command in it, on exec's stdio, directory and environment |
 | `get NAME` | Prints it as JSON |
-| `list [-o json]` | Lists the running namespaces, as a table or a JSON array of what `get` prints |
+| `list` | Prints the running namespaces as a JSON array of what `get` prints |
 | `delete NAME...` | Ends every command in each namespace, and the namespace |
 
 A `NAME` is up to 63 letters, digits, `.`, `_` and `-`, starting with a letter or digit, such as
@@ -60,7 +60,7 @@ and 126 if it couldn't be run. If `exec` itself fails, as when the namespace isn
 ## Routes
 
 `route` takes a route's kind, then its fields as flags. Each kind and flag is the JSON's name, with
-`-` for `_`, and `get` and `list` write routes the same way:
+`-` for `_`:
 
 | Kind | Fields | Lets |
 |---|---|---|
@@ -123,10 +123,26 @@ ignoring `status`:
 {
   "name": "web",
   "routes": [
-    {"from_host": {"external_port": 32001, "internal_port": 3000}},
-    {"to_internet": {}},
-    {"to_host": {"internal_port": 5432, "external_port": 15432}},
-    {"to_docker": {"external_ip": "127.0.0.2"}}
+    {
+      "from_host": {
+        "external_port": 32001,
+        "internal_port": 3000
+      }
+    },
+    {
+      "to_internet": {}
+    },
+    {
+      "to_host": {
+        "internal_port": 5432,
+        "external_port": 15432
+      }
+    },
+    {
+      "to_docker": {
+        "external_ip": "127.0.0.2"
+      }
+    }
   ],
   "subnet": "192.168.127.0/24",
   "mtu": 65520,
@@ -135,11 +151,19 @@ ignoring `status`:
     "address": "192.168.127.2",
     "gateway": "192.168.127.1",
     "routes": [
-      {"from_host": {"external_ip": "127.0.0.1", "external_port": 32001, "internal_port": 3000}},
+      {
+        "from_host": {
+          "external_ip": "127.0.0.1",
+          "external_port": 32001,
+          "internal_port": 3000
+        }
+      },
       …
     ],
     "dir": "/home/me/.network-namespace/namespace/web",
-    "listening_ports": [3000]
+    "listening_ports": [
+      3000
+    ]
   }
 }
 ```
@@ -154,7 +178,13 @@ inbound routes listen on, `status.dir` the namespace's folder, which holds its l
 ## Docker
 
 ```json
-{"to_docker": {"internal_port": 2375, "external_address": "127.0.0.1:2375", "external_ip": "127.0.0.2"}}
+{
+  "to_docker": {
+    "internal_port": 2375,
+    "external_address": "127.0.0.1:2375",
+    "external_ip": "127.0.0.2"
+  }
+}
 ```
 
 `to_docker` serves the Docker API on `localhost:internal_port` inside (2375 by default) and sets
@@ -221,7 +251,7 @@ the namespace appends to. Sockets are bound and dialled through `/proc/self/fd`,
 doesn't hit Linux's 107-byte limit on socket paths. `create` locks `lock` while it checks whether
 the namespace runs and starts it, so concurrent creates start it once. Sockets left behind by a
 namespace that stopped are removed the next time `list` finds them. The API times out after 30
-seconds, and `list` shows a namespace that doesn't answer as `?`.
+seconds, and `list` shows a namespace that doesn't answer with an `error`.
 
 ## Requirements
 
