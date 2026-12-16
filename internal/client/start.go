@@ -42,7 +42,7 @@ func Create(
 	change := New(root, name).AddRoutes
 
 	namespace, err := change(ctx, spec)
-	if !errors.Is(err, errNotRunning) {
+	if !errors.Is(err, ErrNotRunning) {
 		return namespace, err
 	}
 
@@ -53,7 +53,7 @@ func Create(
 	defer unlock()
 
 	namespace, err = change(ctx, spec)
-	if !errors.Is(err, errNotRunning) {
+	if !errors.Is(err, ErrNotRunning) {
 		return namespace, err
 	}
 
@@ -87,7 +87,7 @@ func start(
 	}
 
 	namespace, err := New(root, name).Get(ctx)
-	if errors.Is(err, errNotRunning) {
+	if errors.Is(err, ErrNotRunning) {
 		why := readFrom(logPath, logStart)
 		return api.Namespace{}, fmt.Errorf("%s failed to start: %s", name, why)
 	}

@@ -201,14 +201,14 @@ func decodeReply(response *http.Response, result any) error {
 	return json.NewDecoder(response.Body).Decode(result)
 }
 
-// errNotRunning is returned when no namespace of the name is running.
-var errNotRunning = errors.New("no namespace of that name is running")
+// ErrNotRunning is the error a call returns, wrapped, when no namespace of the name is running.
+var ErrNotRunning = errors.New("no namespace of that name is running")
 
-// notRunning returns errNotRunning for a dial error that means nothing serves the namespace.
+// notRunning wraps ErrNotRunning for a dial error that means nothing serves the namespace.
 func notRunning(name string, err error) error {
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.ENOENT) {
-		return fmt.Errorf("%s: %w", name, errNotRunning)
+		return fmt.Errorf("%s: %w", name, ErrNotRunning)
 	}
 
 	return err
