@@ -181,6 +181,7 @@ func (d *Daemon) Get() api.Namespace {
 			Address:        d.address.String(),
 			Gateway:        d.gateway.String(),
 			Routes:         routes,
+			Dir:            paths.Dir(d.dir, d.name),
 			ListeningPorts: d.listening(),
 		},
 	}

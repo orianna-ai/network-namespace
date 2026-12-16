@@ -17,7 +17,7 @@ func TestCheckSocketLengths(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		err := CheckSocketLengths(test.root, "web")
+		err := CheckSocketLengths(Dir(test.root, "web"))
 		if (err == nil) != test.ok {
 			t.Errorf("%s: %v, want ok %v", test.name, err, test.ok)
 		}
@@ -30,9 +30,9 @@ func TestDir(t *testing.T) {
 	seen := map[string]bool{}
 
 	for _, name := range []string{"x", "x.exec"} {
+		dir := Dir("/d", name)
 		for _, path := range []string{
-			APISocket("/d", name), ExecSocket("/d", name), Log("/d", name), Lock("/d", name),
-			NameFile("/d", name),
+			APISocket(dir), ExecSocket(dir), Log(dir), Lock(dir), NameFile(dir),
 		} {
 			if seen[path] {
 				t.Errorf("%s is used twice", path)

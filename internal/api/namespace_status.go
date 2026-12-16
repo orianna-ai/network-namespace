@@ -15,6 +15,9 @@ type NamespaceStatus struct {
 	// listen on.
 	Routes []Route `json:"routes"`
 
+	// Dir is the namespace's folder on the host, which holds its sockets, its lock and its log.
+	Dir string `json:"dir"`
+
 	// ListeningPorts are the ports commands inside listen on.
 	ListeningPorts []uint16 `json:"listening_ports"`
 }
