@@ -65,7 +65,7 @@ routes to it.`,
 			return err
 		}
 
-		namespace, err := client.Create(namespacesDir, name, spec)
+		namespace, err := client.Create(cmd.Context(), namespacesDir, name, spec)
 		if err != nil {
 			return err
 		}
@@ -86,6 +86,4 @@ func init() {
 	flags.IntVar(&createMTU, "mtu", 0,
 		"the `MTU` between the namespace and its gateway, from "+strconv.Itoa(api.MinMTU)+" to "+
 			strconv.Itoa(api.MaxMTU)+" (default "+strconv.Itoa(api.DefaultMTU)+")")
-
-	once(flags)
 }

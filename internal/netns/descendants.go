@@ -66,12 +66,12 @@ func parentOf(proc string, pid int) (int, bool, error) {
 		return 0, false, err
 	}
 
-	end := bytes.LastIndexByte(stat, ')')
-	if end < 0 {
+	_, after, found := bytes.CutLast(stat, []byte(")"))
+	if !found {
 		return 0, false, errors.New("no command name")
 	}
 
-	fields := bytes.Fields(stat[end+1:])
+	fields := bytes.Fields(after)
 	if len(fields) < 2 {
 		return 0, false, fmt.Errorf("stat of %d is too short", pid)
 	}

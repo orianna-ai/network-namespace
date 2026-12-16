@@ -325,20 +325,20 @@ func equalBy[T any](a, b *T, equal func(T, T) bool) bool {
 	return a == b || a != nil && b != nil && equal(*a, *b)
 }
 
-// Clash reports whether `a` and `b` can't both be routes: two inbound routes listening on the same
-// host port and address, or two routes to Docker. An inbound route with host port 0 clashes with
-// none.
-func Clash(a, b Route) bool {
-	if a.ToDocker != nil && b.ToDocker != nil {
+// Clashes reports whether `r` and `other` can't both be routes: two inbound routes listening on
+// the same host port and address, or two routes to Docker. An inbound route with host port 0
+// clashes with none.
+func (r Route) Clashes(other Route) bool {
+	if r.ToDocker != nil && other.ToDocker != nil {
 		return true
 	}
 
-	if a.FromHost == nil || b.FromHost == nil || a.FromHost.ExternalPort == 0 ||
-		a.FromHost.ExternalPort != b.FromHost.ExternalPort {
+	if r.FromHost == nil || other.FromHost == nil || r.FromHost.ExternalPort == 0 ||
+		r.FromHost.ExternalPort != other.FromHost.ExternalPort {
 		return false
 	}
 
-	ipA, ipB := a.FromHost.hostIP(), b.FromHost.hostIP()
+	ipA, ipB := r.FromHost.hostIP(), other.FromHost.hostIP()
 
 	return ipA == ipB || ipA.IsUnspecified() || ipB.IsUnspecified()
 }

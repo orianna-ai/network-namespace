@@ -14,8 +14,9 @@ import (
 var deleteCmd = &cobra.Command{
 	Use:   "delete NAME...",
 	Short: "Delete network namespaces, and end everything in them",
-	Long: `Delete each NAME: end every command running in it, close its routes, and wait
-until it has stopped. A name that isn't running is an error, reported after the others are
+	Long: `Delete each NAME: end every command running in it, close its routes, remove
+the containers, volumes and networks created through its route to Docker, and wait until it has
+stopped. A name that isn't running is an error, reported after the others are
 deleted. A name given twice is deleted once.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace delete web
@@ -32,7 +33,7 @@ deleted. A name given twice is deleted once.`,
 
 		for i, name := range args {
 			if !slices.Contains(args[:i], name) {
-				errs = append(errs, client.New(namespacesDir, name).Delete())
+				errs = append(errs, client.New(namespacesDir, name).Delete(cmd.Context()))
 			}
 		}
 

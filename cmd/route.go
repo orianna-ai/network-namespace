@@ -9,18 +9,27 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
-// routeFields are the flags that set a route's fields, by name.
-var routeFields = map[string]string{
-	"external-ip":      "the host `IP` from-host listens on, or Docker publishes on",
-	"external-port":    "the host `PORT`",
-	"internal-port":    "the `PORT` inside the namespace",
-	"external-address": "to-docker's Docker daemon, as `HOST:PORT` (default 127.0.0.1:2375)",
+// routeField is a flag that sets a field of a route.
+type routeField struct {
+	// name is the flag's name, without its dashes.
+	name string
+
+	// usage is the flag's help.
+	usage string
 }
 
-// routeListFields are the flags that add to a route's list fields, by name. Each can be given more
-// than once.
-var routeListFields = map[string]string{
-	"exclude-cidr": "an address range, as a `CIDR` or an IP, that to-internet doesn't reach",
+// routeFields are the flags that set a route's fields, in the order help lists them.
+var routeFields = []routeField{
+	{"external-ip", "the host `IP` from-host listens on, or Docker publishes on"},
+	{"external-port", "the host `PORT`"},
+	{"internal-port", "the `PORT` inside the namespace"},
+	{"external-address", "to-docker's Docker daemon, as `HOST:PORT` (default 127.0.0.1:2375)"},
+}
+
+// routeListFields are the flags that add to a route's list fields, which can be given more than
+// once.
+var routeListFields = []routeField{
+	{"exclude-cidr", "an address range, as a `CIDR` or an IP, that to-internet doesn't reach"},
 }
 
 var (
@@ -74,7 +83,19 @@ from-host route on a host port something else uses is an error, and changes noth
 --remove with no fields removes every route of the kind. A from-host route whose host port was
 picked matches that port too. It's an error if no route matches.
 
-Ports are from 1 to 65535: leave a port's flag out for any port, or a free one.`,
+Ports are from 1 to 65535: leave a port's flag out for any port, or a free one.
+
+Inbound routes that stay keep their host ports and connections, and removed ones close theirs.
+Outbound changes apply to new connections; UDP flows last up to 10 minutes. Refused connections
+fail at once, and are logged to the namespace's log once a minute for each destination.
+
+The route to Docker passes requests to the host's daemon, except that: containers, volumes and
+networks created inside are labelled network-namespace.name=NAME, and delete removes them; TCP
+ports containers publish on a wildcard or loopback address, or with -P, are published on
+--external-ip instead and reach localhost inside; publishing on another address, --network host,
+another container's network and swarm services are refused. A namespace has at most one route to
+Docker, and locks its --external-ip while it uses it. Ports of its running containers stay
+forwarded across restarts of the containers and of the daemon.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web to-internet
@@ -109,6 +130,26 @@ Ports are from 1 to 65535: leave a port's flag out for any port, or a free one.`
 	},
 }
 
+func init() {
+	rootCmd.AddCommand(routeCmd)
+
+	flags := routeCmd.Flags()
+	for _, field := range routeFields {
+		flags.String(field.name, "", field.usage)
+	}
+
+	for _, field := range routeListFields {
+		flags.StringArray(field.name, nil, field.usage)
+	}
+
+	flags.BoolVar(&routeRemove, "remove", false,
+		"remove the routes of the kind that have every field given, instead of adding one")
+	flags.StringVarP(&routeFile, "filename", "f", "",
+		"a namespace as JSON in `FILE`, or - for stdin")
+	flags.BoolVar(&routeOverwrite, "overwrite", false,
+		"replace the namespace's routes with -f's, instead of adding them")
+}
+
 // routeOne adds the route KIND [--FIELD VALUE]... to the namespace, or removes the routes it
 // matches.
 func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
@@ -123,10 +164,10 @@ func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
 
 	c := client.New(namespacesDir, args[0])
 	if routeRemove {
-		return c.RemoveRoutes(route)
+		return c.RemoveRoutes(cmd.Context(), route)
 	}
 
-	return c.Add(api.NamespaceSpec{Routes: []api.Route{route}})
+	return c.Add(cmd.Context(), api.NamespaceSpec{Routes: []api.Route{route}})
 }
 
 // routeFromFile adds -f's routes to the namespace, or replaces its routes with them.
@@ -142,50 +183,28 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 
 	c := client.New(namespacesDir, args[0])
 	if routeOverwrite {
-		return c.Update(spec)
+		return c.Update(cmd.Context(), spec)
 	}
 
-	return c.Add(spec)
+	return c.Add(cmd.Context(), spec)
 }
 
 // changedFields are the field flags given on the command line, as --name VALUE pairs.
 func changedFields(cmd *cobra.Command) []string {
 	var args []string
 
-	for name := range routeFields {
-		if flag := cmd.Flags().Lookup(name); flag.Changed {
-			args = append(args, "--"+name, flag.Value.String())
+	for _, field := range routeFields {
+		if flag := cmd.Flags().Lookup(field.name); flag.Changed {
+			args = append(args, "--"+field.name, flag.Value.String())
 		}
 	}
 
-	for name := range routeListFields {
-		values, _ := cmd.Flags().GetStringArray(name)
+	for _, field := range routeListFields {
+		values, _ := cmd.Flags().GetStringArray(field.name)
 		for _, value := range values {
-			args = append(args, "--"+name, value)
+			args = append(args, "--"+field.name, value)
 		}
 	}
 
 	return args
-}
-
-func init() {
-	rootCmd.AddCommand(routeCmd)
-
-	flags := routeCmd.Flags()
-	for name, usage := range routeFields {
-		flags.String(name, "", usage)
-	}
-
-	for name, usage := range routeListFields {
-		flags.StringArray(name, nil, usage)
-	}
-
-	flags.BoolVar(&routeRemove, "remove", false,
-		"remove the routes of the kind that have every field given, instead of adding one")
-	flags.StringVarP(&routeFile, "filename", "f", "",
-		"a namespace as JSON in `FILE`, or - for stdin")
-	flags.BoolVar(&routeOverwrite, "overwrite", false,
-		"replace the namespace's routes with -f's, instead of adding them")
-
-	once(flags)
 }

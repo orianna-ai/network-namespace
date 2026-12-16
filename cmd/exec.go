@@ -43,7 +43,7 @@ names none, which a route to the host reaches.`,
 			return errors.New("give a command to run, as exec NAME -- COMMAND [ARG...]")
 		}
 
-		code, err := client.New(namespacesDir, name).Exec(command)
+		code, err := client.New(namespacesDir, name).Exec(cmd.Context(), command)
 
 		if startErr, ok := errors.AsType[*client.StartError](err); ok {
 			return &exitError{code: startErr.Code, err: err}

@@ -268,7 +268,7 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) Policy {
 
 // addresses parses each of `s` as an IP address.
 func addresses(s ...string) []netip.Addr {
-	var result []netip.Addr
+	result := make([]netip.Addr, 0, len(s))
 	for _, a := range s {
 		result = append(result, netip.MustParseAddr(a))
 	}

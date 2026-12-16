@@ -255,7 +255,7 @@ func (p *Process) Wait() int {
 }
 
 // Signal sends `sig` to the process's process group.
-func (p *Process) Signal(sig syscall.Signal) error {
+func (p *Process) Signal(sig unix.Signal) error {
 	_, _, err := p.n.call(request{Op: opSignal, PID: p.PID, Signal: int(sig)})
 	return err
 }
@@ -460,7 +460,7 @@ type helperError struct {
 	message string
 
 	// errno is the errno behind it, or 0.
-	errno syscall.Errno
+	errno unix.Errno
 }
 
 // Error is the helper's error message.

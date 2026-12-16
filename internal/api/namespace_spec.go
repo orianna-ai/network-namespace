@@ -92,7 +92,7 @@ func (s NamespaceSpec) Validate() error {
 		}
 
 		for j, other := range s.Routes[:i] {
-			if other.FromHost != nil && Clash(other, route) {
+			if other.FromHost != nil && other.Clashes(route) {
 				errs = append(errs, fmt.Errorf(
 					"routes %d, %s, and %d, %s, listen on the same host port: give one",
 					j, other, i, route,
@@ -190,7 +190,7 @@ func (s *NamespaceSpec) AddRoute(route Route) {
 		return
 	}
 
-	clashes := func(existing Route) bool { return Clash(existing, route) }
+	clashes := func(existing Route) bool { return existing.Clashes(route) }
 	if i := slices.IndexFunc(s.Routes, clashes); i >= 0 {
 		s.Routes[i] = route
 		return

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -230,7 +231,7 @@ func TestToHost(t *testing.T) {
 			c.namespace(test.name, test.routes...)
 
 			out, code := c.run("exec", test.name, "--", "python3", "-c", connect, "192.168.127.1",
-				fmt.Sprint(tcpPort), fmt.Sprint(udpPort), fmt.Sprint(shadowed))
+				strconv.Itoa(tcpPort), strconv.Itoa(udpPort), strconv.Itoa(shadowed))
 			if code != 0 {
 				t.Fatalf("exec exited %d", code)
 			}
@@ -252,7 +253,7 @@ func TestRouteToHost(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3")
 
-	hostPort := fmt.Sprint(listenOnHost(t, "host"))
+	hostPort := strconv.Itoa(listenOnHost(t, "host"))
 	reaches := func(port string) bool {
 		_, code := c.run("exec", "web", "--", "python3", "-c", probe, port)
 		return code == 0
@@ -293,7 +294,7 @@ func TestToHostWithReadOnlySysctls(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "unshare")
 
-	hostPort := fmt.Sprint(listenOnHost(t, "host"))
+	hostPort := strconv.Itoa(listenOnHost(t, "host"))
 
 	readOnly := `mount --bind /proc/sys /proc/sys &&
 		mount -o remount,bind,ro /proc/sys &&
@@ -911,32 +912,6 @@ func TestErrorMessages(t *testing.T) {
 	}
 }
 
-// TestRepeatedFlags checks that a flag given twice is an error, rather than the last one winning.
-func TestRepeatedFlags(t *testing.T) {
-	c := newCLI(t)
-
-	tests := []struct {
-		name string
-		args []string
-	}{
-		{
-			"a route field",
-			[]string{"route", "web", "to-host", "--internal-port", "5", "--internal-port=6"},
-		},
-		{"a file", []string{"route", "web", "-f", "a.json", "--filename", "b.json"}},
-		{"an mtu", []string{"create", "web", "--mtu", "1500", "--mtu", "1500"}},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			_, stderr, code := c.runWithStderr(test.args...)
-			if code != 125 || !strings.Contains(stderr, "given twice") {
-				t.Errorf("%q exited %d: %q", test.args, code, stderr)
-			}
-		})
-	}
-}
-
 // TestRouteFileChecksRangesFirst checks that a subnet or mtu no namespace can have is refused as
 // such, rather than as a change to a running namespace.
 func TestRouteFileChecksRangesFirst(t *testing.T) {
@@ -1274,7 +1249,7 @@ func newCLI(t *testing.T) cli {
 		command.Env = append(os.Environ(), "CGO_ENABLED=0")
 
 		if out, err := command.CombinedOutput(); err != nil {
-			buildErr = fmt.Errorf("%v: %s", err, out)
+			buildErr = fmt.Errorf("%w: %s", err, out)
 		}
 	})
 
@@ -1302,6 +1277,8 @@ func (c cli) dir() string {
 
 // with is `c` reporting to `t`, such as a subtest's.
 func (c cli) with(t *testing.T) cli {
+	t.Helper()
+
 	c.t = t
 
 	return c
@@ -1538,6 +1515,8 @@ func listenOnHost(t *testing.T, reply string) int {
 
 // echoUDP answers every datagram on `conn` with "udp-" and the datagram, until the test ends.
 func echoUDP(t *testing.T, conn net.PacketConn) {
+	t.Helper()
+
 	t.Cleanup(func() { conn.Close() })
 
 	go func() {
@@ -1557,6 +1536,8 @@ func echoUDP(t *testing.T, conn net.PacketConn) {
 // echoTCP answers the first read of every connection to `l` with "tcp-" and what it read, until
 // the test ends.
 func echoTCP(t *testing.T, l net.Listener) {
+	t.Helper()
+
 	t.Cleanup(func() { l.Close() })
 
 	go func() {

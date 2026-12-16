@@ -11,7 +11,14 @@ formatters:
     generated: lax
 linters:
   enable:
+    - errorlint
+    - gocritic
     - lll
+    - modernize
+    - nilnil
+    - perfsprint
+    - prealloc
+    - thelper
     - wsl_v5
   settings:
     lll:
