@@ -79,7 +79,7 @@ type Daemon struct {
 	// mu guards the fields below it.
 	mu sync.Mutex
 
-	// spec is what the namespace is configured with.
+	// spec is what the namespace should be.
 	spec api.NamespaceSpec
 
 	// routes are the spec's routes as they run, with the host ports inbound routes listen on.

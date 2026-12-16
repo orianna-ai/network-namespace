@@ -355,9 +355,9 @@ func TestListAndDelete(t *testing.T) {
 	}
 }
 
-// TestConcurrentConfigure checks that configures and routes of one name at once all succeed,
+// TestConcurrentCreate checks that creates and routes of one name at once all succeed,
 // whether they create the namespace or add to it, and every route given is kept.
-func TestConcurrentConfigure(t *testing.T) {
+func TestConcurrentCreate(t *testing.T) {
 	c := newCLI(t)
 
 	for _, name := range []string{"created", "updated"} {
@@ -373,8 +373,8 @@ func TestConcurrentConfigure(t *testing.T) {
 			wg.Go(func() {
 				route := fmt.Sprintf("from-host --internal-port %d", 4000+i)
 
-				if _, code := c.run("configure", name); code != 0 {
-					t.Errorf("configure %s exited %d", name, code)
+				if _, code := c.run("create", name); code != 0 {
+					t.Errorf("create %s exited %d", name, code)
 				}
 
 				if out, code := c.route(name, route); code != 0 {
@@ -454,8 +454,8 @@ func TestLargeSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, code := c.run("configure", "large", "-f", file); code != 0 {
-		t.Fatalf("configure -f exited %d", code)
+	if _, code := c.run("create", "large", "-f", file); code != 0 {
+		t.Fatalf("create -f exited %d", code)
 	}
 
 	t.Cleanup(func() { _ = c.command("delete", "large").Run() })
@@ -586,7 +586,7 @@ func TestBadNamesAndPaths(t *testing.T) {
 
 	for _, name := range []string{"", "a\nb", "a\tb"} {
 		for _, args := range [][]string{
-			{"get", name}, {"delete", name}, {"exec", name, "true"}, {"configure", name},
+			{"get", name}, {"delete", name}, {"exec", name, "true"}, {"create", name},
 		} {
 			if _, stderr, code := c.runWithStderr(args...); code != 125 ||
 				!strings.Contains(stderr, "name") {
@@ -598,13 +598,13 @@ func TestBadNamesAndPaths(t *testing.T) {
 	long := cli{t: t, bin: c.bin, env: append(os.Environ(),
 		"HOME="+filepath.Join(c.home, strings.Repeat("d", 100)))}
 
-	if _, stderr, code := long.runWithStderr("configure", "web"); code != 125 ||
+	if _, stderr, code := long.runWithStderr("create", "web"); code != 125 ||
 		!strings.Contains(stderr, "Unix socket") {
-		t.Errorf("configure with a long HOME exited %d: %q", code, stderr)
+		t.Errorf("create with a long HOME exited %d: %q", code, stderr)
 	}
 }
 
-// TestErrorMessages checks that each error line is prefixed, and a failed configure -f says why.
+// TestErrorMessages checks that each error line is prefixed, and a failed create -f says why.
 func TestErrorMessages(t *testing.T) {
 	c := newCLI(t)
 
@@ -615,12 +615,12 @@ func TestErrorMessages(t *testing.T) {
 		}
 	}
 
-	command := c.command("configure", "empty", "-f", "-")
+	command := c.command("create", "empty", "-f", "-")
 	command.Stdin = bytes.NewReader(nil)
 
 	out, _ := command.CombinedOutput()
 	if !strings.Contains(string(out), "stdin is empty") {
-		t.Errorf("configure -f with nothing on stdin: %q", out)
+		t.Errorf("create -f with nothing on stdin: %q", out)
 	}
 }
 
@@ -731,9 +731,9 @@ func TestAnyName(t *testing.T) {
 
 	names := []string{"my app", "pr:123", "café", "../x", "-x", strings.Repeat("long", 50)}
 	for _, name := range names {
-		out, code := c.run("configure", "--", name)
+		out, code := c.run("create", "--", name)
 		if code != 0 || !strings.Contains(out, fmt.Sprintf(`"name": %q`, name)) {
-			t.Fatalf("configure -- %q exited %d: %s", name, code, out)
+			t.Fatalf("create -- %q exited %d: %s", name, code, out)
 		}
 
 		t.Cleanup(func() { _ = c.command("delete", "--", name).Run() })
@@ -809,6 +809,56 @@ func TestRouteRemove(t *testing.T) {
 	}
 }
 
+// TestRouteFile checks that route -f adds a file's routes, that --overwrite replaces the
+// namespace's routes with them, and that -f doesn't go with a KIND or --remove.
+func TestRouteFile(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("web", "to-host --internal-port 5432")
+
+	tests := []struct {
+		name  string
+		args  []string
+		stdin string
+		code  int
+		want  []string
+	}{
+		{
+			"adding", []string{"-f", "-"}, `{"routes": [{"to_internet": {}}]}`, 0,
+			[]string{"to_host", "to_internet"},
+		},
+		{
+			"overwriting", []string{"-f", "-", "--overwrite"},
+			`{"name": "web", "routes": [{"to_internet": {}}]}`, 0, []string{"to_internet"},
+		},
+		{"another name", []string{"-f", "-"}, `{"name": "api", "routes": []}`, 125, nil},
+		{"with a kind", []string{"to-internet", "-f", "-"}, `{"routes": []}`, 125, nil},
+		{"with --remove", []string{"-f", "-", "--remove"}, `{"routes": []}`, 125, nil},
+		{"--overwrite without -f", []string{"to-internet", "--overwrite"}, ``, 125, nil},
+	}
+
+	for _, test := range tests {
+		command := c.command(append([]string{"route", "web"}, test.args...)...)
+		command.Stdin = strings.NewReader(test.stdin)
+
+		out, _ := command.Output()
+		if code := command.ProcessState.ExitCode(); code != test.code {
+			t.Errorf("%s: exited %d, want %d", test.name, code, test.code)
+			continue
+		}
+
+		if test.code != 0 {
+			continue
+		}
+
+		for _, kind := range []string{"to_host", "to_internet"} {
+			got, want := strings.Contains(string(out), kind), slices.Contains(test.want, kind)
+			if got != want {
+				t.Errorf("%s: %s in %s is %v, want %v", test.name, kind, out, got, want)
+			}
+		}
+	}
+}
+
 // TestRouteNotRunning checks that route doesn't create a namespace, and says it isn't running.
 func TestRouteNotRunning(t *testing.T) {
 	c := newCLI(t)
@@ -866,7 +916,7 @@ func TestStartFailure(t *testing.T) {
 		port,
 	)
 
-	command := c.command("configure", "taken", "-f", "-")
+	command := c.command("create", "taken", "-f", "-")
 	command.Stdin = strings.NewReader(spec)
 
 	var stderrBuilder strings.Builder
@@ -877,7 +927,7 @@ func TestStartFailure(t *testing.T) {
 	stderr, code := stderrBuilder.String(), command.ProcessState.ExitCode()
 	if code != 125 || !strings.HasPrefix(stderr, "network-namespace: taken failed to start: ") ||
 		!strings.Contains(stderr, "address already in use") || strings.Count(stderr, "\n") != 1 {
-		t.Errorf("configure on a port in use exited %d: %q", code, stderr)
+		t.Errorf("create on a port in use exited %d: %q", code, stderr)
 	}
 }
 
@@ -925,7 +975,7 @@ func newCLI(t *testing.T) cli {
 	home := shortTempDir(t)
 	c := cli{t: t, bin: binary, home: home, env: append(os.Environ(), "HOME="+home)}
 
-	probe := c.command("configure", "probe")
+	probe := c.command("create", "probe")
 	if out, err := probe.CombinedOutput(); err != nil {
 		t.Skipf("can't create namespaces here: %v: %s", err, out)
 	}
@@ -1012,14 +1062,14 @@ func (c cli) start(args ...string) *exec.Cmd {
 	return command
 }
 
-// namespace configures the namespace `name`, adds each of `routes` to it, deletes it when the test
+// namespace creates the namespace `name`, adds each of `routes` to it, deletes it when the test
 // ends, and returns it as it prints last.
 func (c cli) namespace(name string, routes ...string) string {
 	c.t.Helper()
 
-	out, code := c.run("configure", name)
+	out, code := c.run("create", name)
 	if code != 0 {
-		c.t.Fatalf("configure %s exited %d", name, code)
+		c.t.Fatalf("create %s exited %d", name, code)
 	}
 
 	c.t.Cleanup(func() { _ = c.command("delete", name).Run() })

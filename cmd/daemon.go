@@ -14,7 +14,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/server"
 )
 
-// daemonCommand is the hidden command configure runs in the background: the namespace's daemon,
+// daemonCommand is the hidden command create runs in the background: the namespace's daemon,
 // which reads its spec as JSON on stdin and says on its status pipe whether it started.
 const daemonCommand = "__daemon"
 
@@ -53,12 +53,12 @@ func init() {
 	rootCmd.AddCommand(daemonCmd)
 }
 
-// statusFD is the daemon's end of the status pipe: configure passes it as the first extra file.
+// statusFD is the daemon's end of the status pipe: create passes it as the first extra file.
 // The daemon writes why it failed to start, or closes it once it serves its API.
 const statusFD = 3
 
 // statusPipe is the daemon's end of the status pipe. Nothing the daemon starts inherits it, or
-// configure wouldn't see it close.
+// create wouldn't see it close.
 func statusPipe() *os.File {
 	syscall.CloseOnExec(statusFD)
 	return os.NewFile(statusFD, "status")

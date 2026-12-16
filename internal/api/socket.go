@@ -26,7 +26,7 @@ func ExecSocketPath(dir, name string) string { return filepath.Join(Dir(dir, nam
 // LogPath is the namespace's log.
 func LogPath(dir, name string) string { return filepath.Join(Dir(dir, name), "log") }
 
-// LockPath is the file configure locks while it checks for the namespace and starts it.
+// LockPath is the file create locks while it checks for the namespace and starts it.
 func LockPath(dir, name string) string { return filepath.Join(Dir(dir, name), "lock") }
 
 // maxSocketPath is the longest path a Unix socket can have on Linux, without its trailing NUL.
