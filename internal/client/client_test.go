@@ -30,10 +30,10 @@ func TestDelete(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			path := paths.APISocket(root, "web")
+			root := paths.Root(t.TempDir())
+			path := root.Namespace("web").APISocket()
 
-			if err := os.MkdirAll(paths.NamespaceDir(root, "web"), 0o700); err != nil {
+			if err := os.MkdirAll(string(root.Namespace("web")), 0o700); err != nil {
 				t.Fatal(err)
 			}
 
@@ -66,7 +66,7 @@ func TestDelete(t *testing.T) {
 				t.Fatalf("Delete took %s", elapsed)
 			}
 
-			_, err := os.Stat(paths.NamespaceDir(root, "web"))
+			_, err := os.Stat(string(root.Namespace("web")))
 			if kept := err == nil; kept != test.restart {
 				t.Errorf("folder kept: %v, want %v", kept, test.restart)
 			}
@@ -103,9 +103,9 @@ func TestCallNamesAnotherVersion(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
+			root := paths.Root(t.TempDir())
 
-			if err := os.MkdirAll(paths.NamespaceDir(root, "web"), 0o700); err != nil {
+			if err := os.MkdirAll(string(root.Namespace("web")), 0o700); err != nil {
 				t.Fatal(err)
 			}
 
@@ -117,7 +117,7 @@ func TestCallNamesAnotherVersion(t *testing.T) {
 				_, _ = w.Write([]byte("not JSON"))
 			})
 
-			listener := listen(t, paths.APISocket(root, "web"))
+			listener := listen(t, root.Namespace("web").APISocket())
 			server := &http.Server{Handler: handler, ReadHeaderTimeout: time.Second}
 
 			go func() { _ = server.Serve(listener) }()

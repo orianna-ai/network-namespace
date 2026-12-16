@@ -4,7 +4,10 @@ package e2e
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
@@ -76,4 +79,119 @@ func dockerRoute(t *testing.T, c cli, name string) api.ToDocker {
 	t.Fatalf("%s has no route to Docker: %q", name, out)
 
 	return api.ToDocker{}
+}
+
+// TestDockerNamesPerNamespace runs one Compose project, with a fixed project name, container name,
+// network and volume, in two namespaces at once: each sees only its own, by the names the Compose
+// file gives, reaches its own container by that name in DNS, and takes down only its own.
+func TestDockerNamesPerNamespace(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+	needsCompose(t)
+
+	names := []string{"names-1", "names-2"}
+	dirs := map[string]string{}
+	compose := func(name string, args ...string) (string, error) {
+		command := c.command(append([]string{"exec", name, "--", "docker", "compose", "-p",
+			"shared"}, args...)...)
+		command.Dir = dirs[name]
+		out, err := command.CombinedOutput()
+
+		return string(out), err
+	}
+
+	for _, name := range names {
+		dirs[name] = namedComposeApp(t, name)
+		c.namespace(name, "to-docker")
+
+		if out, err := compose(name, "up", "-d", "--wait"); err != nil {
+			t.Fatalf("%s: compose up: %v: %s", name, err, out)
+		}
+	}
+
+	for _, name := range names {
+		checks := []struct {
+			args []string
+			want string
+		}{
+			{args: []string{"docker", "ps", "--format", "{{.Names}}"}, want: "db"},
+			{
+				args: []string{"docker", "volume", "ls", "--format", "{{.Name}}"},
+				want: "shared_data",
+			},
+			{args: []string{"docker", "exec", "db", "cat", "/www/index.html"}, want: name},
+			{
+				args: []string{"docker", "run", "--rm", "--network", "shared_default",
+					"busybox:1.36", "wget", "-qO-", "http://db/"},
+				want: name,
+			},
+		}
+
+		for _, check := range checks {
+			out, code := c.run(append([]string{"exec", name, "--"}, check.args...)...)
+			if code != 0 || strings.TrimSpace(out) != check.want {
+				t.Errorf("%s: %s = %q, want %q", name, strings.Join(check.args, " "), out,
+					check.want)
+			}
+		}
+	}
+
+	if out, err := compose(names[0], "down", "-v"); err != nil {
+		t.Fatalf("%s: compose down: %v: %s", names[0], err, out)
+	}
+
+	out, code := c.run("exec", names[1], "--", "python3", "-c", fetch, "http://127.0.0.1:5432/")
+	if code != 0 || strings.TrimSpace(out) != names[1] {
+		t.Errorf("%s answered %q after %s's compose down, want itself", names[1], out, names[0])
+	}
+
+	if _, code := c.run(append([]string{"delete"}, names...)...); code != 0 {
+		t.Fatal("delete failed")
+	}
+}
+
+// TestDockerHexNames checks that a container or volume whose name looks like a short ID can be
+// used by that name.
+func TestDockerHexNames(t *testing.T) {
+	c := newCLI(t)
+	needsCompose(t)
+	c.namespace("hex", "to-docker")
+
+	steps := [][]string{
+		{"docker", "run", "-d", "--name", "deadbeefcafe", "busybox:1.36", "sleep", "60"},
+		{"docker", "inspect", "-f", "{{.Name}}", "deadbeefcafe"},
+		{"docker", "rm", "-f", "deadbeefcafe"},
+		{"docker", "volume", "create", "cafebabe1234"},
+		{"docker", "volume", "inspect", "-f", "{{.Name}}", "cafebabe1234"},
+		{"docker", "volume", "rm", "cafebabe1234"},
+	}
+
+	for _, step := range steps {
+		if out, code := c.run(append([]string{"exec", "hex", "--"}, step...)...); code != 0 {
+			t.Errorf("%s: exited %d: %s", strings.Join(step, " "), code, out)
+		}
+	}
+
+	if _, code := c.run("delete", "hex"); code != 0 {
+		t.Fatal("delete failed")
+	}
+}
+
+// namedComposeApp writes a Compose project to a directory of its own, whose one service has the
+// container name db, publishes port 5432, keeps a volume called data, and answers with `reply`,
+// and returns the directory.
+func namedComposeApp(t *testing.T, reply string) string {
+	t.Helper()
+
+	dir := composeApp(t, reply)
+	compose := "services:\n  web:\n    image: busybox:1.36\n    container_name: db\n" +
+		"    command: httpd -f -p 80 -h /www\n" +
+		"    ports: [\"5432:80\"]\n    volumes: [\"./www:/www:ro\", \"data:/data\"]\n" +
+		"volumes:\n  data: {}\n"
+
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(compose), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	return dir
 }

@@ -14,24 +14,26 @@ import (
 func TestFormatRoutes(t *testing.T) {
 	tests := []struct {
 		name    string
-		routes  []api.Route
+		routes  map[string]api.Route
 		want    string
 		wantErr bool
 	}{
 		{name: "none", want: ""},
 		{
 			name:   "to the host on every port",
-			routes: []api.Route{{ToHost: &api.ToHost{}}},
+			routes: map[string]api.Route{"r": {ToHost: &api.ToHost{}}},
 			want:   "host 0 0\n",
 		},
 		{
-			name:   "to a host port",
-			routes: []api.Route{{ToHost: &api.ToHost{InternalPort: 5432, ExternalPort: 15432}}},
-			want:   "host 5432 15432\n",
+			name: "to a host port",
+			routes: map[string]api.Route{
+				"r": {ToHost: &api.ToHost{InternalPort: 5432, ExternalPort: 15432}},
+			},
+			want: "host 5432 15432\n",
 		},
 		{
 			name: "to the internet, blocking ranges",
-			routes: []api.Route{{ToInternet: &api.ToInternet{
+			routes: map[string]api.Route{"r": {ToInternet: &api.ToInternet{
 				ExternalPort: 443,
 				BlockedCIDRs: []string{"10.0.0.0/8", "192.0.2.7", "fe80::/10"},
 			}}},
@@ -39,12 +41,14 @@ func TestFormatRoutes(t *testing.T) {
 		},
 		{
 			name:   "from the host, which the library doesn't read",
-			routes: []api.Route{{FromHost: &api.FromHost{InternalPort: 3000}}},
+			routes: map[string]api.Route{"r": {FromHost: &api.FromHost{InternalPort: 3000}}},
 			want:   "",
 		},
 		{
-			name:    "a range that isn't one",
-			routes:  []api.Route{{ToInternet: &api.ToInternet{BlockedCIDRs: []string{"nope"}}}},
+			name: "a range that isn't one",
+			routes: map[string]api.Route{
+				"r": {ToInternet: &api.ToInternet{BlockedCIDRs: []string{"nope"}}},
+			},
 			wantErr: true,
 		},
 	}
@@ -75,7 +79,7 @@ func TestWriteRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := WriteRoutes(path, []api.Route{{ToHost: &api.ToHost{}}}); err != nil {
+	if err := WriteRoutes(path, map[string]api.Route{"host": {ToHost: &api.ToHost{}}}); err != nil {
 		t.Fatal(err)
 	}
 

@@ -30,15 +30,15 @@ func TestCheckSupported(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := checkSupported(api.NamespaceSpec{Routes: []api.Route{test.route}})
+			err := checkSupported(api.NamespaceSpec{Routes: map[string]api.Route{"r": test.route}})
 			if (err != nil) != test.wantErr {
 				t.Errorf("checkSupported: %v, want an error: %v", err, test.wantErr)
 			}
 		})
 	}
 
-	spec := api.NamespaceSpec{Routes: []api.Route{
-		{ToInternet: &api.ToInternet{BlockedDomains: []string{"x.example"}}},
+	spec := api.NamespaceSpec{Routes: map[string]api.Route{
+		"internet": {ToInternet: &api.ToInternet{BlockedDomains: []string{"x.example"}}},
 	}}
 	if err := checkSupported(spec); !errors.Is(err, ErrBlockedDomains) {
 		t.Errorf("blocking domains: %v, want %v", err, ErrBlockedDomains)

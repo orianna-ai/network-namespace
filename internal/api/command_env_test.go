@@ -24,17 +24,6 @@ func TestCommandEnv(t *testing.T) {
 			dockerPort: 2375,
 			want: []string{
 				"NETWORK_NAMESPACE=web",
-				"COMPOSE_PROJECT_NAME=web",
-				"DOCKER_HOST=tcp://127.0.0.1:2375",
-			},
-		},
-		{
-			name:       "a route to Docker, and a Compose project set",
-			env:        []string{"COMPOSE_PROJECT_NAME=mine"},
-			dockerPort: 2375,
-			want: []string{
-				"COMPOSE_PROJECT_NAME=mine",
-				"NETWORK_NAMESPACE=web",
 				"DOCKER_HOST=tcp://127.0.0.1:2375",
 			},
 		},
@@ -49,26 +38,6 @@ func TestCommandEnv(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := CommandEnv(test.env, "web", test.dockerPort); !slices.Equal(got, test.want) {
 				t.Errorf("CommandEnv = %q, want %q", got, test.want)
-			}
-		})
-	}
-}
-
-// TestComposeProjectName checks that a namespace's name becomes a Compose project name Compose
-// takes: lower case, with no dots.
-func TestComposeProjectName(t *testing.T) {
-	tests := []struct {
-		name string
-		want string
-	}{
-		{name: "web", want: "web"},
-		{name: "PR-1.web_2", want: "pr-1-web_2"},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := composeProjectName(test.name); got != test.want {
-				t.Errorf("composeProjectName(%q) = %q, want %q", test.name, got, test.want)
 			}
 		})
 	}

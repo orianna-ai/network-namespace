@@ -1,6 +1,8 @@
 package api
 
 import (
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -69,6 +71,103 @@ func TestNewRoute(t *testing.T) {
 	}
 }
 
+// TestDefaultName checks the name a route added without one gets, from its kind and port inside.
+func TestDefaultName(t *testing.T) {
+	tests := []struct {
+		name  string
+		route string
+		want  string
+	}{
+		{name: "from the host", route: "from-host --internal-port 3000", want: "from-host-3000"},
+		{
+			name:  "from a host port",
+			route: "from-host --external-port 8080 --internal-port 3000",
+			want:  "from-host-3000",
+		},
+		{name: "to the internet", route: "to-internet", want: "to-internet"},
+		{
+			name:  "to an internet port",
+			route: "to-internet --external-port 443",
+			want:  "to-internet-443",
+		},
+		{name: "to a host port", route: "to-host --internal-port 5432", want: "to-host-5432"},
+		{name: "to every host port", route: "to-host", want: "to-host"},
+		{name: "to Docker", route: "to-docker", want: "to-docker"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := route(t, test.route).DefaultName(); got != test.want {
+				t.Errorf("DefaultName() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// TestBlockingDefaults checks that a route to the internet from route's flags blocks the defaults
+// and the ranges it names, once added, but for the ranges it allows, of which a blocked range keeps
+// only the part outside.
+func TestBlockingDefaults(t *testing.T) {
+	tests := []struct {
+		name    string
+		route   string
+		allowed []string
+		add     []string
+		remove  []string
+	}{
+		{name: "nothing allowed", route: "to-internet"},
+		{
+			name:    "a whole default range",
+			route:   "to-internet",
+			allowed: []string{"10.0.0.0/8"},
+			remove:  []string{"10.0.0.0/8"},
+		},
+		{
+			name:    "part of a default range",
+			route:   "to-internet",
+			allowed: []string{"10.1.0.0/16"},
+			add: []string{
+				"10.0.0.0/16", "10.2.0.0/15", "10.4.0.0/14", "10.8.0.0/13", "10.16.0.0/12",
+				"10.32.0.0/11", "10.64.0.0/10", "10.128.0.0/9",
+			},
+			remove: []string{"10.0.0.0/8"},
+		},
+		{
+			name:    "a range that isn't blocked",
+			route:   "to-internet",
+			allowed: []string{"8.8.8.0/24"},
+		},
+		{
+			name:    "blocking and allowing together",
+			route:   "to-internet --blocked-cidr 34.118.224.0/20",
+			allowed: []string{"10.0.0.0/8", "34.118.230.0/24"},
+			add: []string{
+				"34.118.224.0/22", "34.118.228.0/23", "34.118.231.0/24", "34.118.232.0/21",
+			},
+			remove: []string{"10.0.0.0/8"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			allowed := make([]netip.Prefix, 0, len(test.allowed))
+			for _, cidr := range test.allowed {
+				allowed = append(allowed, netip.MustParsePrefix(cidr))
+			}
+
+			want := union(test.add, slices.DeleteFunc(slices.Clone(DefaultBlockedCIDRs),
+				func(cidr string) bool { return slices.Contains(test.remove, cidr) }))
+
+			added := route(t, test.route).BlockingDefaults(allowed).withDefaultBlocks()
+
+			got := added.ToInternet.BlockedCIDRs
+			if !slices.Equal(got, want) {
+				t.Errorf("blocked_cidrs = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestFromHostExternalIP checks that a from_host route's external_ip must be an IP address.
 func TestFromHostExternalIP(t *testing.T) {
 	tests := []struct {
@@ -88,7 +187,7 @@ func TestFromHostExternalIP(t *testing.T) {
 			route := Route{FromHost: &FromHost{ExternalIP: test.ip, InternalPort: 3000}}
 
 			got := ""
-			if err := (NamespaceSpec{Routes: []Route{route}}).Validate(); err != nil {
+			if err := (NamespaceSpec{Routes: map[string]Route{"r": route}}).Validate(); err != nil {
 				got = err.Error()
 			}
 
@@ -120,7 +219,9 @@ func TestDockerExternalIP(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			spec := NamespaceSpec{Routes: []Route{{ToDocker: &ToDocker{ExternalIP: test.ip}}}}
+			spec := NamespaceSpec{
+				Routes: map[string]Route{"r": {ToDocker: &ToDocker{ExternalIP: test.ip}}},
+			}
 			if err := spec.Validate(); (err == nil) != test.valid {
 				t.Errorf("external_ip %q: %v, want valid %v", test.ip, err, test.valid)
 			}
@@ -236,7 +337,8 @@ func TestInboundRoutesClash(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := NamespaceSpec{Routes: []Route{route(t, test.a), route(t, test.b)}}.Validate()
+			routes := map[string]Route{"a": route(t, test.a), "b": route(t, test.b)}
+			err := NamespaceSpec{Routes: routes}.Validate()
 
 			clash := err != nil && strings.Contains(err.Error(), "same host port")
 			if clash != test.clash {
@@ -277,11 +379,11 @@ func parseRoute(s string) (Route, error) {
 	return route, nil
 }
 
-// routeStrings writes each of `routes` as String does.
-func routeStrings(routes []Route) []string {
-	s := make([]string, 0, len(routes))
-	for _, route := range routes {
-		s = append(s, route.String())
+// routeStrings writes each of `routes` as String does, by name.
+func routeStrings(routes map[string]Route) map[string]string {
+	s := make(map[string]string, len(routes))
+	for name, route := range routes {
+		s[name] = route.String()
 	}
 
 	return s

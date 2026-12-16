@@ -15,11 +15,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
 // rootDir is ~/.network-namespace, which holds each namespace's folder and the IP locks. setRootDir
 // sets it before any command runs.
-var rootDir string
+var rootDir paths.Root
 
 // setRootDir sets rootDir from the user's home folder.
 func setRootDir(*cobra.Command, []string) error {
@@ -28,7 +29,7 @@ func setRootDir(*cobra.Command, []string) error {
 		return err
 	}
 
-	rootDir = filepath.Join(home, ".network-namespace")
+	rootDir = paths.Root(filepath.Join(home, ".network-namespace"))
 
 	return nil
 }
@@ -64,7 +65,7 @@ host's files and processes as the same user.
 
 A NAME is up to 63 letters, digits, '.', '_' and '-', starting with a letter or digit.
 
-create, replace, route and get print the namespace as JSON on stdout. Errors go to stderr, each line
+create, route and get print the namespace as JSON on stdout. Errors go to stderr, each line
 starting with "network-namespace: ".
 
 Exit status: exec exits with its command's status, or 128+N if signal N ended it. If the command

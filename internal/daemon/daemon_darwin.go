@@ -41,7 +41,7 @@ type Daemon struct {
 	name string
 
 	// root is the folder that holds every namespace, and the locks on their addresses.
-	root string
+	root paths.Root
 
 	// ip is the namespace's loopback alias, where its commands listen.
 	ip netip.Addr
@@ -70,8 +70,9 @@ type Daemon struct {
 	// spec is what the namespace should be.
 	spec api.NamespaceSpec
 
-	// routes are the spec's routes as they run, with the host ports inbound routes listen on.
-	routes []api.Route
+	// routes are the spec's routes as they run, by name, with the host ports inbound routes listen
+	// on.
+	routes map[string]api.Route
 
 	// docker serves the Docker API inside, or is nil without a route to Docker.
 	docker *dockerproxy.Proxy
@@ -82,7 +83,7 @@ type Daemon struct {
 
 // Start starts the namespace `name` in `root` as `spec` describes: it builds the library its
 // commands load, reserves a loopback alias, and applies the routes.
-func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
+func Start(root paths.Root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	spec = spec.WithDefaults()
 	if err := spec.Validate(); err != nil {
 		return nil, err
@@ -92,7 +93,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 		return nil, err
 	}
 
-	if err := makeDirs(root, name); err != nil {
+	if err := makeDirs(root.Namespace(name)); err != nil {
 		return nil, err
 	}
 
@@ -111,10 +112,10 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	}
 	d.inbound = tcpproxy.NewInbound(d)
 
-	killAll(paths.PIDsDir(root, name))
+	killAll(root.Namespace(name).PIDs())
 
 	d.spec = api.NamespaceSpec{Subnet: spec.Subnet, MTU: spec.MTU}
-	if err := d.Replace(spec); err != nil {
+	if err := d.replace(spec); err != nil {
 		d.Close()
 		return nil, err
 	}
@@ -122,14 +123,15 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	return d, nil
 }
 
-// makeDirs makes the namespace's folders, without the ports a namespace before it listened on.
-func makeDirs(root, name string) error {
-	if err := os.RemoveAll(paths.ListeningPortsDir(root, name)); err != nil {
+// makeDirs makes the namespace's folders in `dir`, without the ports a namespace before it
+// listened on.
+func makeDirs(dir paths.NamespaceDir) error {
+	if err := os.RemoveAll(dir.ListeningPorts()); err != nil {
 		return err
 	}
 
-	for _, dir := range []string{paths.PIDsDir(root, name), paths.ListeningPortsDir(root, name)} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	for _, sub := range []string{dir.PIDs(), dir.ListeningPorts()} {
+		if err := os.MkdirAll(sub, 0o700); err != nil {
 			return err
 		}
 	}
@@ -152,7 +154,7 @@ func (d *Daemon) Get() api.Namespace {
 			PID:            os.Getpid(),
 			IP:             d.ip.String(),
 			GatewayIP:      gatewayIP.String(),
-			Dir:            paths.NamespaceDir(d.root, d.name),
+			Dir:            string(d.root.Namespace(d.name)),
 			ListeningPorts: d.listening(),
 		},
 	}
@@ -161,7 +163,8 @@ func (d *Daemon) Get() api.Namespace {
 // listening lists the ports listening on localhost inside: those commands inside listen on, and
 // those the namespace's containers publish.
 func (d *Daemon) listening() []uint16 {
-	ports := append(listening(paths.ListeningPortsDir(d.root, d.name), d.ip), d.published.List()...)
+	ports := listening(d.root.Namespace(d.name).ListeningPorts(), d.ip)
+	ports = append(ports, d.published.List()...)
 	slices.Sort(ports)
 
 	return slices.Compact(ports)
@@ -179,13 +182,18 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	listening, err := d.inbound.Set(fromHost(spec.Routes))
+	names := spec.RouteNames()
+
+	listening, err := d.inbound.Set(fromHost(spec, names))
 	if err != nil {
 		return err
 	}
 
-	routes := make([]api.Route, len(spec.Routes))
-	for i, route := range spec.Routes {
+	routes := make(map[string]api.Route, len(names))
+
+	for _, name := range names {
+		route := spec.Routes[name]
+
 		if route.FromHost != nil {
 			route.FromHost, listening = &listening[0], listening[1:]
 		}
@@ -195,10 +203,10 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 			route.ToDocker = &running
 		}
 
-		routes[i] = route
+		routes[name] = route
 	}
 
-	if err := shim.WriteRoutes(paths.ShimRoutesFile(d.root, d.name), spec.Routes); err != nil {
+	if err := shim.WriteRoutes(d.root.Namespace(d.name).ShimRoutesFile(), spec.Routes); err != nil {
 		return err
 	}
 
@@ -218,12 +226,12 @@ func checkSupported(spec api.NamespaceSpec) error {
 	return nil
 }
 
-// fromHost are `routes`' routes from the host.
-func fromHost(routes []api.Route) []api.FromHost {
+// fromHost are `spec`'s routes from the host, in the order of `names`.
+func fromHost(spec api.NamespaceSpec, names []string) []api.FromHost {
 	var result []api.FromHost
 
-	for _, route := range routes {
-		if route.FromHost != nil {
+	for _, name := range names {
+		if route := spec.Routes[name]; route.FromHost != nil {
 			result = append(result, *route.FromHost)
 		}
 	}
@@ -263,8 +271,8 @@ func (d *Daemon) Close() {
 
 		d.mu.Unlock()
 
-		killAll(paths.PIDsDir(d.root, d.name))
-		_ = os.Remove(paths.ShimRoutesFile(d.root, d.name))
+		killAll(d.root.Namespace(d.name).PIDs())
+		_ = os.Remove(d.root.Namespace(d.name).ShimRoutesFile())
 		_ = d.ipLock.Close()
 
 		close(d.done)

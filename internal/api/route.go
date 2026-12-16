@@ -4,11 +4,15 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+
+	"go4.org/netipx"
 
 	"github.com/orianna-ai/network-namespace/internal/dnsfilter"
 )
@@ -160,19 +164,51 @@ func (r Route) withDefaultBlocks() Route {
 	return r
 }
 
-// AlsoBlockingDefaults is `r`, if it's a route to the internet that names ranges, blocking
-// DefaultBlockedCIDRs as well, as route's --blocked-cidr flags add to them. JSON's blocked_cidrs
-// is the whole list.
-func (r Route) AlsoBlockingDefaults() Route {
-	if r.ToInternet == nil || len(r.ToInternet.BlockedCIDRs) == 0 {
+// BlockingDefaults is `r`, if it's a route to the internet, blocking DefaultBlockedCIDRs and the
+// ranges it names, but for the ranges in `allowed`, as route's --blocked-cidr and --allowed-cidr
+// flags give them. A blocked range partly allowed is cut down to the part that isn't. A route that
+// names no ranges and allows none is left to block DefaultBlockedCIDRs when it's added. JSON's
+// blocked_cidrs is the whole list.
+func (r Route) BlockingDefaults(allowed []netip.Prefix) Route {
+	if r.ToInternet == nil || len(r.ToInternet.BlockedCIDRs) == 0 && len(allowed) == 0 {
 		return r
 	}
 
+	blocked := []string{}
+
+	for _, cidr := range union(DefaultBlockedCIDRs, r.ToInternet.BlockedCIDRs) {
+		for _, prefix := range without(cidr, allowed) {
+			blocked = append(blocked, prefix.String())
+		}
+	}
+
 	to := *r.ToInternet
-	to.BlockedCIDRs = union(DefaultBlockedCIDRs, to.BlockedCIDRs)
+	to.BlockedCIDRs = union(blocked, nil)
+
+	if to.BlockedCIDRs == nil {
+		to.BlockedCIDRs = []string{}
+	}
+
 	r.ToInternet = &to
 
 	return r
+}
+
+// without is the range `cidr`, which parses, as the fewest ranges that leave out those in
+// `allowed`.
+func without(cidr string, allowed []netip.Prefix) []netip.Prefix {
+	var builder netipx.IPSetBuilder
+
+	prefix, _ := ParseCIDR(cidr)
+	builder.AddPrefix(prefix)
+
+	for _, a := range allowed {
+		builder.RemovePrefix(a)
+	}
+
+	set, _ := builder.IPSet()
+
+	return set.Prefixes()
 }
 
 // ParseCIDR parses `cidr`, an address range as 10.0.0.0/8, or a bare IP as a range of one address.
@@ -227,8 +263,8 @@ type ToDocker struct {
 	InternalPort uint16 `json:"internal_port,omitempty"`
 
 	// DockerHost is the Docker daemon requests pass through to, written as DOCKER_HOST is:
-	// unix:///var/run/docker.sock or tcp://127.0.0.1:2375. If empty, route, create and replace use
-	// their own DOCKER_HOST, or DefaultDockerHost without one.
+	// unix:///var/run/docker.sock or tcp://127.0.0.1:2375. If empty, route uses
+	// its own DOCKER_HOST, or DefaultDockerHost without one.
 	DockerHost string `json:"docker_host,omitempty"`
 
 	// ExternalIP is the host loopback address containers publish their ports on. If empty, the
@@ -381,6 +417,42 @@ func (r Route) validate() error {
 	}
 }
 
+// DefaultName is the name a route added without one gets: its kind, and the port it's for if it
+// has one. That's from-host-3000 for the port inside, to-host-5432 for the port inside, or to-host
+// for every port, to-internet-443 for the port outside, or to-internet for every port, and
+// to-docker, as a namespace has one.
+func (r Route) DefaultName() string {
+	var port uint16
+
+	switch {
+	case r.FromHost != nil:
+		port = r.FromHost.InternalPort
+	case r.ToHost != nil:
+		port = r.ToHost.InternalPort
+	case r.ToInternet != nil:
+		port = r.ToInternet.ExternalPort
+	}
+
+	if port == 0 {
+		return commandKind(r.Kind())
+	}
+
+	return fmt.Sprintf("%s-%d", commandKind(r.Kind()), port)
+}
+
+// CheckClash refuses `route` as `name` if it would clash with one of `routes` of another name,
+// and names that route, the first by name if several would.
+func CheckClash(routes map[string]Route, name string, route Route) error {
+	for _, other := range slices.Sorted(maps.Keys(routes)) {
+		if other != name && routes[other].Clashes(route) {
+			port := route.FromHost.ExternalPort
+			return fmt.Errorf("host port %d is taken by route %s", port, other)
+		}
+	}
+
+	return nil
+}
+
 // Clashes reports whether `r` and `other` are two from_host routes listening on the same host port
 // and address, which can't both be routes. One with host port 0 clashes with none.
 func (r Route) Clashes(other Route) bool {
@@ -416,12 +488,6 @@ type field struct {
 
 	// set parses `value` into the field, or adds it to a list.
 	set func(value string) error
-
-	// key reports whether the field says which route it is. A route's other fields are settings.
-	key bool
-
-	// list reports whether the field holds a list of values.
-	list bool
 }
 
 // fields are the route's fields, in the order String writes them.
@@ -429,19 +495,19 @@ func (r Route) fields() []field {
 	switch {
 	case r.FromHost != nil:
 		return []field{
-			key(stringField("external-ip", &r.FromHost.ExternalIP)),
-			key(portField("external-port", &r.FromHost.ExternalPort)),
-			key(portField("internal-port", &r.FromHost.InternalPort)),
+			stringField("external-ip", &r.FromHost.ExternalIP),
+			portField("external-port", &r.FromHost.ExternalPort),
+			portField("internal-port", &r.FromHost.InternalPort),
 		}
 	case r.ToInternet != nil:
 		return []field{
-			key(portField("external-port", &r.ToInternet.ExternalPort)),
+			portField("external-port", &r.ToInternet.ExternalPort),
 			cidrsField("blocked-cidr", &r.ToInternet.BlockedCIDRs),
 			domainsField("blocked-domain", &r.ToInternet.BlockedDomains),
 		}
 	case r.ToHost != nil:
 		return []field{
-			key(portField("internal-port", &r.ToHost.InternalPort)),
+			portField("internal-port", &r.ToHost.InternalPort),
 			portField("external-port", &r.ToHost.ExternalPort),
 		}
 	case r.ToDocker != nil:
@@ -490,7 +556,6 @@ func cidrsField(name string, p *[]string) field {
 
 			return nil
 		},
-		list: true,
 	}
 }
 
@@ -509,14 +574,7 @@ func domainsField(name string, p *[]string) field {
 
 			return nil
 		},
-		list: true,
 	}
-}
-
-// key marks `f` as one of the fields that say which route it is.
-func key(f field) field {
-	f.key = true
-	return f
 }
 
 // nonEmpty is `value` alone, or nothing if it's empty.
@@ -591,4 +649,16 @@ func commandKinds() []string {
 	}
 
 	return kinds
+}
+
+// union is the values in `a` or `b`, sorted, each once.
+func union(a, b []string) []string {
+	if len(a)+len(b) == 0 {
+		return nil
+	}
+
+	values := slices.Concat(a, b)
+	slices.Sort(values)
+
+	return slices.Compact(values)
 }

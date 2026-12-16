@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
 // These tests need two lo0 aliases besides 127.0.0.1, as
@@ -35,7 +37,7 @@ func TestAliases(t *testing.T) {
 func TestReserve(t *testing.T) {
 	needAliases(t, 2)
 
-	root := t.TempDir()
+	root := paths.Root(t.TempDir())
 
 	first, firstLock, err := Reserve(root)
 	if err != nil {
@@ -70,7 +72,7 @@ func TestReserve(t *testing.T) {
 // TestReserveRunsOut checks that Reserve says how to add aliases once every one is taken.
 func TestReserveRunsOut(t *testing.T) {
 	ips := needAliases(t, 1)
-	root := t.TempDir()
+	root := paths.Root(t.TempDir())
 
 	for range ips {
 		_, lock, err := Reserve(root)

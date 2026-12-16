@@ -30,37 +30,23 @@ const StatusFD = 3
 // startTimeout is how long Create waits for a daemon to serve its API.
 const startTimeout = 30 * time.Second
 
-// Create adds `spec`'s routes to the running namespace `name` in `root`, or starts the namespace if
-// it isn't running.
-func Create(ctx context.Context, root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
-	return startOr(ctx, root, name, spec, New(root, name).AddRoutes)
-}
-
-// Replace makes the running namespace `name` in `root` what `spec` says, replacing its routes, or
-// starts the namespace if it isn't running.
-func Replace(
+// Create adds `spec`'s routes to the running namespace `name` in `root`, or starts the namespace
+// with `spec` if it isn't running. It holds the namespace's lock while it checks again and starts
+// it, so when another create is starting it, this one waits, then adds `spec`'s routes to it.
+func Create(
 	ctx context.Context,
-	root, name string,
+	root paths.Root,
+	name string,
 	spec api.NamespaceSpec,
 ) (api.Namespace, error) {
-	return startOr(ctx, root, name, spec, New(root, name).Replace)
-}
+	change := New(root, name).AddRoutes
 
-// startOr applies `spec` to the running namespace with `change`, or starts the namespace with
-// `spec` if it isn't running. It holds the namespace's lock while it checks again and starts it,
-// so when another create or replace is starting it, this one waits, then applies `spec` to it.
-func startOr(
-	ctx context.Context,
-	root, name string,
-	spec api.NamespaceSpec,
-	change func(context.Context, api.NamespaceSpec) (api.Namespace, error),
-) (api.Namespace, error) {
 	namespace, err := change(ctx, spec)
 	if !errors.Is(err, errNotRunning) {
 		return namespace, err
 	}
 
-	unlock, err := lock(root, name)
+	unlock, err := lock(root.Namespace(name))
 	if err != nil {
 		return api.Namespace{}, err
 	}
@@ -77,8 +63,13 @@ func startOr(
 // start starts the namespace's daemon in the background, waits until it serves its API or says why
 // it can't, and returns the namespace. If the daemon ends without saying why, the error is what it
 // logged.
-func start(ctx context.Context, root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
-	logPath := paths.LogFile(root, name)
+func start(
+	ctx context.Context,
+	root paths.Root,
+	name string,
+	spec api.NamespaceSpec,
+) (api.Namespace, error) {
+	logPath := root.Namespace(name).LogFile()
 
 	log, logStart, err := openLog(logPath, name)
 	if err != nil {

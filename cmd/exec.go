@@ -23,9 +23,7 @@ SIGQUIT, SIGCONT and SIGWINCH sent to exec go to the command, so timeout(1) ends
 
 Flags after NAME belong to COMMAND, so -- is optional: a -- right after NAME is dropped.
 
-Inside, NETWORK_NAMESPACE is NAME. With a route to Docker, DOCKER_HOST is the Docker API inside,
-and COMPOSE_PROJECT_NAME is NAME, in lower case with dots as dashes, unless exec's environment sets
-it.`,
+Inside, NETWORK_NAMESPACE is NAME. With a route to Docker, DOCKER_HOST is the Docker API inside.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace exec web -- npm run dev
   network-namespace exec web ls -la

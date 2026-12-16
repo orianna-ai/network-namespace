@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
 // These tests load the library into Python, as exec would, with a namespace of their own. They
@@ -167,7 +169,7 @@ func newNamespace(t *testing.T, routes string) namespace {
 		t.Fatal(err)
 	}
 
-	library, err := LibraryPath(root)
+	library, err := LibraryPath(paths.Root(root))
 	if err != nil {
 		t.Fatal(err)
 	}

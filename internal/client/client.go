@@ -31,8 +31,8 @@ const callTimeout = 30 * time.Second
 
 // Client calls a running namespace's API.
 type Client struct {
-	// root is the folder that holds every namespace.
-	root string
+	// dir is the namespace's folder.
+	dir paths.NamespaceDir
 
 	// name names the namespace.
 	name string
@@ -42,10 +42,11 @@ type Client struct {
 }
 
 // New returns a client for the namespace `name` in `root`.
-func New(root, name string) *Client {
-	socket := paths.APISocket(root, name)
+func New(root paths.Root, name string) *Client {
+	dir := root.Namespace(name)
+	socket := dir.APISocket()
 
-	return &Client{root: root, name: name, httpClient: &http.Client{
+	return &Client{dir: dir, name: name, httpClient: &http.Client{
 		Timeout: callTimeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -61,32 +62,28 @@ func (c *Client) Get(ctx context.Context) (api.Namespace, error) {
 	return namespace, c.call(ctx, http.MethodGet, "/v1/namespace", nil, &namespace)
 }
 
-// Replace replaces the namespace's routes with `spec`'s, and returns the namespace as it is then.
-func (c *Client) Replace(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {
-	var namespace api.Namespace
-	return namespace, c.call(ctx, http.MethodPut, "/v1/namespace", spec, &namespace)
-}
-
-// AddRoutes adds `spec`'s routes to the namespace's, as [api.NamespaceSpec.AddRoute] does, and
-// returns the namespace as it is then.
+// AddRoutes adds `spec`'s routes to the namespace's, each in place of the route of its name, as
+// [api.NamespaceSpec.AddRoute] does, and returns the namespace as it is then.
 func (c *Client) AddRoutes(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {
 	var namespace api.Namespace
 	return namespace, c.call(ctx, http.MethodPatch, "/v1/namespace", spec, &namespace)
 }
 
-// RemoveRoutes removes the routes that match `filter`, as [api.Route.MatchesKey] has it, and
-// returns the namespace as it is then. It's an error if none does, or if a setting `filter` gives
-// differs.
-func (c *Client) RemoveRoutes(ctx context.Context, filter api.Route) (api.Namespace, error) {
+// RemoveRoutes removes the routes named `names`, and returns the namespace as it is then. It's an
+// error, which changes nothing, if the namespace has no route of one of the names.
+func (c *Client) RemoveRoutes(ctx context.Context, names []string) (api.Namespace, error) {
 	var namespace api.Namespace
-	return namespace, c.call(ctx, http.MethodDelete, "/v1/namespace/routes", filter, &namespace)
+
+	request := api.RemoveRoutesRequest{Names: names}
+
+	return namespace, c.call(ctx, http.MethodDelete, "/v1/namespace/routes", request, &namespace)
 }
 
 // Delete ends the namespace, and waits until it has: until the API socket it called is gone.
 // A create of the same name can start a new namespace meanwhile, with a new socket at the same
 // path, which doesn't count.
 func (c *Client) Delete(ctx context.Context) error {
-	path := paths.APISocket(c.root, c.name)
+	path := c.dir.APISocket()
 
 	socket, err := os.Stat(path)
 	if err != nil {
@@ -100,7 +97,7 @@ func (c *Client) Delete(ctx context.Context) error {
 	deadline := time.Now().Add(deleteTimeout)
 	for time.Now().Before(deadline) {
 		if !unixsocket.IsSame(path, socket) {
-			return removeDir(c.root, c.name)
+			return removeDir(c.dir)
 		}
 
 		select {
@@ -116,18 +113,18 @@ func (c *Client) Delete(ctx context.Context) error {
 // removeDir removes the namespace's folder, with its log and lock, once the namespace has ended,
 // unless a create has started it again meanwhile. It holds the namespace's lock, so no create
 // starts it while it does.
-func removeDir(root, name string) error {
-	unlock, err := lock(root, name)
+func removeDir(dir paths.NamespaceDir) error {
+	unlock, err := lock(dir)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	if _, err := os.Lstat(paths.APISocket(root, name)); err == nil {
+	if _, err := os.Lstat(dir.APISocket()); err == nil {
 		return nil
 	}
 
-	return os.RemoveAll(paths.NamespaceDir(root, name))
+	return os.RemoveAll(string(dir))
 }
 
 // call sends `body` as JSON with `method` to `path` on the namespace's API, and decodes the reply
@@ -159,7 +156,7 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 				"%s didn't answer within %s; see %s",
 				c.name,
 				callTimeout,
-				paths.LogFile(c.root, c.name),
+				c.dir.LogFile(),
 			)
 		}
 

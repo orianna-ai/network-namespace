@@ -10,13 +10,14 @@ import (
 
 // Serve serves `d`'s API for the namespace `name` in `root` until the returned function is called.
 // On macOS, exec runs its command itself, so there's no exec socket.
-func Serve(root, name string, d *daemon.Daemon) (func(), error) {
-	if err := os.MkdirAll(paths.NamespaceDir(root, name), 0o700); err != nil {
+func Serve(root paths.Root, name string, d *daemon.Daemon) (func(), error) {
+	dir := root.Namespace(name)
+	if err := os.MkdirAll(string(dir), 0o700); err != nil {
 		return nil, err
 	}
 
-	path := paths.APISocket(root, name)
-	if err := removeStale(name, path, paths.ExecSocket(root, name)); err != nil {
+	path := dir.APISocket()
+	if err := removeStale(name, path, dir.ExecSocket()); err != nil {
 		return nil, err
 	}
 

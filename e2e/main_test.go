@@ -11,25 +11,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
 // These tests run the real binary, so they need what it needs from the kernel: unprivileged user
 // and network namespaces and an openable /dev/net/tun. They skip where those aren't available.
-
-// createFrom creates the namespace `name` from `spec`, the namespace as JSON, and deletes it when
-// the test ends.
-func createFrom(t *testing.T, c cli, name, spec string) {
-	t.Helper()
-
-	create := c.command("create", name, "-f", "-")
-	create.Stdin = strings.NewReader(spec)
-
-	if out, err := create.CombinedOutput(); err != nil {
-		t.Fatalf("create %s: %v: %s", name, err, out)
-	}
-
-	t.Cleanup(func() { _ = c.command("delete", name).Run() })
-}
 
 // waitListening waits until the namespace `name` shows each of `ports` in listening_ports.
 func waitListening(t *testing.T, c cli, name string, ports ...int) {
@@ -49,8 +36,8 @@ func waitListening(t *testing.T, c cli, name string, ports ...int) {
 }
 
 // dir is where the binary keeps namespaces.
-func (c cli) dir() string {
-	return filepath.Join(c.home, ".network-namespace")
+func (c cli) dir() paths.Root {
+	return paths.Root(filepath.Join(c.home, ".network-namespace"))
 }
 
 // start starts the binary in the background, and kills it when the test ends.
@@ -288,12 +275,13 @@ func results(out string) map[string]string {
 	return got
 }
 
-// inboundPorts returns the host ports of the inbound routes in a namespace as get prints it.
+// inboundPorts returns the host ports of the inbound routes in a namespace as get prints it,
+// sorted.
 func inboundPorts(t *testing.T, out string) []int {
 	t.Helper()
 
 	var namespace struct {
-		Routes []struct {
+		Routes map[string]struct {
 			FromHost *struct {
 				ExternalPort int `json:"external_port"`
 			} `json:"from_host"`
@@ -311,6 +299,8 @@ func inboundPorts(t *testing.T, out string) []int {
 			ports = append(ports, route.FromHost.ExternalPort)
 		}
 	}
+
+	slices.Sort(ports)
 
 	return ports
 }

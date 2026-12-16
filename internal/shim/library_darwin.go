@@ -28,13 +28,13 @@ var errNoCompiler = errors.New("macOS needs the Xcode Command Line Tools to buil
 // LibraryPath returns the path of the library in `root`, and builds it there first, with the
 // Xcode Command Line Tools' cc, if it isn't. Each version of the source and of cc has a library of
 // its own.
-func LibraryPath(root string) (string, error) {
+func LibraryPath(root paths.Root) (string, error) {
 	version, err := exec.Command("cc", "--version").Output()
 	if err != nil {
 		return "", fmt.Errorf("%w (cc --version: %w)", errNoCompiler, err)
 	}
 
-	dir := paths.ShimDir(root)
+	dir := root.Shim()
 	path := filepath.Join(dir, libraryName(source, version))
 
 	if _, err := os.Stat(path); err == nil {

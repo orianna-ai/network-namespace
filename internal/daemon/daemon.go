@@ -6,7 +6,11 @@ package daemon
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
+	"net"
 	"net/netip"
 	"os"
 	"slices"
@@ -14,7 +18,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/dnsfilter"
 	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
 	"github.com/orianna-ai/network-namespace/internal/firewall"
 	"github.com/orianna-ai/network-namespace/internal/netns"
@@ -57,7 +64,7 @@ type Daemon struct {
 
 	// root is the folder that holds every namespace, and the locks on the addresses their
 	// containers publish on.
-	root string
+	root paths.Root
 
 	// closeOnce makes Close end the namespace once.
 	closeOnce sync.Once
@@ -83,9 +90,9 @@ type Daemon struct {
 	// spec is what the namespace should be.
 	spec api.NamespaceSpec
 
-	// routes are the spec's routes as they run, with the host ports inbound routes listen on: one
-	// for each of spec's routes, in the same order.
-	routes []api.Route
+	// routes are the spec's routes as they run, by name, with the host ports inbound routes listen
+	// on.
+	routes map[string]api.Route
 
 	// docker serves the Docker API inside, or is nil without a route to Docker.
 	docker *dockerproxy.Proxy
@@ -102,7 +109,7 @@ type Daemon struct {
 }
 
 // Start starts the namespace `name` in `root` as `spec` describes.
-func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
+func Start(root paths.Root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	spec = spec.WithDefaults()
 	if err := spec.Validate(); err != nil {
 		return nil, err
@@ -160,7 +167,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	d.outbound = tcpproxy.NewOutbound(ns)
 
 	d.spec = api.NamespaceSpec{Subnet: spec.Subnet, MTU: spec.MTU}
-	if err := d.Replace(spec); err != nil {
+	if err := d.replace(spec); err != nil {
 		d.Close()
 		return nil, err
 	}
@@ -188,7 +195,7 @@ func (d *Daemon) Get() api.Namespace {
 			PID:            d.ns.PID(),
 			IP:             d.ip.String(),
 			GatewayIP:      d.gatewayIP.String(),
-			Dir:            paths.NamespaceDir(d.root, d.name),
+			Dir:            string(d.root.Namespace(d.name)),
 			ListeningPorts: d.listening(),
 		},
 	}
@@ -201,10 +208,12 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		return err
 	}
 
+	names := spec.RouteNames()
+
 	var fromHost []api.FromHost
 
-	for _, route := range spec.Routes {
-		if route.FromHost != nil {
+	for _, name := range names {
+		if route := spec.Routes[name]; route.FromHost != nil {
 			fromHost = append(fromHost, *route.FromHost)
 		}
 	}
@@ -214,8 +223,13 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	routes := make([]api.Route, len(spec.Routes))
-	for i, route := range spec.Routes {
+	routes := make(map[string]api.Route, len(names))
+	policyRoutes := make([]api.Route, 0, len(names))
+
+	for _, name := range names {
+		route := spec.Routes[name]
+		policyRoutes = append(policyRoutes, route)
+
 		if route.FromHost != nil {
 			route.FromHost, listening = &listening[0], listening[1:]
 		}
@@ -225,7 +239,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 			route.ToDocker = &running
 		}
 
-		routes[i] = route
+		routes[name] = route
 	}
 
 	if host := spec.HasRoute(api.KindToHost); host != d.localhostFallback {
@@ -237,7 +251,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 	}
 
 	d.policy.Store(&firewall.Policy{
-		Routes:    spec.Routes,
+		Routes:    policyRoutes,
 		Gateway:   d.gatewayIP,
 		Localhost: d.localhostIP,
 		DNS:       d.dnsIP,
@@ -339,4 +353,273 @@ func onOff(on bool) string {
 	}
 
 	return "off"
+}
+
+// dial opens a connection a command inside opened out of the namespace, as the firewall allows.
+// A TCP connection to the localhost fallback comes here when the helper hadn't seen anything
+// listen on its port inside; if something has started to since, the connection goes to it,
+// whatever the routes to the host allow, as it never leaves the namespace.
+func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, error) {
+	if network == "tcp" && destination.Addr() == d.localhostIP &&
+		d.listeningInside(destination.Port()) {
+		return d.ns.Dial(destination.Port())
+	}
+
+	target, err := d.policy.Load().Target(destination)
+	if err != nil {
+		d.logRefused(destination, err)
+		return nil, err
+	}
+
+	return net.DialTimeout(network, target.String(), 10*time.Second)
+}
+
+// logRefused logs a refused connection, once a minute for each destination. It forgets
+// destinations last refused over a minute ago, so what it remembers stays bounded.
+func (d *Daemon) logRefused(destination netip.AddrPort, err error) {
+	d.refusedMu.Lock()
+	defer d.refusedMu.Unlock()
+
+	if last, ok := d.refused[destination]; ok && time.Since(last) <= time.Minute {
+		return
+	}
+
+	maps.DeleteFunc(d.refused, func(_ netip.AddrPort, last time.Time) bool {
+		return time.Since(last) > time.Minute
+	})
+
+	d.refused[destination] = time.Now()
+	slog.Warn("refused a connection", "destination", destination, "err", err)
+}
+
+// listeningInside reports whether something listens on `port` at 127.0.0.1 or a wildcard address
+// inside the namespace.
+func (d *Daemon) listeningInside(port uint16) bool {
+	listeners, err := d.ns.Listeners()
+	if err != nil {
+		return false
+	}
+
+	return slices.ContainsFunc(listeners, func(l sockdiag.Listener) bool {
+		return l.Port == port && l.AcceptsLocalhost()
+	})
+}
+
+// answer answers a DNS query a command inside sends to port 53 about a name a route to the
+// internet blocks, with NXDOMAIN, so that it never leaves the namespace. It's nil for any other
+// datagram.
+func (d *Daemon) answer(destination netip.AddrPort, datagram []byte) []byte {
+	if destination.Port() != dnsfilter.Port {
+		return nil
+	}
+
+	domains := d.policy.Load().BlockedDomains()
+	if len(domains) == 0 {
+		return nil
+	}
+
+	return dnsfilter.Reply(datagram, domains)
+}
+
+// setDocker serves the Docker API inside as `route` says, or stops serving it if `route` is nil. A
+// proxy that stays the same keeps serving. A proxy that replaces another keeps its forwards, so the
+// ports of running containers stay forwarded across a change, or a failed update's rollback. A
+// route's external IP is locked while the namespace uses it, so another namespace can't, and stays
+// locked once the route is removed, until removeDocker has removed its containers. A route that
+// names none keeps the one the namespace holds, or gets a free one.
+func (d *Daemon) setDocker(route *api.ToDocker) error {
+	if route != nil && d.docker != nil && sameDocker(*route, d.dockerRoute) {
+		return nil
+	}
+
+	if route == nil {
+		d.closeDocker()
+		d.outbound.RemoveAll()
+
+		return nil
+	}
+
+	held, err := d.lockExternalIP(route)
+	if err != nil {
+		return err
+	}
+
+	proxy, err := dockerproxy.New(d.name, held.ip, route.DockerHost, d.outbound)
+	if err != nil {
+		d.releaseIfNew(held)
+		return err
+	}
+
+	d.closeDocker()
+
+	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.InternalPort))
+	if err != nil {
+		d.releaseIfNew(held)
+		return fmt.Errorf("listen for Docker inside: %w", err)
+	}
+
+	d.setIPLock(held)
+
+	running := *route
+	running.ExternalIP = held.ip.String()
+
+	d.docker = proxy
+	d.docker.Start(listener)
+	d.dockerRoute = running
+
+	return nil
+}
+
+// releaseIfNew releases `held`, unless it's the IP the namespace holds.
+func (d *Daemon) releaseIfNew(held *heldIP) {
+	if held != d.heldIP {
+		_ = held.lock.Close()
+	}
+}
+
+// removeDocker removes the namespace's containers, volumes and networks from the Docker daemon of
+// `before`, the route to Docker it had, once a change has removed that route or moved it to
+// another daemon. Without a route to Docker, it then releases the external IP, which those
+// containers published on until now.
+func (d *Daemon) removeDocker(before, after *api.ToDocker) {
+	if before == nil || (after != nil && after.DockerHost == before.DockerHost) {
+		return
+	}
+
+	proxy, err := dockerproxy.New(d.name, netip.Addr{}, before.DockerHost, d.outbound)
+	if err != nil {
+		slog.Error("remove the namespace's Docker objects", "err", err)
+	} else {
+		proxy.Remove()
+	}
+
+	if after == nil {
+		d.setIPLock(nil)
+	}
+}
+
+// closeDocker stops serving the Docker API inside, if it's served.
+func (d *Daemon) closeDocker() {
+	if d.docker != nil {
+		d.docker.Close()
+		d.docker, d.dockerRoute = nil, api.ToDocker{}
+	}
+}
+
+// sameDocker reports whether `route` is the route to Docker `running` runs: the same, or the same
+// but for the external IP `running` picked.
+func sameDocker(route, running api.ToDocker) bool {
+	if route.ExternalIP == "" {
+		route.ExternalIP = running.ExternalIP
+	}
+
+	return route == running
+}
+
+// firstPickedIP and lastPickedIP bound the external IPs a route to Docker that names none picks
+// from.
+var (
+	firstPickedIP = netip.MustParseAddr("127.0.0.2")
+	lastPickedIP  = netip.MustParseAddr("127.0.255.254")
+)
+
+// heldIP is an external IP the namespace holds, with the lock that reserves it.
+type heldIP struct {
+	// lock reserves ip for the namespace.
+	lock *flock.Flock
+
+	// ip is the external IP.
+	ip netip.Addr
+}
+
+// lockExternalIP reserves `route`'s external IP for this namespace, unless it holds it already,
+// and returns it with the lock to hold while `route` is the route to Docker. A route that names
+// no IP keeps the one the namespace holds, or gets the first free one. Docker, not the daemon,
+// binds the ports containers publish on the external IP, so two namespaces sharing one would never
+// see a bind fail.
+func (d *Daemon) lockExternalIP(route *api.ToDocker) (*heldIP, error) {
+	if route.ExternalIP != "" {
+		ip := netip.MustParseAddr(route.ExternalIP)
+
+		held, err := d.tryLockIP(ip)
+		if errors.Is(err, errIPTaken) {
+			err = fmt.Errorf(
+				"docker external_ip %s is another namespace's: give each namespace its own",
+				ip,
+			)
+		}
+
+		return held, err
+	}
+
+	if d.heldIP != nil {
+		return d.heldIP, nil
+	}
+
+	for ip := firstPickedIP; ip.Compare(lastPickedIP) <= 0; ip = ip.Next() {
+		held, err := d.tryLockIP(ip)
+		if err == nil {
+			return held, nil
+		}
+
+		if !errors.Is(err, errIPTaken) {
+			return nil, err
+		}
+	}
+
+	return nil, fmt.Errorf("no free docker external_ip from %s to %s",
+		firstPickedIP, lastPickedIP)
+}
+
+// errIPTaken is returned when another namespace holds an external IP.
+var errIPTaken = errors.New("another namespace holds the IP")
+
+// tryLockIP locks `ip` for this namespace, unless it holds it already, and returns it with the
+// lock, or errIPTaken if another namespace holds it.
+func (d *Daemon) tryLockIP(ip netip.Addr) (*heldIP, error) {
+	if d.heldIP != nil && d.heldIP.ip == ip {
+		return d.heldIP, nil
+	}
+
+	dir := d.root.IP(ip)
+	if err := os.MkdirAll(string(dir), 0o700); err != nil {
+		return nil, err
+	}
+
+	lock := flock.New(dir.LockFile())
+
+	locked, err := lock.TryLock()
+	if err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("lock %s: %w", ip, err)
+	}
+
+	if !locked {
+		_ = lock.Close()
+		return nil, errIPTaken
+	}
+
+	return &heldIP{lock: lock, ip: ip}, nil
+}
+
+// setIPLock holds `held`, which may be nil, and releases the IP it held before if that's another.
+func (d *Daemon) setIPLock(held *heldIP) {
+	if d.heldIP != nil && d.heldIP != held {
+		_ = d.heldIP.lock.Close()
+	}
+
+	d.heldIP = held
+}
+
+// Exec starts `command` inside, in `dir`, on `stdio`, with the environment env makes of `env`.
+func (d *Daemon) Exec(
+	command, env []string,
+	dir string,
+	stdio [3]*os.File,
+) (*netns.Process, error) {
+	d.mu.Lock()
+	dockerPort := d.dockerRoute.InternalPort
+	d.mu.Unlock()
+
+	return d.ns.Exec(command, api.CommandEnv(env, d.name, dockerPort), dir, stdio)
 }

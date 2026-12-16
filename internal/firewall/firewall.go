@@ -161,19 +161,22 @@ func (p *Policy) checkNotHost(address netip.Addr) error {
 	return nil
 }
 
-// externalPort is the host port a route to the host carries `port` inside to, if one does.
+// externalPort is the host port a route to the host carries `port` inside to, if one does. A route
+// for `port` comes before a route for every port.
 func (p *Policy) externalPort(port uint16) (uint16, bool) {
-	for _, route := range p.Routes {
-		if route.ToHost == nil {
-			continue
-		}
+	everyPort := false
 
-		if route.ToHost.InternalPort == 0 || route.ToHost.InternalPort == port {
+	for _, route := range p.Routes {
+		switch {
+		case route.ToHost == nil:
+		case route.ToHost.InternalPort == port:
 			return cmp.Or(route.ToHost.ExternalPort, port), true
+		case route.ToHost.InternalPort == 0:
+			everyPort = true
 		}
 	}
 
-	return 0, false
+	return port, everyPort
 }
 
 // hasInternet reports whether the namespace has a route to the internet, on any port.

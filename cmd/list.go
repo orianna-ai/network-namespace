@@ -20,8 +20,8 @@ as get prints it, and [] if none are running:
   [
     {
       "name": "web",
-      "routes": [
-        {
+      "routes": {
+        "to-internet": {
           "to_internet": {
             "blocked_cidrs": [
               "0.0.0.0/8",
@@ -30,7 +30,7 @@ as get prints it, and [] if none are running:
             ]
           }
         }
-      ],
+      },
       "subnet": "192.168.127.0/24",
       "mtu": 65520,
       "status": {

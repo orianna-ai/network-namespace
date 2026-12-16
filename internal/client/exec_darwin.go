@@ -32,7 +32,7 @@ func (c *Client) Exec(ctx context.Context, command []string) (int, error) {
 		return 0, startError(err)
 	}
 
-	library, err := shim.LibraryPath(c.root)
+	library, err := shim.LibraryPath(c.dir.Root())
 	if err != nil {
 		return 0, err
 	}

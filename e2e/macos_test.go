@@ -203,10 +203,10 @@ except OSError:
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			c := c.with(t)
-			c.run("route", "host", "to-host", "--remove")
+			c.run("route", "host", "--remove", "host")
 
 			if test.route != "" {
-				if _, code := c.route("host", test.route); code != 0 {
+				if _, code := c.route("host", test.route+" --name host"); code != 0 {
 					t.Fatalf("route %s exited %d", test.route, code)
 				}
 			}
@@ -265,7 +265,7 @@ func TestMacOSListeningPorts(t *testing.T) {
 }
 
 // TestMacOSToDocker checks that a route to Docker serves the Docker API inside at DOCKER_HOST,
-// passing requests to the daemon, and names the namespace's Compose project.
+// passing requests to the daemon.
 func TestMacOSToDocker(t *testing.T) {
 	needs(t, "python3")
 
@@ -275,12 +275,11 @@ func TestMacOSToDocker(t *testing.T) {
 
 	ping := `import os, urllib.request
 host = os.environ["DOCKER_HOST"].replace("tcp://", "http://")
-print(urllib.request.urlopen(host + "/_ping").read().decode(), os.environ["COMPOSE_PROJECT_NAME"])`
+print(urllib.request.urlopen(host + "/_ping").read().decode())`
 
 	out, code := c.run("exec", "docker", "--", "python3", "-c", ping)
-	if got := strings.TrimSpace(out); code != 0 || got != "OK docker" {
-		t.Errorf("pinging Docker inside printed %q and exited %d, want %q", got, code,
-			"OK docker")
+	if got := strings.TrimSpace(out); code != 0 || got != "OK" {
+		t.Errorf("pinging Docker inside printed %q and exited %d, want OK", got, code)
 	}
 }
 

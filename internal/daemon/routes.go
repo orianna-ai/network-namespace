@@ -6,15 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
+	"maps"
 	"strings"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-// Replace changes the namespace's routes to `spec`'s. `spec`'s other fields must be empty or what
+// replace changes the namespace's routes to `spec`'s. `spec`'s other fields must be empty or what
 // they are. If the change fails partway, the namespace goes back to its spec as it was.
-func (d *Daemon) Replace(spec api.NamespaceSpec) error {
+func (d *Daemon) replace(spec api.NamespaceSpec) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -26,9 +26,9 @@ func (d *Daemon) Replace(spec api.NamespaceSpec) error {
 	return d.change(spec.WithDefaultBlocks())
 }
 
-// AddRoutes adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does. `spec`'s
-// other fields must be empty or what they are. If the change fails partway, the namespace goes back
-// to its spec as it was.
+// AddRoutes adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does, each in
+// place of the route of its name. `spec`'s other fields must be empty or what they are. If the
+// change fails partway, the namespace goes back to its spec as it was.
 func (d *Daemon) AddRoutes(spec api.NamespaceSpec) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -38,14 +38,16 @@ func (d *Daemon) AddRoutes(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	routes := spec.Routes
+	updated := d.spec
+	updated.Routes = maps.Clone(d.spec.Routes)
 
-	spec.Routes = slices.Clone(d.spec.Routes)
-	for _, route := range routes {
-		d.addRoute(&spec, route)
+	for _, name := range spec.RouteNames() {
+		if err := d.addRoute(&updated, name, spec.Routes[name]); err != nil {
+			return err
+		}
 	}
 
-	return d.change(spec)
+	return d.change(updated)
 }
 
 // checkUpdate checks `spec` as a change to the namespace, with mu held, and returns it with the
@@ -66,20 +68,18 @@ func (d *Daemon) checkUpdate(spec api.NamespaceSpec) (api.NamespaceSpec, error) 
 
 	spec.Subnet, spec.MTU = d.spec.Subnet, d.spec.MTU
 
-	return spec.WithDefaults().WithoutDuplicates(), nil
+	return spec.WithDefaults(), nil
 }
 
 // ErrClosed is returned when the routes are changed once the namespace has begun to end.
 var ErrClosed = errors.New("the namespace is ending")
 
-// ErrNoRoute is returned when no route matches the one RemoveRoutes is given.
-var ErrNoRoute = errors.New("no route matches")
+// ErrNoRoute is returned when RemoveRoutes is given a name no route has.
+var ErrNoRoute = errors.New("no route is named")
 
-// RemoveRoutes removes the routes whose key fields match `filter`'s, as [api.Route.MatchesKey]
-// has it, or, if `filter` gives values of a list field, removes just those values from them. An
-// inbound route whose host port was picked matches the port it picked, too. It's an error if no
-// route matches, or if a matching route has a setting other than one `filter` gives.
-func (d *Daemon) RemoveRoutes(filter api.Route) error {
+// RemoveRoutes removes the routes named `names`. It's an error, which changes nothing, if the
+// namespace has no route of one of the names.
+func (d *Daemon) RemoveRoutes(names []string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -87,32 +87,15 @@ func (d *Daemon) RemoveRoutes(filter api.Route) error {
 		return ErrClosed
 	}
 
-	spec, matched := d.spec, false
-	spec.Routes = []api.Route{}
+	spec := d.spec
+	spec.Routes = maps.Clone(d.spec.Routes)
 
-	for i, route := range d.spec.Routes {
-		running := d.routes[i]
-
-		if !route.MatchesKey(filter) && !running.MatchesKey(filter) {
-			spec.Routes = append(spec.Routes, route)
-			continue
+	for _, name := range names {
+		if _, ok := spec.Routes[name]; !ok {
+			return fmt.Errorf("%w %s", ErrNoRoute, name)
 		}
 
-		if route.CheckSettings(filter) != nil {
-			if err := running.CheckSettings(filter); err != nil {
-				return err
-			}
-		}
-
-		matched = true
-
-		if filter.HasListValues() {
-			spec.Routes = append(spec.Routes, route.WithoutValues(filter))
-		}
-	}
-
-	if !matched {
-		return fmt.Errorf("%w %s", ErrNoRoute, filter)
+		delete(spec.Routes, name)
 	}
 
 	return d.change(spec)
@@ -137,19 +120,15 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 	return nil
 }
 
-// addRoute adds `route` to `spec`, a copy of the namespace's spec, as [api.NamespaceSpec.AddRoute]
-// does, except that it replaces an inbound route on the host port that route listens on, even if
-// the spec left the port to be picked.
-func (d *Daemon) addRoute(spec *api.NamespaceSpec, route api.Route) {
-	clashes := func(running api.Route) bool { return running.Clashes(route) }
-
-	if i := slices.IndexFunc(d.routes, clashes); i >= 0 &&
-		spec.Routes[i].Key() != route.Key() {
-		spec.Routes[i] = route
-		return
+// addRoute adds `route` as `name` to `spec`, a copy of the namespace's spec, as
+// [api.NamespaceSpec.AddRoute] does. It also refuses a host port a route of another name listens
+// on that the spec left to be picked.
+func (d *Daemon) addRoute(spec *api.NamespaceSpec, name string, route api.Route) error {
+	if err := api.CheckClash(d.routes, name, route); err != nil {
+		return err
 	}
 
-	spec.AddRoute(route)
+	return spec.AddRoute(name, route)
 }
 
 // checkImmutable reports a change to a field that can't change while the namespace runs.

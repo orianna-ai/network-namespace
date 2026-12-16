@@ -12,7 +12,6 @@ import (
 	"syscall"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
-	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
@@ -21,7 +20,7 @@ import (
 // caller's signals, and returns its exit code. If the command doesn't start, the error is a
 // [*StartError].
 func (c *Client) Exec(ctx context.Context, command []string) (int, error) {
-	socket := paths.ExecSocket(c.root, c.name)
+	socket := c.dir.ExecSocket()
 
 	conn, err := unixsocket.Dial(ctx, "unixpacket", socket)
 	if err != nil {

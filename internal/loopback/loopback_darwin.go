@@ -64,8 +64,8 @@ func aliases(addrs []net.Addr) []netip.Addr {
 
 // Reserve takes the first lo0 alias no other namespace in `root` holds, and returns it with the
 // lock that holds it, which the namespace keeps until it ends. The lock is the file
-// paths.IPLockFile names, the one a route to Docker takes for its external IP.
-func Reserve(root string) (netip.Addr, *flock.Flock, error) {
+// the IP's [paths.IPDir.LockFile] names, the one a route to Docker takes for its external IP.
+func Reserve(root paths.Root) (netip.Addr, *flock.Flock, error) {
 	ips, err := Aliases()
 	if err != nil {
 		return netip.Addr{}, nil, err
@@ -86,12 +86,12 @@ func Reserve(root string) (netip.Addr, *flock.Flock, error) {
 }
 
 // tryLock locks `ip` for a namespace in `root`, or returns errTaken if another holds it.
-func tryLock(root string, ip netip.Addr) (*flock.Flock, error) {
-	if err := os.MkdirAll(paths.IPDir(root, ip.String()), 0o700); err != nil {
+func tryLock(root paths.Root, ip netip.Addr) (*flock.Flock, error) {
+	if err := os.MkdirAll(string(root.IP(ip)), 0o700); err != nil {
 		return nil, err
 	}
 
-	lock := flock.New(paths.IPLockFile(root, ip.String()))
+	lock := flock.New(root.IP(ip).LockFile())
 
 	locked, err := lock.TryLock()
 	if err != nil {
