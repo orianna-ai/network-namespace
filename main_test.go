@@ -292,6 +292,14 @@ func TestInboundIPv6(t *testing.T) {
 // while it runs reaches the command too, while the first keeps its host port.
 func TestConfigureAddsInboundRoutes(t *testing.T) {
 	c := newCLI(t)
+	t.Cleanup(func() {
+		home := strings.TrimPrefix(c.env[len(c.env)-1], "HOME=")
+		logs, _ := filepath.Glob(home + "/.network-namespace/*.log")
+		for _, l := range logs {
+			b, _ := os.ReadFile(l)
+			t.Logf("%s:\n%s", l, b)
+		}
+	})
 	needs(t, "python3", "curl")
 
 	first := inboundPorts(t, c.namespace("web", "--inbound", "127.0.0.1:0:3000"))
