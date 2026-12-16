@@ -224,20 +224,23 @@ func TestToHost(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		c.namespace(test.name, test.routes...)
+		t.Run(test.name, func(t *testing.T) {
+			c := c.with(t)
+			c.namespace(test.name, test.routes...)
 
-		out, code := c.run("exec", test.name, "--", "python3", "-c", connect, "192.168.127.1",
-			fmt.Sprint(tcpPort), fmt.Sprint(udpPort), fmt.Sprint(shadowed))
-		if code != 0 {
-			t.Fatalf("%s: exec exited %d", test.name, code)
-		}
-
-		got := results(out)
-		for key, value := range test.want {
-			if got[key] != value {
-				t.Errorf("%s: %s = %q, want %q", test.name, key, got[key], value)
+			out, code := c.run("exec", test.name, "--", "python3", "-c", connect, "192.168.127.1",
+				fmt.Sprint(tcpPort), fmt.Sprint(udpPort), fmt.Sprint(shadowed))
+			if code != 0 {
+				t.Fatalf("exec exited %d", code)
 			}
-		}
+
+			got := results(out)
+			for key, value := range test.want {
+				if got[key] != value {
+					t.Errorf("%s = %q, want %q", key, got[key], value)
+				}
+			}
+		})
 	}
 }
 
@@ -553,11 +556,13 @@ func TestExecStartFailure(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		_, stderr, code := c.runWithStderr(append([]string{"exec", "fail"}, test.command...)...)
-		if code != test.code || !strings.Contains(stderr, test.stderr) {
-			t.Errorf("%s: exec exited %d: %q; want %d: %q",
-				test.name, code, stderr, test.code, test.stderr)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			args := append([]string{"exec", "fail"}, test.command...)
+			if _, stderr, code := c.with(t).runWithStderr(args...); code != test.code ||
+				!strings.Contains(stderr, test.stderr) {
+				t.Errorf("exec exited %d: %q; want %d: %q", code, stderr, test.code, test.stderr)
+			}
+		})
 	}
 
 	out, _ := c.run("exec", "fail", "ls", "-d", "/")
@@ -630,7 +635,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 			`{"routes": []}` + strings.Repeat(" ", 17<<20), 413,
 		},
 		{"the wrong method", "POST", "/v1/namespace", ``, 405},
-		{"an unknown path", "PUT", "/v1/namespace/spec", `{"routes": []}`, 404},
+		{"an unknown path in the namespace", "PUT", "/v1/namespace/spec", `{"routes": []}`, 404},
 		{"a removal of no kind", "DELETE", "/v1/namespace/routes", `{}`, 422},
 		{
 			"a removal that matches nothing",
@@ -645,31 +650,33 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		request, err := http.NewRequest(
-			test.method,
-			"http://network-namespace"+test.path,
-			strings.NewReader(test.body),
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			request, err := http.NewRequest(
+				test.method,
+				"http://network-namespace"+test.path,
+				strings.NewReader(test.body),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-		response, err := client.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-		var body struct {
-			Error string `json:"error"`
-		}
+			var body struct {
+				Error string `json:"error"`
+			}
 
-		err = json.NewDecoder(response.Body).Decode(&body)
-		response.Body.Close()
+			err = json.NewDecoder(response.Body).Decode(&body)
+			response.Body.Close()
 
-		if response.StatusCode != test.status || err != nil || body.Error == "" {
-			t.Errorf("%s: %d, %v, %q; want %d and an error in JSON",
-				test.name, response.StatusCode, err, body.Error, test.status)
-		}
+			if response.StatusCode != test.status || err != nil || body.Error == "" {
+				t.Errorf("%d, %v, %q; want %d and an error in JSON",
+					response.StatusCode, err, body.Error, test.status)
+			}
+		})
 	}
 
 	if out, _ := c.run("get", "api"); !strings.Contains(out, "to_internet") {
@@ -901,19 +908,22 @@ func TestLoopbackResolver(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		c.namespace(test.name, test.routes...)
+		t.Run(test.name, func(t *testing.T) {
+			c := c.with(t)
+			c.namespace(test.name, test.routes...)
 
-		out, code := c.run("exec", test.name, "--", "python3", "-c", query)
-		if code != 0 {
-			t.Fatalf("%s: exec exited %d", test.name, code)
-		}
-
-		got := results(out)
-		for key, value := range test.want {
-			if got[key] != value {
-				t.Errorf("%s: %s = %q, want %q", test.name, key, got[key], value)
+			out, code := c.run("exec", test.name, "--", "python3", "-c", query)
+			if code != 0 {
+				t.Fatalf("exec exited %d", code)
 			}
-		}
+
+			got := results(out)
+			for key, value := range test.want {
+				if got[key] != value {
+					t.Errorf("%s = %q, want %q", key, got[key], value)
+				}
+			}
+		})
 	}
 }
 
@@ -1012,25 +1022,27 @@ func TestRouteFile(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		command := c.command(append([]string{"route", "web"}, test.args...)...)
-		command.Stdin = strings.NewReader(test.stdin)
+		t.Run(test.name, func(t *testing.T) {
+			command := c.command(append([]string{"route", "web"}, test.args...)...)
+			command.Stdin = strings.NewReader(test.stdin)
 
-		out, _ := command.Output()
-		if code := command.ProcessState.ExitCode(); code != test.code {
-			t.Errorf("%s: exited %d, want %d", test.name, code, test.code)
-			continue
-		}
-
-		if test.code != 0 {
-			continue
-		}
-
-		for _, kind := range []string{"to_host", "to_internet"} {
-			got, want := strings.Contains(string(out), kind), slices.Contains(test.want, kind)
-			if got != want {
-				t.Errorf("%s: %s in %s is %v, want %v", test.name, kind, out, got, want)
+			out, _ := command.Output()
+			if code := command.ProcessState.ExitCode(); code != test.code {
+				t.Errorf("exited %d, want %d", code, test.code)
+				return
 			}
-		}
+
+			if test.code != 0 {
+				return
+			}
+
+			for _, kind := range []string{"to_host", "to_internet"} {
+				got, want := strings.Contains(string(out), kind), slices.Contains(test.want, kind)
+				if got != want {
+					t.Errorf("%s in %s is %v, want %v", kind, out, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -1163,6 +1175,13 @@ func newCLI(t *testing.T) cli {
 // dir is where the binary keeps namespaces.
 func (c cli) dir() string {
 	return filepath.Join(c.home, ".network-namespace")
+}
+
+// with is `c` reporting to `t`, such as a subtest's.
+func (c cli) with(t *testing.T) cli {
+	c.t = t
+
+	return c
 }
 
 // command is the binary run with `args` in the test's home directory.
