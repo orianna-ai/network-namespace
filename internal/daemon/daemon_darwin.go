@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
 	"github.com/orianna-ai/network-namespace/internal/loopback"
 	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/shim"
@@ -50,6 +52,9 @@ type Daemon struct {
 	// inbound listens on the host ports of routes from the host.
 	inbound *tcpproxy.Inbound
 
+	// published are the ports the namespace's containers publish on ip.
+	published *publishedPorts
+
 	// closeOnce makes Close end the namespace once.
 	closeOnce sync.Once
 
@@ -67,6 +72,12 @@ type Daemon struct {
 
 	// routes are the spec's routes as they run, with the host ports inbound routes listen on.
 	routes []api.Route
+
+	// docker serves the Docker API inside, or is nil without a route to Docker.
+	docker *dockerproxy.Proxy
+
+	// dockerRoute is the route docker serves, with its external IP, the namespace's alias.
+	dockerRoute api.ToDocker
 }
 
 // Start starts the namespace `name` in `root` as `spec` describes: it builds the library its
@@ -90,7 +101,14 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 		return nil, err
 	}
 
-	d := &Daemon{name: name, root: root, ip: ip, ipLock: lock, done: make(chan struct{})}
+	d := &Daemon{
+		name:      name,
+		root:      root,
+		ip:        ip,
+		ipLock:    lock,
+		published: &publishedPorts{},
+		done:      make(chan struct{}),
+	}
 	d.inbound = tcpproxy.NewInbound(d)
 
 	killAll(paths.PIDsDir(root, name))
@@ -135,15 +153,29 @@ func (d *Daemon) Get() api.Namespace {
 			IP:             d.ip.String(),
 			GatewayIP:      gatewayIP.String(),
 			Dir:            paths.NamespaceDir(d.root, d.name),
-			ListeningPorts: listening(paths.ListeningPortsDir(d.root, d.name), d.ip),
+			ListeningPorts: d.listening(),
 		},
 	}
 }
 
-// apply makes the namespace's routes `spec`'s: it listens on the host ports of the routes from
-// the host, and writes the rest for the library in the namespace's commands.
+// listening lists the ports listening on localhost inside: those commands inside listen on, and
+// those the namespace's containers publish.
+func (d *Daemon) listening() []uint16 {
+	ports := append(listening(paths.ListeningPortsDir(d.root, d.name), d.ip), d.published.List()...)
+	slices.Sort(ports)
+
+	return slices.Compact(ports)
+}
+
+// apply makes the namespace's routes `spec`'s: it serves the Docker API inside, listens on the
+// host ports of the routes from the host, and writes the rest for the library in the namespace's
+// commands.
 func (d *Daemon) apply(spec api.NamespaceSpec) error {
 	if err := checkSupported(spec); err != nil {
+		return err
+	}
+
+	if err := d.setDocker(spec.ToDocker()); err != nil {
 		return err
 	}
 
@@ -158,6 +190,11 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 			route.FromHost, listening = &listening[0], listening[1:]
 		}
 
+		if route.ToDocker != nil {
+			running := d.dockerRoute
+			route.ToDocker = &running
+		}
+
 		routes[i] = route
 	}
 
@@ -170,13 +207,8 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 	return nil
 }
 
-// checkSupported refuses the routes macOS can't carry: to Docker, and to the internet blocking
-// domains.
+// checkSupported refuses the routes macOS can't carry: to the internet, blocking domains.
 func checkSupported(spec api.NamespaceSpec) error {
-	if spec.ToDocker() != nil {
-		return errors.New("routes to Docker aren't supported on macOS yet")
-	}
-
 	for _, route := range spec.Routes {
 		if route.ToInternet != nil && len(route.ToInternet.BlockedDomains) > 0 {
 			return ErrBlockedDomains
@@ -198,9 +230,6 @@ func fromHost(routes []api.Route) []api.FromHost {
 
 	return result
 }
-
-// removeDocker does nothing: a namespace on macOS has no route to Docker.
-func (d *Daemon) removeDocker(_, _ *api.ToDocker) {}
 
 // Dial connects to `port` on localhost inside: the namespace's alias, if a command inside is bound
 // to that port of it. A command on the host listening on every address answers there too, so it's
@@ -226,6 +255,12 @@ func (d *Daemon) Close() {
 		d.mu.Lock()
 		d.closed = true
 		d.inbound.Close()
+
+		if d.docker != nil {
+			d.docker.Close()
+			d.docker.Remove()
+		}
+
 		d.mu.Unlock()
 
 		killAll(paths.PIDsDir(d.root, d.name))

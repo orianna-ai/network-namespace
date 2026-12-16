@@ -132,8 +132,8 @@ forwarded across restarts of the containers and of the daemon.
 
 On macOS, a library each command loads keeps the routes, not the kernel: they keep namespaces'
 ports apart, but don't limit what commands reach, and a program that doesn't load the library,
-such as one under /usr/bin, isn't held to them. --blocked-domain and to-docker aren't supported
-there.`,
+such as one under /usr/bin, isn't held to them. --blocked-domain isn't supported there, and
+to-docker's containers publish on the namespace's own address, the only --external-ip it takes.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web to-internet
