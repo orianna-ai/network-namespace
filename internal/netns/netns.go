@@ -33,6 +33,14 @@ type Options struct {
 	// Fallback is where connections to 127.0.0.1 inside go, while the fallback is on, when nothing
 	// inside listens on their port: an address on the gateway's side of the link.
 	Fallback netip.Addr
+
+	// Resolvers are the host's DNS resolvers on loopback addresses, which inside are the
+	// namespace's own.
+	Resolvers []netip.Addr
+
+	// DNS is where DNS queries to Resolvers inside go: an address on the gateway's side of the
+	// link.
+	DNS netip.Addr
 }
 
 // Namespace is a running namespace.
@@ -46,11 +54,13 @@ type Namespace struct {
 // Start starts the helper in new namespaces.
 func Start(options Options) (*Namespace, error) {
 	config, err := json.Marshal(helperConfig{
-		Address:  options.Address,
-		Gateway:  options.Gateway,
-		MTU:      options.MTU,
-		TapName:  "tap0",
-		Fallback: options.Fallback,
+		Address:   options.Address,
+		Gateway:   options.Gateway,
+		MTU:       options.MTU,
+		TapName:   "tap0",
+		Fallback:  options.Fallback,
+		Resolvers: options.Resolvers,
+		DNS:       options.DNS,
 	})
 	if err != nil {
 		return nil, err

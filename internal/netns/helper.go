@@ -30,6 +30,12 @@ type helperConfig struct {
 	MTU      int          `json:"mtu"`
 	TapName  string       `json:"tap_name"`
 	Fallback netip.Addr   `json:"fallback"`
+
+	// Resolvers are the host's DNS resolvers on loopback addresses.
+	Resolvers []netip.Addr `json:"resolvers"`
+
+	// DNS is where DNS queries to Resolvers inside go.
+	DNS netip.Addr `json:"dns"`
 }
 
 // controlFD is the helper's end of the socket pair, passed as its first extra file.
@@ -53,6 +59,10 @@ func RunHelper(arg string) int {
 	if err != nil {
 		slog.Error("set up the network", "err", err)
 		return 125
+	}
+
+	if err := setUpDNS(config.TapName, config.Resolvers, config.DNS); err != nil {
+		slog.Warn("send DNS queries to the host's resolver", "err", err)
 	}
 
 	h := &helper{config: config, tap: tap, execs: make(chan execRequest), exits: map[int]*os.File{}}
@@ -317,7 +327,7 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 func (h *helper) setFallback(enable bool) error {
 	switch {
 	case enable && h.fallback == nil:
-		f, err := startFallback(h.config.TapName, h.config.Fallback)
+		f, err := startFallback(h.config)
 		if err != nil {
 			return err
 		}
