@@ -15,7 +15,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -23,6 +25,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -253,4 +256,47 @@ func (p *Proxy) dial(ctx context.Context) (net.Conn, error) {
 // get calls the Docker daemon's GET `path`, and decodes its JSON answer into `v`.
 func (p *Proxy) get(path string, v any) error {
 	return p.call(p.ctx, http.MethodGet, path, nil, v)
+}
+
+// filters is the Docker API filter for the namespace's containers, with `more` filters.
+func (p *Proxy) filters(more map[string][]string) string {
+	filters := map[string][]string{"label": {Label + "=" + p.namespace}}
+	maps.Copy(filters, more)
+
+	encoded, _ := json.Marshal(filters)
+
+	return url.QueryEscape(string(encoded))
+}
+
+// call sends `body` with `method` to `path` on the Docker daemon, and decodes its answer into `v`
+// unless `v` is nil.
+func (p *Proxy) call(ctx context.Context, method, path string, body io.Reader, v any) error {
+	ctx, cancel := context.WithTimeout(ctx, daemonTimeout)
+	defer cancel()
+
+	request, err := http.NewRequestWithContext(ctx, method, "http://"+daemonHost+path, body)
+	if err != nil {
+		return err
+	}
+
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+
+	response, err := p.transport.RoundTrip(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode/100 != 2 {
+		message, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		return errors.New(response.Status + ": " + strings.TrimSpace(string(message)))
+	}
+
+	if v == nil {
+		return nil
+	}
+
+	return json.NewDecoder(response.Body).Decode(v)
 }
