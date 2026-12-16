@@ -284,3 +284,30 @@ func freePort(t *testing.T) uint16 {
 
 	return uint16(listener.Addr().(*net.TCPAddr).Port)
 }
+
+// TestLibraryName checks that the library's name changes with its source and with the compiler,
+// and only with them.
+func TestLibraryName(t *testing.T) {
+	base := libraryName([]byte("source"), []byte("clang 17"))
+
+	tests := []struct {
+		name     string
+		source   string
+		version  string
+		wantSame bool
+	}{
+		{name: "the same", source: "source", version: "clang 17", wantSame: true},
+		{name: "another source", source: "source 2", version: "clang 17"},
+		{name: "another compiler", source: "source", version: "clang 18"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := libraryName([]byte(test.source), []byte(test.version))
+			if (got == base) != test.wantSame {
+				t.Errorf("libraryName = %s, base %s: the same is %v, want %v", got, base,
+					got == base, test.wantSame)
+			}
+		})
+	}
+}
