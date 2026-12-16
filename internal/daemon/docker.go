@@ -33,7 +33,7 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 		return nil
 	}
 
-	lock, ip, err := d.lockExternalIP(route)
+	held, err := d.lockExternalIP(route)
 	if err != nil {
 		return err
 	}
@@ -42,21 +42,21 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.InternalPort))
 	if err != nil {
-		if lock != d.ipLock {
-			_ = lock.Close()
+		if held != d.heldIP {
+			_ = held.lock.Close()
 		}
 
 		return fmt.Errorf("listen for Docker inside: %w", err)
 	}
 
-	d.setIPLock(lock)
+	d.setIPLock(held)
 
 	running := *route
-	running.ExternalIP = ip.String()
+	running.ExternalIP = held.ip.String()
 
 	d.docker = &dockerproxy.Proxy{
 		Name:       d.name,
-		ExternalIP: ip,
+		ExternalIP: held.ip,
 		DockerHost: route.DockerHost,
 		Outbound:   d.outbound,
 	}
@@ -91,16 +91,25 @@ var (
 	lastPickedIP  = netip.MustParseAddr("127.0.255.254")
 )
 
+// heldIP is an external IP the namespace holds, with the lock that reserves it.
+type heldIP struct {
+	// lock reserves ip for the namespace.
+	lock *flock.Flock
+
+	// ip is the external IP.
+	ip netip.Addr
+}
+
 // lockExternalIP reserves `route`'s external IP for this namespace, unless it holds it already,
-// and returns the lock to hold while `route` is the route to Docker, and the IP. A route that names
+// and returns it with the lock to hold while `route` is the route to Docker. A route that names
 // no IP keeps the one the namespace holds, or gets the first free one. Docker, not the daemon,
 // binds the ports containers publish on the external IP, so two namespaces sharing one would never
 // see a bind fail.
-func (d *Daemon) lockExternalIP(route *api.ToDocker) (*flock.Flock, netip.Addr, error) {
+func (d *Daemon) lockExternalIP(route *api.ToDocker) (*heldIP, error) {
 	if route.ExternalIP != "" {
 		ip := netip.MustParseAddr(route.ExternalIP)
 
-		lock, err := d.tryLockIP(ip)
+		held, err := d.tryLockIP(ip)
 		if errors.Is(err, errIPTaken) {
 			err = fmt.Errorf(
 				"docker external_ip %s is another namespace's: give each namespace its own",
@@ -108,44 +117,43 @@ func (d *Daemon) lockExternalIP(route *api.ToDocker) (*flock.Flock, netip.Addr, 
 			)
 		}
 
-		return lock, ip, err
+		return held, err
 	}
 
-	if d.ipLock != nil {
-		return d.ipLock, netip.MustParseAddr(d.dockerRoute.ExternalIP), nil
+	if d.heldIP != nil {
+		return d.heldIP, nil
 	}
 
 	for ip := firstPickedIP; ip.Compare(lastPickedIP) <= 0; ip = ip.Next() {
-		lock, err := d.tryLockIP(ip)
+		held, err := d.tryLockIP(ip)
 		if err == nil {
-			return lock, ip, nil
+			return held, nil
 		}
 
 		if !errors.Is(err, errIPTaken) {
-			return nil, netip.Addr{}, err
+			return nil, err
 		}
 	}
 
-	return nil, netip.Addr{}, fmt.Errorf("no free docker external_ip from %s to %s",
+	return nil, fmt.Errorf("no free docker external_ip from %s to %s",
 		firstPickedIP, lastPickedIP)
 }
 
 // errIPTaken is returned when another namespace holds an external IP.
 var errIPTaken = errors.New("another namespace holds the IP")
 
-// tryLockIP locks `ip` for this namespace, unless it holds it already, and returns the lock, or
-// errIPTaken if another namespace holds it.
-func (d *Daemon) tryLockIP(ip netip.Addr) (*flock.Flock, error) {
-	path := paths.IPLock(d.root, ip.String())
-	if d.ipLock != nil && d.ipLock.Path() == path {
-		return d.ipLock, nil
+// tryLockIP locks `ip` for this namespace, unless it holds it already, and returns it with the
+// lock, or errIPTaken if another namespace holds it.
+func (d *Daemon) tryLockIP(ip netip.Addr) (*heldIP, error) {
+	if d.heldIP != nil && d.heldIP.ip == ip {
+		return d.heldIP, nil
 	}
 
 	if err := os.MkdirAll(paths.IPDir(d.root, ip.String()), 0o700); err != nil {
 		return nil, err
 	}
 
-	lock := flock.New(path)
+	lock := flock.New(paths.IPLock(d.root, ip.String()))
 
 	locked, err := lock.TryLock()
 	if err != nil {
@@ -158,14 +166,14 @@ func (d *Daemon) tryLockIP(ip netip.Addr) (*flock.Flock, error) {
 		return nil, errIPTaken
 	}
 
-	return lock, nil
+	return &heldIP{lock: lock, ip: ip}, nil
 }
 
-// setIPLock holds `lock`, which may be nil, and releases the lock it held before if that's another.
-func (d *Daemon) setIPLock(lock *flock.Flock) {
-	if d.ipLock != nil && d.ipLock != lock {
-		_ = d.ipLock.Close()
+// setIPLock holds `held`, which may be nil, and releases the IP it held before if that's another.
+func (d *Daemon) setIPLock(held *heldIP) {
+	if d.heldIP != nil && d.heldIP != held {
+		_ = d.heldIP.lock.Close()
 	}
 
-	d.ipLock = lock
+	d.heldIP = held
 }
