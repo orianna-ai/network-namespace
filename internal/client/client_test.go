@@ -52,7 +52,7 @@ func TestDelete(t *testing.T) {
 
 			start := time.Now()
 
-			if err := New(root, "web").Delete(); err != nil {
+			if err := New(root, "web").Delete(t.Context()); err != nil {
 				t.Fatalf("Delete: %v", err)
 			}
 

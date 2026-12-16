@@ -53,35 +53,35 @@ func New(root, name string) *Client {
 }
 
 // Get describes the namespace.
-func (c *Client) Get() (api.Namespace, error) {
+func (c *Client) Get(ctx context.Context) (api.Namespace, error) {
 	var namespace api.Namespace
-	return namespace, c.call(http.MethodGet, "/v1/namespace", nil, &namespace)
+	return namespace, c.call(ctx, http.MethodGet, "/v1/namespace", nil, &namespace)
 }
 
 // Update replaces the namespace's routes with `spec`'s, and returns the namespace as it is then.
-func (c *Client) Update(spec api.NamespaceSpec) (api.Namespace, error) {
+func (c *Client) Update(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {
 	var namespace api.Namespace
-	return namespace, c.call(http.MethodPut, "/v1/namespace", spec, &namespace)
+	return namespace, c.call(ctx, http.MethodPut, "/v1/namespace", spec, &namespace)
 }
 
 // Add adds `spec`'s routes to the namespace's, as [api.NamespaceSpec.AddRoute] does, and returns
 // the namespace as it is then.
-func (c *Client) Add(spec api.NamespaceSpec) (api.Namespace, error) {
+func (c *Client) Add(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {
 	var namespace api.Namespace
-	return namespace, c.call(http.MethodPatch, "/v1/namespace", spec, &namespace)
+	return namespace, c.call(ctx, http.MethodPatch, "/v1/namespace", spec, &namespace)
 }
 
 // RemoveRoutes removes the routes that match `filter`, as [api.Route.Matches] has it, and returns
 // the namespace as it is then. It's an error if none does.
-func (c *Client) RemoveRoutes(filter api.Route) (api.Namespace, error) {
+func (c *Client) RemoveRoutes(ctx context.Context, filter api.Route) (api.Namespace, error) {
 	var namespace api.Namespace
-	return namespace, c.call(http.MethodDelete, "/v1/namespace/routes", filter, &namespace)
+	return namespace, c.call(ctx, http.MethodDelete, "/v1/namespace/routes", filter, &namespace)
 }
 
 // Delete ends the namespace, and waits until it has: until the API socket it called is gone.
 // A create of the same name can start a new namespace meanwhile, with a new socket at the same
 // path, which doesn't count.
-func (c *Client) Delete() error {
+func (c *Client) Delete(ctx context.Context) error {
 	path := paths.APISocket(c.root, c.name)
 
 	socket, err := os.Stat(path)
@@ -89,7 +89,7 @@ func (c *Client) Delete() error {
 		return notRunning(c.name, err)
 	}
 
-	if err := c.call(http.MethodDelete, "/v1/namespace", nil, nil); err != nil {
+	if err := c.call(ctx, http.MethodDelete, "/v1/namespace", nil, nil); err != nil {
 		return err
 	}
 
@@ -99,7 +99,11 @@ func (c *Client) Delete() error {
 			return nil
 		}
 
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 
 	return fmt.Errorf("%s didn't end within %s", c.name, DeleteTimeout)
@@ -115,7 +119,7 @@ func sameSocket(path string, socket os.FileInfo) bool {
 
 // call sends `body` as JSON with `method` to `path` on the namespace's API, and decodes the reply
 // into `result`, or returns the error the API gave.
-func (c *Client) call(method, path string, body, result any) error {
+func (c *Client) call(ctx context.Context, method, path string, body, result any) error {
 	var data []byte
 
 	if body != nil {
@@ -125,7 +129,12 @@ func (c *Client) call(method, path string, body, result any) error {
 		}
 	}
 
-	request, err := http.NewRequest(method, "http://network-namespace"+path, bytes.NewReader(data))
+	request, err := http.NewRequestWithContext(
+		ctx,
+		method,
+		"http://network-namespace"+path,
+		bytes.NewReader(data),
+	)
 	if err != nil {
 		return err
 	}
