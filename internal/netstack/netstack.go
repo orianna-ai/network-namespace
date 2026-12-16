@@ -7,6 +7,7 @@
 package netstack
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
