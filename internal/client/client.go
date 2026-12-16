@@ -130,7 +130,7 @@ func (c *Client) Exec(command []string) (int, error) {
 		return 0, err
 	}
 
-	var started api.ExecMessage
+	var started api.ExecStatus
 	if _, err := seqpacket.ReceiveUnix(conn, &started); err != nil {
 		return 0, err
 	}
@@ -158,12 +158,12 @@ func (c *Client) Exec(command []string) (int, error) {
 
 	go func() {
 		for sig := range signals {
-			_ = seqpacket.SendUnix(conn, api.ExecMessage{Signal: int(sig.(syscall.Signal))})
+			_ = seqpacket.SendUnix(conn, api.ExecSignal{Signal: int(sig.(syscall.Signal))})
 		}
 	}()
 
 	for {
-		var message api.ExecMessage
+		var message api.ExecStatus
 		if _, err := seqpacket.ReceiveUnix(conn, &message); err != nil {
 			return 0, fmt.Errorf("lost %s before the command exited: %w", c.name, err)
 		}

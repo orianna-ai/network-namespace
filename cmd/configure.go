@@ -292,7 +292,9 @@ func readNamespace(path string) (api.Namespace, error) {
 		source = path
 	}
 
-	namespace, err := api.DecodeNamespace(file)
+	var namespace api.Namespace
+
+	err := api.Decode(file, &namespace)
 	if errors.Is(err, api.ErrEmpty) {
 		return api.Namespace{}, fmt.Errorf("%s is empty", source)
 	}

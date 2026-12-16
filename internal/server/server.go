@@ -126,8 +126,8 @@ func handler(d *daemon.Daemon) http.Handler {
 			return
 		}
 
-		spec, err := api.DecodeSpec(http.MaxBytesReader(w, r.Body, maxBody))
-		if err != nil {
+		var spec api.Spec
+		if err := api.Decode(http.MaxBytesReader(w, r.Body, maxBody), &spec); err != nil {
 			replyDecodeError(w, err)
 			return
 		}
@@ -204,7 +204,7 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 	if len(files) != 3 {
 		seqpacket.Close(files)
 
-		_ = seqpacket.SendUnix(conn, api.ExecMessage{Error: "exec needs stdin, stdout and stderr"})
+		_ = seqpacket.SendUnix(conn, api.ExecStatus{Error: "exec needs stdin, stdout and stderr"})
 
 		return
 	}
@@ -219,12 +219,12 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 
 	if err != nil {
 		code := startFailure(err)
-		_ = seqpacket.SendUnix(conn, api.ExecMessage{Error: err.Error(), ExitCode: &code})
+		_ = seqpacket.SendUnix(conn, api.ExecStatus{Error: err.Error(), ExitCode: &code})
 
 		return
 	}
 
-	if err := seqpacket.SendUnix(conn, api.ExecMessage{Started: true}); err != nil {
+	if err := seqpacket.SendUnix(conn, api.ExecStatus{Started: true}); err != nil {
 		_ = process.Signal(syscall.SIGHUP)
 	}
 
@@ -233,7 +233,7 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 
 	go func() {
 		for {
-			var message api.ExecMessage
+			var message api.ExecSignal
 			if _, err := seqpacket.ReceiveUnix(conn, &message); err != nil {
 				select {
 				case <-exited:
@@ -254,7 +254,7 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 
 	close(exited)
 
-	_ = seqpacket.SendUnix(conn, api.ExecMessage{ExitCode: &code})
+	_ = seqpacket.SendUnix(conn, api.ExecStatus{ExitCode: &code})
 }
 
 // startFailure is the exit code for a command that didn't start, as env and docker run use: 127

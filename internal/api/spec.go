@@ -145,49 +145,6 @@ func (s Spec) WithoutDuplicates() Spec {
 	return s
 }
 
-func (r Route) validate() error {
-	switch {
-	case r.Kind() == "":
-		return fmt.Errorf(
-			"set exactly one of %s, %s, %s and %s",
-			KindFromHost,
-			KindToInternet,
-			KindToHost,
-			KindToDocker,
-		)
-
-	case r.FromHost != nil:
-		if r.FromHost.InternalPort == 0 {
-			return fmt.Errorf("a route from the host needs its port inside")
-		}
-
-		if r.FromHost.ExternalIP != "" {
-			if _, err := netip.ParseAddr(r.FromHost.ExternalIP); err != nil {
-				return err
-			}
-		}
-
-	case r.ToHost != nil:
-		if r.ToHost.InternalPort == 0 && r.ToHost.ExternalPort != 0 {
-			return fmt.Errorf("a route to a host port needs the port inside it maps to")
-		}
-
-	case r.ToDocker != nil:
-		localhost := netip.AddrFrom4([4]byte{127, 0, 0, 1})
-
-		ip, err := netip.ParseAddr(r.ToDocker.ExternalIP)
-		if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == localhost {
-			return fmt.Errorf(
-				"docker external_ip %q isn't a loopback address other than 127.0.0.1, "+
-					"such as 127.0.0.2",
-				r.ToDocker.ExternalIP,
-			)
-		}
-	}
-
-	return nil
-}
-
 // HasRoute reports whether the spec has a route of the kind `kind`.
 func (s Spec) HasRoute(kind string) bool {
 	return slices.ContainsFunc(s.Routes, func(route Route) bool { return route.Kind() == kind })
@@ -211,24 +168,6 @@ func (s *Spec) AddRoute(route Route) {
 	}
 
 	s.Routes = append(s.Routes, route)
-}
-
-// clash reports whether `a` and `b` can't both be routes: two inbound routes listening on the same
-// host port and address, or two routes to Docker.
-func clash(a, b Route) bool {
-	if a.ToDocker != nil && b.ToDocker != nil {
-		return true
-	}
-
-	if a.FromHost == nil || b.FromHost == nil || a.FromHost.ExternalPort == 0 ||
-		a.FromHost.ExternalPort != b.FromHost.ExternalPort {
-		return false
-	}
-
-	wildcard := func(ip string) bool { return ip == "" || ip == "0.0.0.0" || ip == "::" }
-
-	return a.FromHost.ExternalIP == b.FromHost.ExternalIP || wildcard(a.FromHost.ExternalIP) ||
-		wildcard(b.FromHost.ExternalIP)
 }
 
 // Docker is the spec's route to Docker, if any.
