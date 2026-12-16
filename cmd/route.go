@@ -58,7 +58,7 @@ Kinds and their fields:
   from-host --internal-port PORT [--external-port PORT] [--external-ip IP]
       Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
       every address), and carry each connection to --internal-port inside. Without
-      --external-port, it takes a free port, which status.routes shows.
+      --external-port, it takes a free port, which get shows.
   to-internet [--external-port PORT]
       Reach public addresses, on every port or only --external-port, and the host's DNS
       resolvers. The host's own addresses aren't public.
@@ -72,7 +72,7 @@ Kinds and their fields:
       --docker-host is the daemon, written as DOCKER_HOST is: unix:///var/run/docker.sock or
       tcp://127.0.0.1:2375, route's own DOCKER_HOST by default, or unix:///var/run/docker.sock.
       Containers publish their ports on --external-ip, a loopback address other than 127.0.0.1,
-      a free one by default, which status.routes shows. Those ports reach localhost inside.
+      a free one by default, which get shows. Those ports reach localhost inside.
 Private, link-local and special-purpose addresses, such as the cloud's metadata server, are
 never reachable.
 

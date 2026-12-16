@@ -171,10 +171,12 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	return d, nil
 }
 
-// Get describes the namespace.
+// Get describes the namespace: its routes as they run, with the host ports, external IP and Docker
+// daemon they picked filled in, and its status.
 func (d *Daemon) Get() api.Namespace {
 	d.mu.Lock()
-	spec, routes := d.spec, d.routes
+	spec := d.spec
+	spec.Routes = d.routes
 	d.mu.Unlock()
 
 	return api.Namespace{
@@ -184,7 +186,6 @@ func (d *Daemon) Get() api.Namespace {
 			PID:            d.ns.PID(),
 			IP:             d.address.String(),
 			GatewayIP:      d.gateway.String(),
-			Routes:         routes,
 			Dir:            paths.NamespaceDir(d.root, d.name),
 			ListeningPorts: d.listening(),
 		},

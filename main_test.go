@@ -83,7 +83,7 @@ func TestFromHostDefaultIP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ip := namespace.Status.Routes[0].FromHost.ExternalIP; ip != "127.0.0.1" {
+	if ip := namespace.Routes[0].FromHost.ExternalIP; ip != "127.0.0.1" {
 		t.Errorf("from-host listens on %q, want 127.0.0.1", ip)
 	}
 }
@@ -726,8 +726,8 @@ func TestLargeSpec(t *testing.T) {
 	t.Cleanup(func() { _ = c.command("delete", "large").Run() })
 
 	out, _ := c.run("get", "large")
-	if n := strings.Count(out, "to_host"); n != 8000 {
-		t.Errorf("get large has %d routes to the host, want 4000 in spec and status", n)
+	if n := strings.Count(out, "to_host"); n != 4000 {
+		t.Errorf("get large has %d routes to the host, want 4000", n)
 	}
 }
 
@@ -1082,7 +1082,7 @@ func dockerRoute(t *testing.T, c cli, name string) api.ToDocker {
 		t.Fatalf("get %s: %q", name, out)
 	}
 
-	for _, route := range namespace.Status.Routes {
+	for _, route := range namespace.Routes {
 		if route.ToDocker != nil {
 			return *route.ToDocker
 		}
@@ -1632,13 +1632,11 @@ func inboundPorts(t *testing.T, out string) []int {
 	t.Helper()
 
 	var namespace struct {
-		Status struct {
-			Routes []struct {
-				FromHost *struct {
-					ExternalPort int `json:"external_port"`
-				} `json:"from_host"`
-			} `json:"routes"`
-		} `json:"status"`
+		Routes []struct {
+			FromHost *struct {
+				ExternalPort int `json:"external_port"`
+			} `json:"from_host"`
+		} `json:"routes"`
 	}
 
 	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
@@ -1647,7 +1645,7 @@ func inboundPorts(t *testing.T, out string) []int {
 
 	var ports []int
 
-	for _, route := range namespace.Status.Routes {
+	for _, route := range namespace.Routes {
 		if route.FromHost != nil {
 			ports = append(ports, route.FromHost.ExternalPort)
 		}
@@ -1706,4 +1704,40 @@ func eventually(done func() bool, timeout time.Duration) bool {
 	}
 
 	return false
+}
+
+// TestRouteFileTakesGetBack checks that get's output, routes with their picked values filled in,
+// can go back to route -f without opening a second host port.
+func TestRouteFileTakesGetBack(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("back")
+
+	c.run("route", "back", "from-host", "--internal-port", "3000")
+
+	out, _ := c.run("get", "back")
+	before := inboundPorts(t, out)
+
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"added", []string{"route", "back", "-f", "-"}},
+		{"overwritten", []string{"route", "back", "-f", "-", "--overwrite"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := c.with(t).command(test.args...)
+			command.Stdin = strings.NewReader(out)
+
+			if result, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, result)
+			}
+
+			after, _ := c.with(t).run("get", "back")
+			if got := inboundPorts(t, after); !slices.Equal(got, before) {
+				t.Errorf("host ports %v, want %v", got, before)
+			}
+		})
+	}
 }

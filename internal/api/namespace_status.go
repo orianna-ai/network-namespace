@@ -11,10 +11,6 @@ type NamespaceStatus struct {
 	// GatewayIP is the gateway's IPv4 address, which commands inside reach the host at.
 	GatewayIP string `json:"gateway_ip"`
 
-	// Routes are the spec's routes as they are, with the host ports routes into the namespace
-	// listen on.
-	Routes []Route `json:"routes"`
-
 	// Dir is the namespace's folder on the host, which holds its sockets, its lock and its log.
 	Dir string `json:"dir"`
 
