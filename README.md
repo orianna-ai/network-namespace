@@ -67,6 +67,9 @@ success: run `get` to see the host ports a route picked. Errors go to stderr, an
 waits for. It lists TCP ports only: a server listening on UDP alone never shows there, so `wait`
 can't wait for it.
 
+`exec` runs its command in a process group of its own and passes signals on to the whole group,
+as a terminal does. If `exec` ends first, even killed with `SIGKILL`, the group is killed too.
+
 ## Routes
 
 | Kind | Lets |

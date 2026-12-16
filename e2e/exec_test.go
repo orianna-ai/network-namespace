@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -237,4 +238,100 @@ func TestExecNotRunning(t *testing.T) {
 	if code != 125 || !strings.Contains(stderr, "no namespace of that name is running") {
 		t.Errorf("exec in a namespace that isn't running exited %d: %q", code, stderr)
 	}
+}
+
+// TestKilledExecEndsItsCommand checks that killing exec with SIGKILL, as a caller ending a boot
+// with kill -9 -PGID does, ends its command and every process the command started, though exec
+// can't pass SIGKILL on, and a process ignores SIGHUP.
+func TestKilledExecEndsItsCommand(t *testing.T) {
+	c := newCLI(t)
+
+	tests := []struct {
+		name   string
+		script string
+	}{
+		{"a grandchild", "sleep MARKER & wait"},
+		{"a grandchild that ignores SIGHUP", "nohup sleep MARKER >/dev/null 2>&1 & wait"},
+		{"a command that ignores SIGHUP", "trap '' HUP; sleep MARKER & wait"},
+		{"a command that traps SIGHUP", "trap : HUP; sleep MARKER & while :; do wait; done"},
+	}
+
+	for i, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c := c.with(t)
+			c.namespace("killed")
+
+			marker := fmt.Sprintf("%d.%d", 500+i, time.Now().UnixNano()%1000)
+
+			client := c.command("exec", "killed", "--", "sh", "-c",
+				strings.ReplaceAll(test.script, "MARKER", marker))
+			client.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+			if err := client.Start(); err != nil {
+				t.Fatal(err)
+			}
+
+			if !eventually(func() bool { return len(running(marker)) > 0 }, 5*time.Second) {
+				t.Fatal("the command didn't start")
+			}
+
+			_ = syscall.Kill(-client.Process.Pid, syscall.SIGKILL)
+			_ = client.Wait()
+
+			if !eventually(func() bool { return len(running(marker)) == 0 }, 5*time.Second) {
+				t.Errorf("survived exec: %q", running(marker))
+			}
+
+			_ = c.command("delete", "killed").Run()
+		})
+	}
+}
+
+// TestExecSignalsReachTheGroup checks that a signal exec passes on reaches every process in its
+// command's process group, as a terminal's does, not only the command: a foreground child of a
+// shell that traps the signal ends.
+func TestExecSignalsReachTheGroup(t *testing.T) {
+	c := newCLI(t)
+
+	tests := []struct {
+		name   string
+		signal syscall.Signal
+		trap   string
+	}{
+		{"SIGTERM", syscall.SIGTERM, "TERM"},
+		{"SIGINT", syscall.SIGINT, "INT"},
+		{"SIGHUP", syscall.SIGHUP, "HUP"},
+	}
+
+	for i, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c := c.with(t)
+			c.namespace("group")
+
+			marker := fmt.Sprintf("%d.%d", 600+i, time.Now().UnixNano()%1000)
+			script := fmt.Sprintf("trap : %s; sleep %s; while :; do sleep 0.1; done",
+				test.trap, marker)
+
+			client := c.start("exec", "group", "--", "sh", "-c", script)
+
+			if !eventually(func() bool { return sleeping(marker) }, 5*time.Second) {
+				t.Fatal("the command didn't start")
+			}
+
+			_ = client.Process.Signal(test.signal)
+
+			if !eventually(func() bool { return !sleeping(marker) }, 5*time.Second) {
+				t.Errorf("%s didn't reach the command's child", test.name)
+			}
+
+			_ = c.command("delete", "group").Run()
+		})
+	}
+}
+
+// sleeping reports whether a sleep whose command line contains `marker` is running.
+func sleeping(marker string) bool {
+	return slices.ContainsFunc(running(marker), func(cmdline string) bool {
+		return strings.HasPrefix(cmdline, "sleep ")
+	})
 }
