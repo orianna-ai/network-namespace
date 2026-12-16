@@ -303,7 +303,10 @@ func TestAddRouteUpdatesSettings(t *testing.T) {
 			"to-internet on one port is another route",
 			[]string{"to-internet --blocked-cidr 1.1.1.1"},
 			"to-internet --external-port 443",
-			[]string{"to-internet --blocked-cidr 1.1.1.1/32", "to-internet --external-port 443"},
+			[]string{
+				"to-internet --blocked-cidr 1.1.1.1/32",
+				"to-internet --external-port 443" + defaultBlockFlags(),
+			},
 		},
 	}
 
@@ -335,4 +338,51 @@ func TestWithoutDuplicatesMerges(t *testing.T) {
 	if got := routeStrings(spec.Routes); !slices.Equal(got, want) {
 		t.Errorf("routes = %q, want %q", got, want)
 	}
+}
+
+// TestDefaultBlocks checks where a route to the internet gets DefaultBlockedCIDRs: a spec that's
+// created or replaces another gives them to a route that names no ranges, and adding a new route
+// adds them to the ranges it names. An empty list blocks none.
+func TestDefaultBlocks(t *testing.T) {
+	none := Route{ToInternet: &ToInternet{BlockedCIDRs: []string{}}}
+
+	tests := []struct {
+		name  string
+		added bool
+		route Route
+		want  string
+	}{
+		{"a spec's route naming no ranges", false, route(t, "to-internet"),
+			"to-internet" + defaultBlockFlags()},
+		{"a spec's route naming some", false, route(t, "to-internet --blocked-cidr 1.1.1.1"),
+			"to-internet --blocked-cidr 1.1.1.1/32"},
+		{"a spec's route with an empty list", false, none, "to-internet"},
+		{"an added route naming no ranges", true, route(t, "to-internet"),
+			"to-internet" + defaultBlockFlags()},
+		{"an added route naming some", true, route(t, "to-internet --blocked-cidr 1.1.1.1"),
+			"to-internet" + strings.Replace(defaultBlockFlags(), " --blocked-cidr 10.0.0.0/8",
+				" --blocked-cidr 1.1.1.1/32 --blocked-cidr 10.0.0.0/8", 1)},
+		{"an added route with an empty list", true, none, "to-internet"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			spec := NamespaceSpec{Routes: []Route{test.route}}.WithDefaultBlocks()
+			if test.added {
+				spec = NamespaceSpec{}
+				spec.AddRoute(test.route)
+			}
+
+			if got := spec.Routes[0].String(); got != test.want {
+				t.Errorf("route = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// defaultBlockFlags are DefaultBlockedCIDRs as String writes a route's flags.
+func defaultBlockFlags() string {
+	cidrs := slices.Sorted(slices.Values(DefaultBlockedCIDRs))
+
+	return " --blocked-cidr " + strings.Join(cidrs, " --blocked-cidr ")
 }

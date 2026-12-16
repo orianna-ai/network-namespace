@@ -62,15 +62,17 @@ describes each command in full, including the JSON, the exit codes and the files
 | `to-host [--internal-port PORT [--external-port PORT]]` | commands inside reach the host's `localhost` |
 | `to-docker [--docker-host DOCKER_HOST] [--external-ip IP]` | commands inside use a Docker daemon |
 
-Internal ports are inside the namespace, external ports on the host. Private (RFC 1918),
-link-local and other special-purpose addresses, such as the cloud's metadata server, are never
-reachable. Everything else is the internet, including a GKE cluster's service range, where the
-Kubernetes API answers. `--blocked-cidr` refuses a range anyway, for commands `exec` runs (Docker
-containers' traffic doesn't pass through the namespace):
+Internal ports are inside the namespace, external ports on the host. A new `to-internet` route
+blocks the ranges that aren't on the internet: private (RFC 1918), link-local, such as the
+cloud's metadata server, and the other special-purpose ranges, which `get` lists in its
+`blocked_cidrs`. `--blocked-cidr` blocks more, such as a GKE cluster's service range, where the
+Kubernetes API answers, and `--remove` unblocks one. Blocks apply to commands `exec` runs; Docker
+containers' traffic doesn't pass through the namespace.
 
 ```sh
 network-namespace route web to-internet --blocked-cidr 34.118.224.0/20           # add a block
 network-namespace route web to-internet --blocked-cidr 34.118.224.0/20 --remove  # remove it
+network-namespace route web to-internet --blocked-cidr 10.0.0.0/8 --remove       # reach 10.x
 network-namespace route web to-internet --blocked-domain example.com             # NXDOMAIN
 ```
 
