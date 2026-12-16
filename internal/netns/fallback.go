@@ -52,7 +52,7 @@ type fallback struct {
 
 // startFallback installs the fallback `config` describes and keeps its set in step until stop.
 func startFallback(config helperConfig) (*fallback, error) {
-	f, err := setUpFallback(config.TapName, config.Fallback)
+	f, err := setupFallback(config.TapName, config.Fallback)
 	if err != nil {
 		return nil, err
 	}
@@ -106,10 +106,10 @@ func setRouteLocalnet(on bool) error {
 	return nil
 }
 
-// setUpDNS sends DNS queries over TCP and UDP to `resolvers`, the host's resolvers on loopback
+// setupDNS sends DNS queries over TCP and UDP to `resolvers`, the host's resolvers on loopback
 // addresses, out through `tapName` to `target`. Inside, those addresses are the namespace's own,
 // where nothing answers.
-func setUpDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
+func setupDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
 	if len(resolvers) == 0 {
 		return nil
 	}
@@ -176,9 +176,9 @@ func setUpDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
 	return nil
 }
 
-// setUpFallback lets connections to 127.0.0.1 leave through `tapName` and installs the NAT rules
+// setupFallback lets connections to 127.0.0.1 leave through `tapName` and installs the NAT rules
 // that send them to `target`.
-func setUpFallback(tapName string, target netip.Addr) (*fallback, error) {
+func setupFallback(tapName string, target netip.Addr) (*fallback, error) {
 	if err := setRouteLocalnet(true); err != nil {
 		return nil, err
 	}

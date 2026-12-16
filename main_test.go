@@ -334,6 +334,61 @@ func TestConfigureAddsInboundRoutes(t *testing.T) {
 	}
 }
 
+const stuck = `
+import socket, time
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("127.0.0.1", 3000))
+server.listen(0)
+time.sleep(60)
+`
+
+// A command that listens but never accepts holds up only the connections to it, not the
+// namespace's other calls.
+func TestStuckListenerLeavesTheNamespaceAnswering(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+
+	port := freePort(t)
+	c.namespace("stuck", "--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port))
+	c.start("exec", "stuck", "--", "python3", "-c", stuck)
+
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		out, _ := c.run("get", "stuck")
+		if strings.Contains(strings.Join(strings.Fields(out), ""), `"listening_ports":[3000]`) {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("nothing listened on 3000 inside: %s", out)
+		}
+	}
+
+	// The accept queue fills up, and connections past it wait.
+	for range 8 {
+		conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { conn.Close() })
+	}
+
+	time.Sleep(time.Second)
+
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+
+	defer cancel()
+
+	command := exec.CommandContext(ctx, c.bin, "get", "stuck")
+	command.Env = c.env
+
+	if err := command.Run(); err != nil {
+		t.Fatalf("get with connections waiting inside: %v after %s", err, time.Since(start))
+	}
+}
+
 const connect = `
 import socket, sys, threading, time
 def tcp(host, port):
@@ -562,6 +617,17 @@ func TestExecSignal(t *testing.T) {
 
 	if err := other.Wait(); err != nil || out.String() != "done\n" {
 		t.Errorf("the other command: %v, %q; want it to finish", err, out.String())
+	}
+}
+
+// Commands inside don't inherit the socket the daemon talks to the helper over.
+func TestExecDoesNotInheritTheHelperSocket(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("fds")
+
+	out, code := c.run("exec", "fds", "--", "sh", "-c", "readlink /proc/$$/fd/3 || true")
+	if code != 0 || strings.Contains(out, "socket:") {
+		t.Errorf("exec: %d, %q; want fd 3 not to be a socket", code, out)
 	}
 }
 

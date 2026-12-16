@@ -53,9 +53,14 @@ type Config struct {
 
 // Stack carries a namespace's outbound connections.
 type Stack struct {
+	// config is how the stack was started.
 	config Config
-	tap    *os.File
-	stack  *stack.Stack
+
+	// tap is the TAP device the stack serves, which goes away when it's closed.
+	tap *os.File
+
+	// stack is the userspace network stack on the gateway's side of the link.
+	stack *stack.Stack
 }
 
 // Start serves the TAP device tap, whose other end is in the namespace. The device goes away when
