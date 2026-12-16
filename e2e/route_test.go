@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os/exec"
 	"slices"
@@ -443,4 +444,188 @@ func TestRouteAllowedCIDR(t *testing.T) {
 	if code != 125 || !strings.Contains(stderr, "only to-internet takes --allowed-cidr") {
 		t.Errorf("to-host with --allowed-cidr exited %d: %q", code, stderr)
 	}
+}
+
+// chunk is how much each iteration of a throughput benchmark moves: 1 MiB.
+const chunk = 1 << 20
+
+// serveForBenchmark is a Python TCP server on 127.0.0.1:3000 for the benchmarks of routes from
+// the host. Given "stream", it sends zeros to each connection until the connection closes; given
+// "reply", it sends "ok" and closes.
+const serveForBenchmark = `
+import socket, sys
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("127.0.0.1", 3000))
+server.listen(128)
+zeros = bytes(1 << 20)
+while True:
+    conn, _ = server.accept()
+    try:
+        if sys.argv[1] == "stream":
+            while True:
+                conn.sendall(zeros)
+        else:
+            conn.sendall(b"ok")
+    except OSError:
+        pass
+    finally:
+        conn.close()
+`
+
+// dialForBenchmark is a Python TCP client for the benchmarks of routes to the host, which
+// connects to the host's localhost on the port it's given. Given "stream", it reads one
+// connection until it ends; given "reply", it connects, reads "ok" and closes, over and over.
+const dialForBenchmark = `
+import socket, sys
+port = int(sys.argv[2])
+if sys.argv[1] == "stream":
+    conn = socket.create_connection(("127.0.0.1", port))
+    buffer = bytearray(1 << 20)
+    while conn.recv_into(buffer):
+        pass
+else:
+    while True:
+        conn = socket.create_connection(("127.0.0.1", port))
+        conn.recv(2)
+        conn.close()
+`
+
+// BenchmarkFromHost measures how fast the host reads from a command inside through a route from
+// the host, over one connection.
+func BenchmarkFromHost(b *testing.B) {
+	conn, err := net.Dial("tcp", serveInside(b, "stream"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer conn.Close()
+
+	buffer := make([]byte, chunk)
+
+	b.SetBytes(chunk)
+
+	for b.Loop() {
+		if _, err := io.ReadFull(conn, buffer); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkFromHostConnect measures a new connection from the host to a command inside through a
+// route from the host, until the command's first reply.
+func BenchmarkFromHostConnect(b *testing.B) {
+	address := serveInside(b, "reply")
+
+	for b.Loop() {
+		if err := readReply(address); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkToHost measures how fast a command inside reads from the host's localhost through a
+// route to the host, over one connection.
+func BenchmarkToHost(b *testing.B) {
+	conn := acceptFromInside(b, "stream")
+	zeros := make([]byte, chunk)
+
+	b.SetBytes(chunk)
+
+	for b.Loop() {
+		if _, err := conn.Write(zeros); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkToHostConnect measures a new connection from a command inside to the host's localhost
+// through a route to the host, from when the host accepts it until it's answered.
+func BenchmarkToHostConnect(b *testing.B) {
+	listener := listenForInside(b, "reply")
+
+	for b.Loop() {
+		conn, err := listener.Accept()
+		if err != nil {
+			b.Fatal(err)
+		}
+
+		_, _ = conn.Write([]byte("ok"))
+		conn.Close()
+	}
+}
+
+// serveInside starts serveForBenchmark in `mode` inside a namespace with a route from the host,
+// waits until it answers, and returns the host address that reaches it.
+func serveInside(b *testing.B, mode string) string {
+	b.Helper()
+
+	c := newCLI(b)
+	needs(b, "python3")
+
+	out := c.namespace("bench", "from-host --external-ip 127.0.0.1 --internal-port 3000")
+	address := fmt.Sprintf("127.0.0.1:%d", inboundPorts(b, out)[0])
+
+	c.start("exec", "bench", "--", "python3", "-c", serveForBenchmark, mode)
+
+	if !eventually(func() bool { return readReply(address) == nil }, 10*time.Second) {
+		b.Fatalf("nothing answered on %s", address)
+	}
+
+	return address
+}
+
+// readReply connects to `address`, reads two bytes and closes the connection.
+func readReply(address string) error {
+	conn, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+
+	_, err = io.ReadFull(conn, make([]byte, 2))
+
+	return err
+}
+
+// listenForInside listens on the host's localhost and starts dialForBenchmark in `mode` inside a
+// namespace with a route to the host, connecting to that listener, which it returns.
+func listenForInside(b *testing.B, mode string) net.Listener {
+	b.Helper()
+
+	c := newCLI(b)
+	needs(b, "python3")
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.Cleanup(func() { listener.Close() })
+
+	port := listener.Addr().(*net.TCPAddr).Port
+
+	c.namespace("bench", "to-host")
+	c.start("exec", "bench", "--", "python3", "-c", dialForBenchmark, mode, strconv.Itoa(port))
+
+	return listener
+}
+
+// acceptFromInside starts dialForBenchmark in `mode` and returns the first connection it makes,
+// which it closes when the benchmark ends.
+func acceptFromInside(b *testing.B, mode string) net.Conn {
+	b.Helper()
+
+	listener := listenForInside(b, mode)
+	_ = listener.(*net.TCPListener).SetDeadline(time.Now().Add(10 * time.Second))
+
+	conn, err := listener.Accept()
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.Cleanup(func() { conn.Close() })
+
+	return conn
 }

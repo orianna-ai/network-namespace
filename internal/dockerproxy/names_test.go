@@ -356,3 +356,23 @@ func TestUnscopeResponse(t *testing.T) {
 		})
 	}
 }
+
+// BenchmarkScopeRequest measures the work the proxy adds to a container create, a typical
+// Compose request, apart from the daemon's answers to its lookups, which a fake answers here.
+func BenchmarkScopeRequest(b *testing.B) {
+	n := fakeNames("/networks/app_default.a", "/volumes/app_data.a")
+	body := `{"Image":"postgres","HostConfig":{"Binds":["app_data:/var/lib/postgresql/data"],` +
+		`"NetworkMode":"app_default"},"NetworkingConfig":{"EndpointsConfig":{"app_default":{}}}}`
+
+	for b.Loop() {
+		r := httptest.NewRequest(
+			http.MethodPost,
+			"/v1.47/containers/create?name=app-db-1",
+			strings.NewReader(body),
+		)
+
+		if err := n.scopeRequest(r); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

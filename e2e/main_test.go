@@ -47,7 +47,7 @@ var (
 // cli runs the binary with a home directory of its own, so tests don't see each other's
 // namespaces.
 type cli struct {
-	t    *testing.T
+	t    testing.TB
 	bin  string
 	home string
 	env  []string
@@ -55,8 +55,8 @@ type cli struct {
 
 // newCLI builds the binary, once for every test, and skips the test if it can't create a
 // namespace here.
-func newCLI(t *testing.T) cli {
-	t.Helper()
+func newCLI(tb testing.TB) cli {
+	tb.Helper()
 
 	buildOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "network-namespace-test")
@@ -76,15 +76,15 @@ func newCLI(t *testing.T) cli {
 	})
 
 	if buildErr != nil {
-		t.Fatal(buildErr)
+		tb.Fatal(buildErr)
 	}
 
-	home := t.TempDir()
-	c := cli{t: t, bin: binary, home: home, env: append(os.Environ(), "HOME="+home)}
+	home := tb.TempDir()
+	c := cli{t: tb, bin: binary, home: home, env: append(os.Environ(), "HOME="+home)}
 
 	probe := c.command("create", "probe")
 	if out, err := probe.CombinedOutput(); err != nil {
-		t.Skipf("can't create namespaces here: %v: %s", err, out)
+		tb.Skipf("can't create namespaces here: %v: %s", err, out)
 	}
 
 	_ = c.command("delete", "probe").Run()
@@ -343,12 +343,12 @@ print("tcp", tcp())
 `
 
 // needs skips the test unless every one of `programs` is on PATH.
-func needs(t *testing.T, programs ...string) {
-	t.Helper()
+func needs(tb testing.TB, programs ...string) {
+	tb.Helper()
 
 	for _, program := range programs {
 		if _, err := exec.LookPath(program); err != nil {
-			t.Skipf("needs %s", program)
+			tb.Skipf("needs %s", program)
 		}
 	}
 }
@@ -471,8 +471,8 @@ func results(out string) map[string]string {
 
 // inboundPorts returns the host ports of the inbound routes in a namespace as get prints it,
 // sorted.
-func inboundPorts(t *testing.T, out string) []int {
-	t.Helper()
+func inboundPorts(tb testing.TB, out string) []int {
+	tb.Helper()
 
 	var namespace struct {
 		Routes map[string]struct {
@@ -483,7 +483,7 @@ func inboundPorts(t *testing.T, out string) []int {
 	}
 
 	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
-		t.Fatalf("%v: %s", err, out)
+		tb.Fatalf("%v: %s", err, out)
 	}
 
 	var ports []int
