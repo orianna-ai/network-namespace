@@ -36,9 +36,9 @@ with --overwrite, replaces all of the namespace's routes with them. -f doesn't g
 
 Kinds and their fields:
   from-host --internal-port PORT [--external-port PORT] [--external-ip IP]
-      Listen on the host's --external-port, on --external-ip or every address, and carry each
-      connection to --internal-port inside. Without --external-port, it takes a free port, which
-      status.routes shows.
+      Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
+      every address), and carry each connection to --internal-port inside. Without
+      --external-port, it takes a free port, which status.routes shows.
   to-internet [--external-port PORT]
       Reach public addresses, on every port or only --external-port, and the host's DNS
       resolvers. The host's own addresses aren't public.

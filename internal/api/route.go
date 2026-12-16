@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -23,9 +24,14 @@ type Route struct {
 	ToDocker *ToDocker `json:"to_docker,omitempty"`
 }
 
+// DefaultExternalIP is the host address a from_host route listens on if it names none: only the
+// host, and other namespaces through their gateways, reach it.
+const DefaultExternalIP = "127.0.0.1"
+
 // FromHost listens on a host port and carries each connection to a port inside.
 type FromHost struct {
-	// ExternalIP is the host address it listens on, every address if empty.
+	// ExternalIP is the host address it listens on, DefaultExternalIP if empty. 0.0.0.0 or ::
+	// listens on every address, which the network can reach.
 	ExternalIP string `json:"external_ip,omitempty"`
 
 	// ExternalPort is the host port it listens on. If 0, it takes a free port, which status shows.
@@ -191,10 +197,11 @@ func Clash(a, b Route) bool {
 		return false
 	}
 
-	wildcard := func(ip string) bool { return ip == "" || ip == "0.0.0.0" || ip == "::" }
+	ipA := cmp.Or(a.FromHost.ExternalIP, DefaultExternalIP)
+	ipB := cmp.Or(b.FromHost.ExternalIP, DefaultExternalIP)
+	wildcard := func(ip string) bool { return ip == "0.0.0.0" || ip == "::" }
 
-	return a.FromHost.ExternalIP == b.FromHost.ExternalIP || wildcard(a.FromHost.ExternalIP) ||
-		wildcard(b.FromHost.ExternalIP)
+	return ipA == ipB || wildcard(ipA) || wildcard(ipB)
 }
 
 // ParseRoute parses a route as String writes it and route add takes it: its kind, as from-host,
