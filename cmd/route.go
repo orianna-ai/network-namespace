@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"errors"
+
 	"github.com/spf13/cobra"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
@@ -15,14 +17,21 @@ var routeFields = map[string]string{
 	"external-address": "to-docker's Docker daemon on the host (default 127.0.0.1:2375)",
 }
 
-var routeRemove bool
+var (
+	routeRemove    bool
+	routeFile      string
+	routeOverwrite bool
+)
 
 var routeCmd = &cobra.Command{
-	Use:   "route NAME KIND [--FIELD VALUE]... [--remove]",
-	Short: "Add a route to a running network namespace, or remove routes from it",
+	Use:   "route NAME (KIND [--FIELD VALUE]... [--remove] | -f FILE [--overwrite])",
+	Short: "Add routes to a running network namespace, or remove routes from it",
 	Long: `Add a route of the kind KIND to the running namespace NAME, or, with --remove, remove
 the routes of that kind that have every field given, and print the namespace as JSON. Commands
 running in it keep running. get shows its routes: each reads as this command takes it.
+
+-f takes a namespace as JSON, as get prints it, ignoring status, and adds its routes, or, with
+--overwrite, replaces the namespace's routes with them.
 
 Kinds and their fields:
   from-host --internal-port PORT [--external-port PORT] [--external-ip IP]
@@ -54,26 +63,25 @@ picked matches that port too. It's an error if no route matches.`,
   network-namespace route web to-internet
   network-namespace route web to-host --internal-port 5432 --external-port 15432
   network-namespace route web to-docker --external-ip 127.0.0.2
-  network-namespace route web to-internet --remove`,
-	Args: cobra.ExactArgs(2),
+  network-namespace route web to-internet --remove
+  network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
+    network-namespace route web -f - --overwrite`,
+	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
 		if err := api.ValidateName(name); err != nil {
 			return err
 		}
 
-		route, err := api.ParseRoute(append([]string{args[1]}, changedFields(cmd)...))
-		if err != nil {
-			return err
-		}
+		var (
+			namespace api.Namespace
+			err       error
+		)
 
-		c := client.New(namespacesDir, name)
-
-		var namespace api.Namespace
-		if routeRemove {
-			namespace, err = c.RemoveRoutes(route)
+		if routeFile != "" {
+			namespace, err = routeFromFile(cmd, args)
 		} else {
-			namespace, err = c.Add(api.NamespaceSpec{Routes: []api.Route{route}})
+			namespace, err = routeOne(cmd, args)
 		}
 
 		if err != nil {
@@ -82,6 +90,45 @@ picked matches that port too. It's an error if no route matches.`,
 
 		return printJSON(cmd.OutOrStdout(), namespace)
 	},
+}
+
+// routeOne adds the route KIND [--FIELD VALUE]... to the namespace, or removes the routes it
+// matches.
+func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
+	if len(args) != 2 || routeOverwrite {
+		return api.Namespace{}, errors.New("give a KIND, or -f with --overwrite")
+	}
+
+	route, err := api.ParseRoute(append([]string{args[1]}, changedFields(cmd)...))
+	if err != nil {
+		return api.Namespace{}, err
+	}
+
+	c := client.New(namespacesDir, args[0])
+	if routeRemove {
+		return c.RemoveRoutes(route)
+	}
+
+	return c.Add(api.NamespaceSpec{Routes: []api.Route{route}})
+}
+
+// routeFromFile adds -f's routes to the namespace, or replaces its routes with them.
+func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
+	if len(args) != 1 || routeRemove || len(changedFields(cmd)) > 0 {
+		return api.Namespace{}, errors.New("give -f or a KIND, not both, and -f without --remove")
+	}
+
+	spec, err := readSpec(routeFile, args[0])
+	if err != nil {
+		return api.Namespace{}, err
+	}
+
+	c := client.New(namespacesDir, args[0])
+	if routeOverwrite {
+		return c.Update(spec)
+	}
+
+	return c.Add(spec)
 }
 
 // changedFields are the field flags given on the command line, as --name VALUE pairs.
@@ -107,4 +154,7 @@ func init() {
 
 	flags.BoolVar(&routeRemove, "remove", false,
 		"remove the routes of the kind that have every field given, instead of adding one")
+	flags.StringVarP(&routeFile, "filename", "f", "", "a namespace as JSON, or - for stdin")
+	flags.BoolVar(&routeOverwrite, "overwrite", false,
+		"replace the namespace's routes with -f's, instead of adding them")
 }

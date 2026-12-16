@@ -11,7 +11,7 @@ go install github.com/orianna-ai/network-namespace@latest
 ```
 
 ```sh
-network-namespace configure web
+network-namespace create web
 network-namespace route web from-host --internal-port 3000 --external-port 32001
 network-namespace route web to-internet
 network-namespace exec web -- npm run dev &
@@ -26,9 +26,9 @@ network-namespace delete web             # ends everything in it
 Two dev servers on port 3000 at once:
 
 ```sh
-network-namespace configure a
+network-namespace create a
 network-namespace route a from-host --internal-port 3000 --external-port 32001
-network-namespace configure b
+network-namespace create b
 network-namespace route b from-host --internal-port 3000 --external-port 32002
 network-namespace exec a -- npm run dev &
 network-namespace exec b -- npm run dev &
@@ -40,8 +40,9 @@ network-namespace exec b -- npm run dev &
 
 | Command | Does |
 |---|---|
-| `configure NAME [flags]` | Creates the namespace if it isn't running, and prints it as JSON |
+| `create NAME [-f FILE] [--subnet SUBNET] [--mtu MTU]` | Creates the namespace, unless it's running, and prints it as JSON |
 | `route NAME KIND [--FIELD VALUE]... [--remove]` | Adds a route to it, or removes routes, and prints it as JSON |
+| `route NAME -f FILE [--overwrite]` | Adds a file's routes to it, or replaces its routes with them |
 | `exec NAME [--] COMMAND...` | Runs a command in it, on exec's stdio, directory and environment |
 | `get NAME` | Prints it as JSON |
 | `list` | Lists the running namespaces |
@@ -89,7 +90,7 @@ namespace's `log` (see [How it works](#how-it-works)), once a minute for each de
 ### Changing routes
 
 `route` changes a running namespace's routes, and commands in it keep running. It doesn't create
-the namespace: `configure` does.
+the namespace: `create` does.
 
 - Adding a route the namespace has changes nothing.
 - A `from-host` route on a host port the namespace already listens on replaces that route, and a
@@ -98,24 +99,24 @@ the namespace: `configure` does.
   route of the kind. A `from-host` route whose host port was picked matches that port too. It's an
   error if no route matches.
 - The subnet and MTU can't change: delete the namespace first.
-- Configures and routes of one name at once are safe: one configure creates the namespace, and the
+- Creates and routes of one name at once are safe: one create creates the namespace, and the
   routes are all added to it.
 
 Inbound routes that stay keep their host ports and their connections. Outbound changes apply to new
 connections: open ones keep working after their route is removed, UDP flows for up to 10 minutes.
 
-To set every route at once, give `configure -f` the namespace as JSON. On a running namespace it
-adds those routes, and with `--overwrite` it replaces all of the namespace's routes with them:
+To set every route at once, give `route -f` the namespace as JSON. It adds those routes, and with
+`--overwrite` it replaces all of the namespace's routes with them:
 
 ```sh
 network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
-  network-namespace configure web --overwrite -f -
+  network-namespace route web -f - --overwrite
 ```
 
 ## The namespace as JSON
 
-`get`, `configure` and `route` print a namespace, and `configure -f` takes the same JSON, ignoring
-`status`:
+`get`, `create` and `route` print a namespace, and `create -f` and `route -f` take the same JSON,
+ignoring `status`:
 
 ```json
 {
@@ -181,7 +182,7 @@ containers' ports apart, but it isn't a security boundary between namespaces wit
 
 ## How it works
 
-`configure` starts a daemon in the background, which runs until `delete`. The daemon starts a helper
+`create` starts a daemon in the background, which runs until `delete`. The daemon starts a helper
 as pid 1 of new user, network, pid, IPC and UTS namespaces. The user namespace maps only the
 caller's uid, so this needs no privileges, setuid helpers or subordinate ids. The helper brings up
 loopback and a TAP device, and starts commands without any capabilities. When the daemon ends, the
@@ -211,8 +212,8 @@ daemon's behalf and passes them back over a Unix socket.
 Each namespace has a directory in `~/.network-namespace`, named for the first 32 hex digits of the
 SHA-256 of its name, so any name fits and its sockets' paths depend only on `$HOME`. It holds the
 name in `name`, serves the API on `api.sock` and exec on `exec.sock`, and logs to `log`, which each
-start of the namespace appends to. `configure` locks `lock` while it checks whether the namespace
-runs and starts it, so concurrent configures start it once. Sockets left behind by a namespace that
+start of the namespace appends to. `create` locks `lock` while it checks whether the namespace
+runs and starts it, so concurrent creates start it once. Sockets left behind by a namespace that
 stopped are removed the next time `list` finds them. The API times out after 30 seconds, and
 `list` shows a namespace that doesn't answer as `?`.
 

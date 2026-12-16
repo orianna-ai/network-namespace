@@ -21,32 +21,31 @@ import (
 )
 
 var (
-	configureFile      string
-	configureSubnet    string
-	configureMTU       int
-	configureOverwrite bool
+	createFile   string
+	createSubnet string
+	createMTU    int
 )
 
-var configureCmd = &cobra.Command{
-	Use:   "configure NAME [flags]",
+var createCmd = &cobra.Command{
+	Use:   "create NAME [-f FILE] [--subnet SUBNET] [--mtu MTU]",
 	Short: "Create a network namespace",
-	Long: `Create the namespace NAME if it isn't running, and print it as JSON. Add routes to it
-with route. NAME can be any string that isn't empty and has no control characters; put -- before
-one that starts with -.
+	Long: `Create the namespace NAME, and print it as JSON. It's not an error if NAME is already
+running: create leaves it as it is, adding -f's routes to it. Add and remove routes with route.
+NAME can be any string that isn't empty and has no control characters; put -- before one that
+starts with -.
 
--f takes a namespace as JSON, as get prints it, ignoring status, and gives it its routes. On a
-running namespace, -f adds its routes as route does, and with --overwrite it replaces them, which
-also removes the namespace's other routes. Commands running in it keep running.
+-f takes a namespace as JSON, as get prints it, ignoring status, and creates the namespace with its
+routes, subnet and MTU.
 
 --subnet is a private IPv4 subnet, from /8 to /29, inside 10.0.0.0/8, 172.16.0.0/12,
 192.168.0.0/16 or 100.64.0.0/10. --mtu is from 68 to 65520. Neither can change on a running
 namespace: delete it first.
 
-Concurrent configures of one name are safe: one creates the namespace, and the others add their
+Concurrent creates of one name are safe: one creates the namespace, and the others add their
 routes to it.`,
-	Example: `  network-namespace configure web
-  network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
-    network-namespace configure web --overwrite -f -`,
+	Example: `  network-namespace create web
+  network-namespace create web -f web.json
+  network-namespace create web --subnet 10.8.0.0/24`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
@@ -56,28 +55,21 @@ routes to it.`,
 
 		var spec api.NamespaceSpec
 
-		if configureFile != "" {
-			namespace, err := readNamespace(configureFile)
-			if err != nil {
+		if createFile != "" {
+			var err error
+			if spec, err = readSpec(createFile, name); err != nil {
 				return err
 			}
-
-			if namespace.Name != "" && namespace.Name != name {
-				return fmt.Errorf("%s describes %s, not %s", configureFile, namespace.Name, name)
-			}
-
-			spec = namespace.NamespaceSpec
 		}
 
-		spec = spec.WithoutDuplicates()
-		spec.Subnet = cmp.Or(configureSubnet, spec.Subnet)
-		spec.MTU = cmp.Or(configureMTU, spec.MTU)
+		spec.Subnet = cmp.Or(createSubnet, spec.Subnet)
+		spec.MTU = cmp.Or(createMTU, spec.MTU)
 
 		if err := spec.WithDefaults().Validate(); err != nil {
 			return err
 		}
 
-		namespace, err := updateOrStart(name, spec)
+		namespace, err := addOrStart(name, spec)
 		if err != nil {
 			return err
 		}
@@ -86,12 +78,13 @@ routes to it.`,
 	},
 }
 
-// updateOrStart changes the running namespace `name` to `spec`, adding its routes or, with
-// --overwrite, replacing them, or starts the namespace if it isn't running. It holds the
-// namespace's lock while it checks again and starts it, so when another configure is starting it,
-// this one waits, then adds to it.
-func updateOrStart(name string, spec api.NamespaceSpec) (api.Namespace, error) {
-	namespace, err := update(name, spec)
+// addOrStart adds `spec`'s routes to the running namespace `name`, or starts the namespace if it
+// isn't running. It holds the namespace's lock while it checks again and starts it, so when another
+// create is starting it, this one waits, then adds to it.
+func addOrStart(name string, spec api.NamespaceSpec) (api.Namespace, error) {
+	c := client.New(namespacesDir, name)
+
+	namespace, err := c.Add(spec)
 	if !errors.Is(err, client.ErrNotRunning) {
 		return namespace, err
 	}
@@ -102,23 +95,12 @@ func updateOrStart(name string, spec api.NamespaceSpec) (api.Namespace, error) {
 	}
 	defer unlock()
 
-	namespace, err = update(name, spec)
+	namespace, err = c.Add(spec)
 	if !errors.Is(err, client.ErrNotRunning) {
 		return namespace, err
 	}
 
 	return start(name, spec)
-}
-
-// update adds `spec`'s routes to the running namespace `name`, or, with --overwrite, replaces its
-// routes with them.
-func update(name string, spec api.NamespaceSpec) (api.Namespace, error) {
-	c := client.New(namespacesDir, name)
-	if configureOverwrite {
-		return c.Update(spec)
-	}
-
-	return c.Add(spec)
 }
 
 // start starts the namespace `name` as `spec` describes, in a daemon in the background, and waits
@@ -245,18 +227,31 @@ func readFrom(path string, offset int64) string {
 }
 
 func init() {
-	rootCmd.AddCommand(configureCmd)
+	rootCmd.AddCommand(createCmd)
 
-	flags := configureCmd.Flags()
-	flags.StringVarP(&configureFile, "filename", "f", "", "a namespace as JSON, or - for stdin")
-	flags.StringVar(&configureSubnet, "subnet", "",
+	flags := createCmd.Flags()
+	flags.StringVarP(&createFile, "filename", "f", "", "a namespace as JSON, or - for stdin")
+	flags.StringVar(&createSubnet, "subnet", "",
 		"the private IPv4 subnet between the namespace and its gateway (default "+
 			api.DefaultSubnet+")")
-	flags.IntVar(&configureMTU, "mtu", 0,
+	flags.IntVar(&createMTU, "mtu", 0,
 		"the MTU between the namespace and its gateway, from "+strconv.Itoa(api.MinMTU)+" to "+
 			strconv.Itoa(api.MaxMTU)+" (default "+strconv.Itoa(api.DefaultMTU)+")")
-	flags.BoolVar(&configureOverwrite, "overwrite", false,
-		"replace a running namespace's routes with -f's, instead of adding them")
+}
+
+// readSpec reads the spec of the namespace `name` from the namespace as JSON at `path`, or stdin if
+// it's -, without duplicate routes. The JSON can leave out the name, but can't name another.
+func readSpec(path, name string) (api.NamespaceSpec, error) {
+	namespace, err := readNamespace(path)
+	if err != nil {
+		return api.NamespaceSpec{}, err
+	}
+
+	if namespace.Name != "" && namespace.Name != name {
+		return api.NamespaceSpec{}, fmt.Errorf("%s describes %s, not %s", path, namespace.Name, name)
+	}
+
+	return namespace.WithoutDuplicates(), nil
 }
 
 // readNamespace reads a namespace as JSON from `path`, or stdin if it's -.

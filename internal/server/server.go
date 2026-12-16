@@ -22,7 +22,7 @@ import (
 const maxBody = 16 << 20
 
 // Serve serves `d`'s API for the namespace `name` in `dir` until the returned function is called.
-// configure holds the namespace's lock while the daemon starts, so nothing else serves it at once.
+// create holds the namespace's lock while the daemon starts, so nothing else serves it at once.
 func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 	if err := api.CheckSocketPaths(dir, name); err != nil {
 		return nil, err
@@ -79,7 +79,7 @@ func removeStale(name, path, execPath string) error {
 // listen listens on a new Unix socket at `path`, and returns the socket as it is on disk. The
 // listener leaves the socket when it closes: Serve removes its sockets first, and only those it
 // made, so that a namespace started under the same name once they're gone keeps its own. exec.sock
-// goes before api.sock, as configure starts a new daemon only once api.sock is gone.
+// goes before api.sock, as create starts a new daemon only once api.sock is gone.
 func listen(network, path string) (*net.UnixListener, os.FileInfo, error) {
 	listener, err := net.ListenUnix(network, &net.UnixAddr{Name: path, Net: network})
 	if err != nil {

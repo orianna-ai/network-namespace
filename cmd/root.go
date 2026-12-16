@@ -30,7 +30,7 @@ var rootCmd = &cobra.Command{
 can listen on the same port, and routes decide what reaches them and what they reach: with no
 routes, nothing gets in or out.
 
-Create a namespace with configure, give it routes with route, and run commands in it with
+Create a namespace with create, give it routes with route, and run commands in it with
 exec. A namespace runs in the
 background until it's deleted, and doesn't survive a reboot. Each namespace's sockets, log and lock
 are in a directory of ~/.network-namespace named for a hash of its name.
@@ -38,7 +38,7 @@ are in a directory of ~/.network-namespace named for a hash of its name.
 A NAME can be any string that isn't empty and has no control characters. Put -- before a NAME
 that starts with -, as in get -- -x.
 
-configure, route and get print the namespace as JSON on stdout. Errors go to stderr.
+create, route and get print the namespace as JSON on stdout. Errors go to stderr.
 
 Exit status: exec exits with its command's status, or 128+N if signal N ended it. If the command
 doesn't start, exec exits 127 if it wasn't found and 126 if it couldn't be run. If exec itself
