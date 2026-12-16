@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"syscall"
+	"time"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/daemon"
@@ -23,6 +24,10 @@ import (
 
 // maxBody is the largest request body the API reads.
 const maxBody = 16 << 20
+
+// requestTimeout is how long a caller has to send its request once it connects: an HTTP request's
+// header, or an exec's request. One that sends nothing doesn't hold its connection forever.
+var requestTimeout = 10 * time.Second
 
 // Serve serves `d`'s API for the namespace `name` in `root` until the returned function is called.
 // create holds the namespace's lock while the daemon starts, so nothing else serves it at once.
@@ -47,7 +52,7 @@ func Serve(root, name string, d *daemon.Daemon) (func(), error) {
 		return nil, err
 	}
 
-	server := &http.Server{Handler: handler(d)}
+	server := &http.Server{Handler: handler(d), ReadHeaderTimeout: requestTimeout}
 	go func() { _ = server.Serve(listener) }()
 
 	go serveExecs(execListener, d)
@@ -249,7 +254,7 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 
 	var request api.ExecRequest
 
-	files, err := seqpacket.ReceiveUnix(conn, &request)
+	files, err := receiveExecRequest(conn, &request)
 	if err != nil {
 		return
 	}
@@ -289,6 +294,26 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 	close(exited)
 
 	_ = seqpacket.SendUnix(conn, api.ExecStatus{ExitCode: &code})
+}
+
+// receiveExecRequest reads an exec's request into `request`, and returns the files passed with
+// it. The request must come within requestTimeout.
+func receiveExecRequest(conn *net.UnixConn, request *api.ExecRequest) ([]*os.File, error) {
+	if err := conn.SetReadDeadline(time.Now().Add(requestTimeout)); err != nil {
+		return nil, err
+	}
+
+	files, err := seqpacket.ReceiveUnix(conn, request)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		seqpacket.Close(files)
+		return nil, err
+	}
+
+	return files, nil
 }
 
 // forwardSignals passes the client's signals on to `process`, and hangs up on it if the client goes
