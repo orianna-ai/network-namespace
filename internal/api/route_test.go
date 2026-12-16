@@ -87,7 +87,7 @@ func TestInvalidRoutes(t *testing.T) {
 	}
 
 	for name, route := range tests {
-		if (Spec{Routes: []Route{route}}).Validate() == nil {
+		if (Config{Routes: []Route{route}}).Validate() == nil {
 			t.Errorf("%s validated", name)
 		}
 	}
@@ -107,8 +107,8 @@ func TestDockerExternalIP(t *testing.T) {
 	}
 
 	for ip, valid := range tests {
-		spec := Spec{Routes: []Route{{ToDocker: &ToDocker{ExternalIP: ip}}}}
-		if err := spec.Validate(); (err == nil) != valid {
+		config := Config{Routes: []Route{{ToDocker: &ToDocker{ExternalIP: ip}}}}
+		if err := config.Validate(); (err == nil) != valid {
 			t.Errorf("external_ip %q: %v, want valid %v", ip, err, valid)
 		}
 	}
@@ -148,7 +148,7 @@ func TestInboundRoutesClash(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		err := Spec{Routes: []Route{route(t, test.a), route(t, test.b)}}.Validate()
+		err := Config{Routes: []Route{route(t, test.a), route(t, test.b)}}.Validate()
 
 		clash := err != nil && strings.Contains(err.Error(), "same host port")
 		if clash != test.clash {

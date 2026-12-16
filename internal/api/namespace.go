@@ -1,5 +1,5 @@
-// Package api is the network namespace resource: what a namespace should be, its spec, and what it
-// is, its status.
+// Package api is the network namespace resource: what a namespace should be, its config, and what
+// it is, its status.
 package api
 
 import (
@@ -14,9 +14,9 @@ type Namespace struct {
 	// Name names the namespace on this host.
 	Name string `json:"name"`
 
-	// Spec is what the namespace should be. Configuring a running namespace changes its routes; the
-	// rest is fixed when the namespace is created.
-	Spec Spec `json:"spec"`
+	// Config is what the namespace should be, and its fields are the namespace's in JSON. route and
+	// configure change a running namespace's routes; the rest is fixed when it's created.
+	Config
 
 	// Status is what the namespace is, while it runs. Configuring a namespace ignores it.
 	Status *Status `json:"status,omitempty"`

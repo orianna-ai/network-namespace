@@ -45,7 +45,7 @@ namespace: delete it first.
 Concurrent configures of one name are safe: one creates the namespace, and the others add their
 routes to it.`,
 	Example: `  network-namespace configure web
-  network-namespace get web | jq 'del(.spec.routes[] | select(.to_internet))' |
+  network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
     network-namespace configure web --overwrite -f -`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -54,7 +54,7 @@ routes to it.`,
 			return err
 		}
 
-		var spec api.Spec
+		var config api.Config
 
 		if configureFile != "" {
 			namespace, err := readNamespace(configureFile)
@@ -66,18 +66,18 @@ routes to it.`,
 				return fmt.Errorf("%s describes %s, not %s", configureFile, namespace.Name, name)
 			}
 
-			spec = namespace.Spec
+			config = namespace.Config
 		}
 
-		spec = spec.WithoutDuplicates()
-		spec.Subnet = cmp.Or(configureSubnet, spec.Subnet)
-		spec.MTU = cmp.Or(configureMTU, spec.MTU)
+		config = config.WithoutDuplicates()
+		config.Subnet = cmp.Or(configureSubnet, config.Subnet)
+		config.MTU = cmp.Or(configureMTU, config.MTU)
 
-		if err := spec.WithDefaults().Validate(); err != nil {
+		if err := config.WithDefaults().Validate(); err != nil {
 			return err
 		}
 
-		namespace, err := updateOrStart(name, spec)
+		namespace, err := updateOrStart(name, config)
 		if err != nil {
 			return err
 		}
@@ -86,12 +86,12 @@ routes to it.`,
 	},
 }
 
-// updateOrStart changes the running namespace `name` to `spec`, adding its routes or, with
+// updateOrStart changes the running namespace `name` to `config`, adding its routes or, with
 // --overwrite, replacing them, or starts the namespace if it isn't running. It holds the
 // namespace's lock while it checks again and starts it, so when another configure is starting it,
 // this one waits, then adds to it.
-func updateOrStart(name string, spec api.Spec) (api.Namespace, error) {
-	namespace, err := update(name, spec)
+func updateOrStart(name string, config api.Config) (api.Namespace, error) {
+	namespace, err := update(name, config)
 	if !errors.Is(err, client.ErrNotRunning) {
 		return namespace, err
 	}
@@ -102,28 +102,28 @@ func updateOrStart(name string, spec api.Spec) (api.Namespace, error) {
 	}
 	defer unlock()
 
-	namespace, err = update(name, spec)
+	namespace, err = update(name, config)
 	if !errors.Is(err, client.ErrNotRunning) {
 		return namespace, err
 	}
 
-	return start(name, spec)
+	return start(name, config)
 }
 
-// update adds `spec`'s routes to the running namespace `name`, or, with --overwrite, replaces its
+// update adds `config`'s routes to the running namespace `name`, or, with --overwrite, replaces its
 // routes with them.
-func update(name string, spec api.Spec) (api.Namespace, error) {
+func update(name string, config api.Config) (api.Namespace, error) {
 	c := client.New(namespacesDir, name)
 	if configureOverwrite {
-		return c.Update(spec)
+		return c.Update(config)
 	}
 
-	return c.Add(spec)
+	return c.Add(config)
 }
 
-// start starts the namespace `name` as `spec` describes, in a daemon in the background, and waits
+// start starts the namespace `name` as `config` describes, in a daemon in the background, and waits
 // until it's serving. The caller holds the namespace's lock.
-func start(name string, spec api.Spec) (api.Namespace, error) {
+func start(name string, config api.Config) (api.Namespace, error) {
 	logPath := api.LogPath(namespacesDir, name)
 
 	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -146,7 +146,7 @@ func start(name string, spec api.Spec) (api.Namespace, error) {
 		return api.Namespace{}, err
 	}
 
-	specJSON, err := json.Marshal(spec)
+	configJSON, err := json.Marshal(config)
 	if err != nil {
 		return api.Namespace{}, err
 	}
@@ -163,7 +163,7 @@ func start(name string, spec api.Spec) (api.Namespace, error) {
 	defer statusReader.Close()
 
 	process := exec.Command(self, daemonCommand, "--", name)
-	process.Stdin = bytes.NewReader(specJSON)
+	process.Stdin = bytes.NewReader(configJSON)
 	process.Stdout, process.Stderr = logFile, logFile
 	process.ExtraFiles = []*os.File{statusWriter}
 	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

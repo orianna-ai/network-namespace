@@ -10,9 +10,10 @@ import (
 var getCmd = &cobra.Command{
 	Use:   "get NAME",
 	Short: "Print a network namespace as JSON",
-	Long: `Print the running namespace NAME as JSON. spec is what it was configured with,
-and configure -f takes it back. status is what's running: pid, address, gateway, routes with the
-host ports inbound routes listen on, and listening_ports, the ports commands inside listen on.`,
+	Long: `Print the running namespace NAME as JSON. routes, subnet and mtu are what it was
+configured with, and configure -f takes them back. status is what's running: pid, address,
+gateway, routes with the host ports inbound routes listen on, and listening_ports, the ports
+commands inside listen on.`,
 	Example: `  network-namespace get web | jq '.status.routes[].from_host.external_port // empty'`,
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {

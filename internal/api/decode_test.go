@@ -9,13 +9,13 @@ import (
 )
 
 func TestDecode(t *testing.T) {
-	var spec Spec
-	if err := Decode(strings.NewReader(`{"routes": [{"to_internet": {}}]}`), &spec); err != nil {
+	var config Config
+	if err := Decode(strings.NewReader(`{"routes": [{"to_internet": {}}]}`), &config); err != nil {
 		t.Fatal(err)
 	}
 
-	if len(spec.Routes) != 1 || spec.Routes[0].ToInternet == nil {
-		t.Errorf("routes = %v, want one to the internet", spec.Routes)
+	if len(config.Routes) != 1 || config.Routes[0].ToInternet == nil {
+		t.Errorf("routes = %v, want one to the internet", config.Routes)
 	}
 }
 
@@ -30,7 +30,7 @@ func TestDecodeRefuses(t *testing.T) {
 	}
 
 	for json, want := range tests {
-		err := Decode(strings.NewReader(json), &Spec{})
+		err := Decode(strings.NewReader(json), &Config{})
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want an error with %q", json, err, want)
 		}
@@ -38,7 +38,7 @@ func TestDecodeRefuses(t *testing.T) {
 }
 
 func TestDecodeNothingIsErrEmpty(t *testing.T) {
-	if err := Decode(strings.NewReader(""), &Spec{}); !errors.Is(err, ErrEmpty) {
+	if err := Decode(strings.NewReader(""), &Config{}); !errors.Is(err, ErrEmpty) {
 		t.Errorf("decoding nothing: %v, want ErrEmpty", err)
 	}
 }
@@ -47,7 +47,7 @@ func TestDecodeKeepsReadErrors(t *testing.T) {
 	errRead := errors.New("read failed")
 	r := io.MultiReader(strings.NewReader("{}  "), iotest.ErrReader(errRead))
 
-	if err := Decode(r, &Spec{}); !errors.Is(err, errRead) {
+	if err := Decode(r, &Config{}); !errors.Is(err, errRead) {
 		t.Errorf("a read error after the object: %v, want it wrapped", err)
 	}
 }

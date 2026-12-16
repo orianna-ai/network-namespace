@@ -124,16 +124,17 @@ func handler(d *daemon.Daemon) http.Handler {
 		switch r.Method {
 		case http.MethodGet:
 			reply(w, d.Get())
+		case http.MethodPut, http.MethodPatch:
+			configure(w, r, d)
 		case http.MethodDelete:
 			reply(w, struct{}{})
 
 			go d.Close()
 		default:
-			methodNotAllowed(w, r, "GET, DELETE")
+			methodNotAllowed(w, r, "GET, PUT, PATCH, DELETE")
 		}
 	})
 
-	mux.HandleFunc("/v1/namespace/spec", handleSpec(d))
 	mux.HandleFunc("/v1/namespace/routes", handleRoutes(d))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -143,28 +144,21 @@ func handler(d *daemon.Daemon) http.Handler {
 	return mux
 }
 
-// handleSpec changes the namespace's spec: PUT replaces its routes with the spec's, and PATCH adds
-// the spec's routes to its own.
-func handleSpec(d *daemon.Daemon) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPut && r.Method != http.MethodPatch {
-			methodNotAllowed(w, r, "PUT, PATCH")
-			return
-		}
-
-		var spec api.Spec
-		if err := api.Decode(http.MaxBytesReader(w, r.Body, maxBody), &spec); err != nil {
-			replyDecodeError(w, err)
-			return
-		}
-
-		if err := d.Update(spec, r.Method == http.MethodPatch); err != nil {
-			replyError(w, http.StatusUnprocessableEntity, err)
-			return
-		}
-
-		reply(w, d.Get())
+// configure changes the namespace to the config in the request: PUT replaces its routes with the
+// config's, and PATCH adds the config's routes to its own.
+func configure(w http.ResponseWriter, r *http.Request, d *daemon.Daemon) {
+	var config api.Config
+	if err := api.Decode(http.MaxBytesReader(w, r.Body, maxBody), &config); err != nil {
+		replyDecodeError(w, err)
+		return
 	}
+
+	if err := d.Update(config, r.Method == http.MethodPatch); err != nil {
+		replyError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
+
+	reply(w, d.Get())
 }
 
 // handleRoutes removes routes: DELETE removes the routes that match the route it's given, as
@@ -222,7 +216,7 @@ func replyError(w http.ResponseWriter, status int, err error) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 
-// replyDecodeError says why the request's spec couldn't be read: 413 if it's too large, and 400
+// replyDecodeError says why the request's config couldn't be read: 413 if it's too large, and 400
 // otherwise.
 func replyDecodeError(w http.ResponseWriter, err error) {
 	var tooLarge *http.MaxBytesError
@@ -232,12 +226,12 @@ func replyDecodeError(w http.ResponseWriter, err error) {
 		replyError(
 			w,
 			http.StatusRequestEntityTooLarge,
-			fmt.Errorf("the spec is over %d bytes", tooLarge.Limit),
+			fmt.Errorf("the config is over %d bytes", tooLarge.Limit),
 		)
 	case errors.Is(err, api.ErrEmpty):
-		replyError(w, http.StatusBadRequest, errors.New("the request has no spec"))
+		replyError(w, http.StatusBadRequest, errors.New("the request has no config"))
 	default:
-		replyError(w, http.StatusBadRequest, fmt.Errorf("the spec: %w", err))
+		replyError(w, http.StatusBadRequest, fmt.Errorf("the config: %w", err))
 	}
 }
 

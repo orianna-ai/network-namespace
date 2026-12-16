@@ -11,7 +11,7 @@ type Status struct {
 	// Gateway is the address commands inside reach the host at.
 	Gateway string `json:"gateway"`
 
-	// Routes are the spec's routes as they are, with the host ports routes into the namespace
+	// Routes are the config's routes as they are, with the host ports routes into the namespace
 	// listen on.
 	Routes []Route `json:"routes"`
 
