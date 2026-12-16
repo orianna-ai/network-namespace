@@ -343,8 +343,7 @@ func (f *udpFlow) read(src net.Conn, buffer []byte) (int, error) {
 			return n, nil
 		}
 
-		var netErr net.Error
-		if !errors.As(err, &netErr) || !netErr.Timeout() {
+		if netErr, ok := errors.AsType[net.Error](err); !ok || !netErr.Timeout() {
 			return 0, err
 		}
 

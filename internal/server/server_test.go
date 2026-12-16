@@ -60,9 +60,9 @@ func TestSilentConnectionsClose(t *testing.T) {
 
 // isTimeout reports whether `err` is a timeout.
 func isTimeout(err error) bool {
-	var netErr net.Error
+	netErr, ok := errors.AsType[net.Error](err)
 
-	return errors.As(err, &netErr) && netErr.Timeout()
+	return ok && netErr.Timeout()
 }
 
 // TestHandlerRefuses checks that a request for a path the API doesn't have, or with a method its
