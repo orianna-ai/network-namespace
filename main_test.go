@@ -775,6 +775,33 @@ func TestRepeatedFlags(t *testing.T) {
 	}
 }
 
+// TestRouteFileChecksRangesFirst checks that a subnet or mtu no namespace can have is refused as
+// such, rather than as a change to a running namespace.
+func TestRouteFileChecksRangesFirst(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("web")
+
+	tests := []struct {
+		name  string
+		stdin string
+		want  string
+	}{
+		{"an mtu", `{"mtu": 99999}`, "isn't from 68 to 65520"},
+		{"a subnet", `{"subnet": "8.8.8.0/24"}`, "isn't a private IPv4 subnet"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := c.command("route", "web", "-f", "-")
+			command.Stdin = strings.NewReader(test.stdin)
+
+			if out, _ := command.CombinedOutput(); !strings.Contains(string(out), test.want) {
+				t.Errorf("%q, want %q", out, test.want)
+			}
+		})
+	}
+}
+
 // TestLogAppends checks that recreating a namespace appends to its log.
 func TestLogAppends(t *testing.T) {
 	c := newCLI(t)

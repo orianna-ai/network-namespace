@@ -201,16 +201,16 @@ func (d *Daemon) Update(spec api.NamespaceSpec, add bool) error {
 		return ErrClosed
 	}
 
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+
 	if err := d.fixed(spec); err != nil {
 		return err
 	}
 
 	spec.Subnet, spec.MTU = d.spec.Subnet, d.spec.MTU
 	spec = spec.WithDefaults()
-
-	if err := spec.Validate(); err != nil {
-		return err
-	}
 
 	if add {
 		routes := spec.Routes
