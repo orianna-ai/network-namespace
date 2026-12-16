@@ -15,11 +15,11 @@ import (
 	"strings"
 )
 
-// rewriteCreate rewrites the body of the container create request `r` with rewriteBody, and
+// rewriteCreate rewrites the body of the container create request `r` with rewriteCreateBody, and
 // creates the named volumes its binds mount, labelled.
 func (p *Proxy) rewriteCreate(r *http.Request) error {
 	return rewriteRequest(r, func(body []byte) ([]byte, error) {
-		rewritten, err := p.rewriteBody(body)
+		rewritten, err := p.rewriteCreateBody(body)
 		if err != nil {
 			return nil, err
 		}
@@ -79,12 +79,12 @@ type binding struct {
 	HostPort string `json:"HostPort"`
 }
 
-// rewriteBody rewrites a container create request's body. It labels the container with the
+// rewriteCreateBody rewrites a container create request's body. It labels the container with the
 // namespace's name, publishes every port bound to a wildcard or loopback address on the namespace's
 // address instead, including the ports -P would publish, and leaves the rest of the body as it is.
 // It refuses ports bound to any other address, the host's network, and another namespace's
 // container's network.
-func (p *Proxy) rewriteBody(body []byte) ([]byte, error) {
+func (p *Proxy) rewriteCreateBody(body []byte) ([]byte, error) {
 	create, err := decodeObject(body)
 	if err != nil {
 		return nil, err
@@ -326,9 +326,10 @@ func (p *Proxy) rewriteBindings(list []*binding) ([]*binding, error) {
 	return rewritten, nil
 }
 
-// label labels the container with the namespace's name.
-func (p *Proxy) label(create map[string]json.RawMessage) error {
-	raw := member(create, "Labels")
+// label labels `object`, a container, network or volume create request's body or a volume's
+// options, with the namespace's name.
+func (p *Proxy) label(object map[string]json.RawMessage) error {
+	raw := member(object, "Labels")
 
 	labels := map[string]string{}
 	if raw != nil {
@@ -341,7 +342,7 @@ func (p *Proxy) label(create map[string]json.RawMessage) error {
 
 	var err error
 
-	create["Labels"], err = json.Marshal(labels)
+	object["Labels"], err = json.Marshal(labels)
 
 	return err
 }

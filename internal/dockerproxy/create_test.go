@@ -12,8 +12,8 @@ import (
 	"testing"
 )
 
-// TestRewriteBody checks that published ports are pinned to the namespace's Docker address.
-func TestRewriteBody(t *testing.T) {
+// TestRewriteCreateBody checks that published ports are pinned to the namespace's Docker address.
+func TestRewriteCreateBody(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -102,9 +102,9 @@ func TestRewriteBody(t *testing.T) {
 	}
 }
 
-// TestRewriteBodyRefuses checks that a create request that could reach past the namespace, or
+// TestRewriteCreateBodyRefuses checks that a create request that could reach past the namespace, or
 // that isn't a JSON object, is refused.
-func TestRewriteBodyRefuses(t *testing.T) {
+func TestRewriteCreateBodyRefuses(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -138,28 +138,28 @@ func TestRewriteBodyRefuses(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			proxy, _, _ := newProxy(t)
 
-			if rewritten, err := proxy.rewriteBody([]byte(test.body)); err == nil {
+			if rewritten, err := proxy.rewriteCreateBody([]byte(test.body)); err == nil {
 				t.Errorf("got %s, want an error", rewritten)
 			}
 		})
 	}
 }
 
-// TestRewriteBodyAllowsOwnContainersNetwork checks that a container can join the network of
+// TestRewriteCreateBodyAllowsOwnContainersNetwork checks that a container can join the network of
 // another container in the same namespace.
-func TestRewriteBodyAllowsOwnContainersNetwork(t *testing.T) {
+func TestRewriteCreateBodyAllowsOwnContainersNetwork(t *testing.T) {
 	proxy, _, _ := newProxy(t)
 
-	if _, err := proxy.rewriteBody(
+	if _, err := proxy.rewriteCreateBody(
 		[]byte(`{"HostConfig":{"NetworkMode":"container:mine"}}`),
 	); err != nil {
 		t.Error(err)
 	}
 }
 
-// TestRewriteBodyLabels checks that every container is labelled with its namespace, keeping the
-// request's other labels and overriding a label that names another namespace.
-func TestRewriteBodyLabels(t *testing.T) {
+// TestRewriteCreateBodyLabels checks that every container is labelled with its namespace, keeping
+// the request's other labels and overriding a label that names another namespace.
+func TestRewriteCreateBodyLabels(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -189,15 +189,15 @@ func TestRewriteBodyLabels(t *testing.T) {
 	}
 }
 
-// TestRewriteBodyKeepsOtherFields checks that the rewrite changes only the ports and labels.
-func TestRewriteBodyKeepsOtherFields(t *testing.T) {
+// TestRewriteCreateBodyKeepsOtherFields checks that the rewrite changes only the ports and labels.
+func TestRewriteCreateBodyKeepsOtherFields(t *testing.T) {
 	body := `{"Image":"postgres","Env":["A=1"],"Unknown":{"x":[1,2]},
 		"HostConfig":{"Memory":5,"Future":true,
 		"PortBindings":{"5432/tcp":[{"HostIp":"","HostPort":"5432"}]}}}`
 
 	proxy, _, _ := newProxy(t)
 
-	rewritten, err := proxy.rewriteBody([]byte(body))
+	rewritten, err := proxy.rewriteCreateBody([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestRewriteBodyKeepsOtherFields(t *testing.T) {
 func rewrite(t *testing.T, proxy *Proxy, body, key string, v any) {
 	t.Helper()
 
-	rewritten, err := proxy.rewriteBody([]byte(body))
+	rewritten, err := proxy.rewriteCreateBody([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,9 +242,9 @@ func rewrite(t *testing.T, proxy *Proxy, body, key string, v any) {
 	}
 }
 
-// TestRewriteBodyLabelsVolumeMounts checks that a container's mounts of type volume label the
+// TestRewriteCreateBodyLabelsVolumeMounts checks that a container's mounts of type volume label the
 // volumes they create, and that other mounts are left as they are.
-func TestRewriteBodyLabelsVolumeMounts(t *testing.T) {
+func TestRewriteCreateBodyLabelsVolumeMounts(t *testing.T) {
 	proxy, _, _ := newProxy(t)
 
 	body := `{"HostConfig":{"Mounts":[

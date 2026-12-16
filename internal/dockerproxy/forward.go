@@ -100,10 +100,10 @@ func (p *Proxy) forwardContainer(id string) {
 	}
 }
 
-// sync forwards the ports of every running container of the namespace's, and closes the forwards
-// of containers that stopped. A container missing from the list that runs all the same started
-// since, and has forwarded its own ports, so its forwards stay.
-func (p *Proxy) sync() {
+// syncForwards forwards the ports of every running container of the namespace's, and closes the
+// forwards of containers that stopped. A container missing from the list that runs all the same
+// started since, and has forwarded its own ports, so its forwards stay.
+func (p *Proxy) syncForwards() {
 	var containers []struct {
 		ID string `json:"Id"`
 	}
@@ -177,7 +177,7 @@ func (p *Proxy) followEvents(request *http.Request) {
 	defer response.Body.Close()
 
 	if response.StatusCode == http.StatusOK {
-		p.sync()
+		p.syncForwards()
 		p.readEvents(response.Body)
 	}
 }
