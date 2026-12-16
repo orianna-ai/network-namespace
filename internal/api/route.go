@@ -23,6 +23,84 @@ type Route struct {
 	ToDocker *ToDocker `json:"to_docker,omitempty"`
 }
 
+// FromHost listens on a host port and carries each connection to a port inside.
+type FromHost struct {
+	// ExternalIP is the host address it listens on, every address if empty.
+	ExternalIP string `json:"external_ip,omitempty"`
+
+	// ExternalPort is the host port it listens on. If 0, it takes a free port, which status shows.
+	ExternalPort uint16 `json:"external_port"`
+
+	// InternalPort is the port inside that connections go to.
+	InternalPort uint16 `json:"internal_port"`
+}
+
+func (f FromHost) validate() error {
+	if f.InternalPort == 0 {
+		return fmt.Errorf("a route from the host needs its port inside")
+	}
+
+	if f.ExternalIP != "" {
+		if _, err := netip.ParseAddr(f.ExternalIP); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// ToInternet lets commands inside reach public addresses, and the host's DNS resolvers.
+type ToInternet struct {
+	// ExternalPort is the only port they may reach, or every port if 0.
+	ExternalPort uint16 `json:"external_port,omitempty"`
+}
+
+// ToHost lets commands inside reach the host's localhost: at the gateway address, and at 127.0.0.1
+// on any port nothing inside listens on.
+type ToHost struct {
+	// InternalPort is the only port inside that reaches the host, or every port if 0.
+	InternalPort uint16 `json:"internal_port,omitempty"`
+
+	// ExternalPort is the host port InternalPort reaches, the same port if 0.
+	ExternalPort uint16 `json:"external_port,omitempty"`
+}
+
+func (t ToHost) validate() error {
+	if t.InternalPort == 0 && t.ExternalPort != 0 {
+		return fmt.Errorf("a route to a host port needs the port inside it maps to")
+	}
+
+	return nil
+}
+
+// ToDocker serves a Docker daemon's API inside, at DOCKER_HOST. Containers publish their ports on
+// `external_ip` on the host, and those ports reach localhost inside.
+type ToDocker struct {
+	// InternalPort is where the API listens inside, 2375 if 0.
+	InternalPort uint16 `json:"internal_port,omitempty"`
+
+	// ExternalAddress is the Docker daemon on the host, 127.0.0.1:2375 if empty.
+	ExternalAddress string `json:"external_address,omitempty"`
+
+	// ExternalIP is where containers publish their ports on the host.
+	ExternalIP string `json:"external_ip"`
+}
+
+func (t ToDocker) validate() error {
+	localhost := netip.AddrFrom4([4]byte{127, 0, 0, 1})
+
+	ip, err := netip.ParseAddr(t.ExternalIP)
+	if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == localhost {
+		return fmt.Errorf(
+			"docker external_ip %q isn't a loopback address other than 127.0.0.1, "+
+				"such as 127.0.0.2",
+			t.ExternalIP,
+		)
+	}
+
+	return nil
+}
+
 // The kinds of route, by their field's name.
 const (
 	KindFromHost   = "from_host"
