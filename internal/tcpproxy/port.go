@@ -8,8 +8,6 @@ import (
 	"net"
 	"sync"
 	"time"
-
-	"github.com/orianna-ai/network-namespace/internal/netstack"
 )
 
 // port is a listening port, with the connections open through it.
@@ -83,7 +81,7 @@ func (o *port) pipe(client net.Conn, dial func() (net.Conn, error)) {
 	}
 	defer o.untrack(upstream)
 
-	netstack.Pipe(client, upstream)
+	Pipe(client, upstream)
 }
 
 // track adds `conn` to the port's connections, or, if the port was closed, closes it and reports

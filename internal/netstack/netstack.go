@@ -7,9 +7,7 @@
 package netstack
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -26,6 +24,8 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 	"gvisor.dev/gvisor/pkg/waiter"
+
+	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
 const (
@@ -185,7 +185,7 @@ func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 	conn := gonet.NewTCPConn(&queue, endpoint)
 	defer conn.Close()
 
-	Pipe(conn, upstream)
+	tcpproxy.Pipe(conn, upstream)
 }
 
 // forwardUDP carries a UDP flow the namespace opens to where it may go, until it's idle or old. It
@@ -265,28 +265,4 @@ func (s *Stack) answer(destination netip.AddrPort) func([]byte) []byte {
 
 		return s.config.Answer(destination, datagram)
 	}
-}
-
-// Pipe copies between a and b until both directions finish, passing each half-close on.
-func Pipe(a, b net.Conn) {
-	done := make(chan struct{}, 2)
-
-	copyHalf := func(dst, src net.Conn) {
-		if _, err := io.Copy(dst, src); err != nil && !errors.Is(err, net.ErrClosed) {
-			slog.Debug("copy", "err", err)
-		}
-
-		if closer, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = closer.CloseWrite()
-		} else {
-			dst.Close()
-		}
-
-		done <- struct{}{}
-	}
-	go copyHalf(a, b)
-	go copyHalf(b, a)
-
-	<-done
-	<-done
 }

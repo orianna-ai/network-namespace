@@ -9,8 +9,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
+
+	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
 // tunnel passes an upgraded request (attach, exec, BuildKit's session) through, and once the daemon
@@ -77,39 +78,26 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 		_, err = io.WriteString(client, "\r\n")
 	}
 
+	if err == nil {
+		err = writeBuffered(client, reader)
+	}
+
+	if err == nil {
+		err = writeBuffered(upstream, buffered.Reader)
+	}
+
 	if err != nil {
 		return
 	}
 
-	pipe(client, buffered.Reader, upstream, reader)
+	tcpproxy.Pipe(client, upstream)
 }
 
-// pipe copies between client and upstream, reading each through its reader, which may hold what
-// it already buffered.
-func pipe(client net.Conn, clientReader io.Reader, upstream net.Conn, upstreamReader io.Reader) {
-	done := make(chan struct{}, 2)
+// writeBuffered writes to `w` what `reader` has buffered and not yet read: what came after the
+// end of the request or response it read.
+func writeBuffered(w io.Writer, reader *bufio.Reader) error {
+	buffered, _ := reader.Peek(reader.Buffered())
+	_, err := w.Write(buffered)
 
-	go func() {
-		_, _ = io.Copy(upstream, clientReader)
-		closeWrite(upstream)
-
-		done <- struct{}{}
-	}()
-	go func() {
-		_, _ = io.Copy(client, upstreamReader)
-		closeWrite(client)
-
-		done <- struct{}{}
-	}()
-
-	<-done
-	<-done
-}
-
-// closeWrite half-closes `conn`, a TCP or Unix connection, so that the other side reads the end of
-// what was sent while it can still write back.
-func closeWrite(conn net.Conn) {
-	if c, ok := conn.(interface{ CloseWrite() error }); ok {
-		_ = c.CloseWrite()
-	}
+	return err
 }
