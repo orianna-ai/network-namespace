@@ -1082,3 +1082,13 @@ func TestDockerExternalIPInUse(t *testing.T) {
 	c.namespace("a", "--outbound", "docker:127.0.0.3")
 	c.namespace("b", "--outbound", "docker:127.0.0.2")
 }
+
+// exec exits 125 when it fails itself, as when the namespace isn't running.
+func TestExecNotRunning(t *testing.T) {
+	c := newCLI(t)
+
+	_, stderr, code := c.runWithStderr("exec", "missing", "true")
+	if code != 125 || !strings.Contains(stderr, "no namespace of that name is running") {
+		t.Errorf("exec in a namespace that isn't running exited %d: %q", code, stderr)
+	}
+}

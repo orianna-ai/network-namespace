@@ -43,8 +43,9 @@ network-namespace exec b -- npm run dev &
 
 A namespace runs in the background until it's deleted, and doesn't survive a reboot. `exec` exits
 with its command's status, or 128+N if signal N ended it, and passes SIGINT, SIGTERM, SIGHUP and
-SIGQUIT on to it. If the command doesn't start, `exec` says why and exits 127 if it wasn't found,
-126 if it couldn't be run, and 125 otherwise. The other commands exit 0, or 125 on an error.
+SIGQUIT on to it. If the command doesn't start, `exec` says why and exits 127 if it wasn't found
+and 126 if it couldn't be run. If `exec` itself fails, as when the namespace isn't running, it exits
+125. The other commands exit 0, or 125 on an error.
 
 ## Routes
 
