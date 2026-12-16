@@ -121,33 +121,53 @@ func TestRewriteBody(t *testing.T) {
 // TestRewriteBodyRefuses checks that a create request that could reach past the namespace, or
 // that the proxy can't read unambiguously, is refused.
 func TestRewriteBodyRefuses(t *testing.T) {
-	tests := map[string]string{
-		"a non-local address": `{"HostConfig":{"PortBindings":{
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			"a non-local address",
+			`{"HostConfig":{"PortBindings":{
 			"80/tcp":[{"HostIp":"10.0.0.5","HostPort":"80"}]}}}`,
-		"a non-local IPv6 address": `{"HostConfig":{"PortBindings":{
+		},
+		{
+			"a non-local IPv6 address",
+			`{"HostConfig":{"PortBindings":{
 			"80/tcp":[{"HostIp":"2001:db8::1","HostPort":"80"}]}}}`,
-		"an address that doesn't parse": `{"HostConfig":{"PortBindings":{
+		},
+		{
+			"an address that doesn't parse",
+			`{"HostConfig":{"PortBindings":{
 			"80/tcp":[{"HostIp":"localhost","HostPort":"80"}]}}}`,
-		"the host's network":         `{"HostConfig":{"NetworkMode":"host"}}`,
-		"the host's network, upcase": `{"HostConfig":{"NetworkMode":"HOST"}}`,
-		"another namespace's container's network": `{"HostConfig":{
-			"NetworkMode":"container:theirs"}}`,
-		"the host's container's network":    `{"HostConfig":{"NetworkMode":"container:hosts"}}`,
-		"a missing container's network":     `{"HostConfig":{"NetworkMode":"container:gone"}}`,
-		"HostConfig twice, in another case": `{"HostConfig":{},"hostconfig":{}}`,
-		"HostConfig twice":                  `{"HostConfig":{},"HostConfig":{}}`,
-		"PortBindings twice": `{"HostConfig":{"PortBindings":{},
+		},
+		{"the host's network", `{"HostConfig":{"NetworkMode":"host"}}`},
+		{"the host's network, upcase", `{"HostConfig":{"NetworkMode":"HOST"}}`},
+		{
+			"another namespace's container's network",
+			`{"HostConfig":{"NetworkMode":"container:theirs"}}`,
+		},
+		{"the host's container's network", `{"HostConfig":{"NetworkMode":"container:hosts"}}`},
+		{"a missing container's network", `{"HostConfig":{"NetworkMode":"container:gone"}}`},
+		{"HostConfig twice, in another case", `{"HostConfig":{},"hostconfig":{}}`},
+		{"HostConfig twice", `{"HostConfig":{},"HostConfig":{}}`},
+		{
+			"PortBindings twice",
+			`{"HostConfig":{"PortBindings":{},
 			"portBindings":{"80/tcp":[{"HostPort":"80"}]}}}`,
-		"HostIp twice": `{"HostConfig":{"PortBindings":{
+		},
+		{
+			"HostIp twice",
+			`{"HostConfig":{"PortBindings":{
 			"80/tcp":[{"HostIp":"","hostip":"10.0.0.5","HostPort":"80"}]}}}`,
-		"not an object": `[]`,
+		},
+		{"not an object", `[]`},
 	}
 
-	for name, body := range tests {
-		t.Run(name, func(t *testing.T) {
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
 			proxy, _, _ := newProxy(t)
 
-			if rewritten, err := proxy.rewriteBody([]byte(body)); err == nil {
+			if rewritten, err := proxy.rewriteBody([]byte(test.body)); err == nil {
 				t.Errorf("got %s, want an error", rewritten)
 			}
 		})
@@ -169,23 +189,37 @@ func TestRewriteBodyAllowsOwnContainersNetwork(t *testing.T) {
 // TestRewriteBodyLabels checks that every container is labelled with its namespace, keeping the
 // request's other labels and overriding a label that names another namespace.
 func TestRewriteBodyLabels(t *testing.T) {
-	tests := map[string]map[string]string{
-		`{"Image":"postgres"}`:                                 {Label: "a"},
-		`{"Labels":null}`:                                      {Label: "a"},
-		`{"Labels":{"app":"db"}}`:                              {Label: "a", "app": "db"},
-		`{"labels":{"app":"db"}}`:                              {Label: "a", "app": "db"},
-		`{"Labels":{"app":"db","network-namespace.name":"b"}}`: {Label: "a", "app": "db"},
+	tests := []struct {
+		name string
+		body string
+		want map[string]string
+	}{
+		{"no labels", `{"Image":"postgres"}`, map[string]string{Label: "a"}},
+		{"null labels", `{"Labels":null}`, map[string]string{Label: "a"}},
+		{"another label", `{"Labels":{"app":"db"}}`, map[string]string{Label: "a", "app": "db"}},
+		{
+			"labels in another case",
+			`{"labels":{"app":"db"}}`,
+			map[string]string{Label: "a", "app": "db"},
+		},
+		{
+			"another namespace's label",
+			`{"Labels":{"app":"db","network-namespace.name":"b"}}`,
+			map[string]string{Label: "a", "app": "db"},
+		},
 	}
 
-	for body, want := range tests {
-		proxy, _, _ := newProxy(t)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, _, _ := newProxy(t)
 
-		var got map[string]string
-		rewrite(t, proxy, body, "Labels", &got)
+			var got map[string]string
+			rewrite(t, proxy, test.body, "Labels", &got)
 
-		if !maps.Equal(got, want) {
-			t.Errorf("%s: labels %v, want %v", body, got, want)
-		}
+			if !maps.Equal(got, test.want) {
+				t.Errorf("%s: labels %v, want %v", test.body, got, test.want)
+			}
+		})
 	}
 }
 
@@ -227,47 +261,56 @@ func TestRefusals(t *testing.T) {
 	address := startProxy(t, proxy)
 
 	tests := []struct {
+		name   string
 		path   string
 		body   string
 		status int
 	}{
-		{"/swarm/init", `{}`, http.StatusForbidden},
-		{"/v1.47/swarm/join", `{}`, http.StatusForbidden},
-		{"/services/create", `{}`, http.StatusForbidden},
-		{"/v1.47/services/web/update", `{}`, http.StatusForbidden},
-		{"//v1.47/./services/create", `{}`, http.StatusForbidden},
+		{"a swarm init", "/swarm/init", `{}`, http.StatusForbidden},
+		{"a swarm join", "/v1.47/swarm/join", `{}`, http.StatusForbidden},
+		{"a service create", "/services/create", `{}`, http.StatusForbidden},
+		{"a service update", "/v1.47/services/web/update", `{}`, http.StatusForbidden},
+		{"a path that isn't clean", "//v1.47/./services/create", `{}`, http.StatusForbidden},
 		{
+			"a non-local address",
 			"/v1.47/containers/create",
 			`{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"10.0.0.5"}]}}}`,
 			http.StatusBadRequest,
 		},
-		{"/containers/create", `{"HostConfig":{"NetworkMode":"host"}}`, http.StatusBadRequest},
-		{"/v1.47/swarm/leave", `{}`, http.StatusCreated},
-		{"/v1.47/containers/create", `{}`, http.StatusCreated},
+		{
+			"the host's network",
+			"/containers/create",
+			`{"HostConfig":{"NetworkMode":"host"}}`,
+			http.StatusBadRequest,
+		},
+		{"a swarm leave", "/v1.47/swarm/leave", `{}`, http.StatusCreated},
+		{"a container create", "/v1.47/containers/create", `{}`, http.StatusCreated},
 	}
 
 	for _, test := range tests {
-		response, err := http.Post(
-			"http://"+address+test.path,
-			"application/json",
-			strings.NewReader(test.body),
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			response, err := http.Post(
+				"http://"+address+test.path,
+				"application/json",
+				strings.NewReader(test.body),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-		var message struct{ Message string }
+			var message struct{ Message string }
 
-		decodeErr := json.NewDecoder(response.Body).Decode(&message)
-		response.Body.Close()
+			decodeErr := json.NewDecoder(response.Body).Decode(&message)
+			response.Body.Close()
 
-		if response.StatusCode != test.status {
-			t.Errorf("%s: got %d, want %d", test.path, response.StatusCode, test.status)
-		}
+			if response.StatusCode != test.status {
+				t.Errorf("%s: got %d, want %d", test.path, response.StatusCode, test.status)
+			}
 
-		if test.status/100 == 4 && (decodeErr != nil || message.Message == "") {
-			t.Errorf("%s: no Docker-style error message: %v", test.path, decodeErr)
-		}
+			if test.status/100 == 4 && (decodeErr != nil || message.Message == "") {
+				t.Errorf("%s: no Docker-style error message: %v", test.path, decodeErr)
+			}
+		})
 	}
 
 	if passed := docker.passed(); len(passed) != 2 {
