@@ -365,6 +365,30 @@ func TestCloseEndsConnections(t *testing.T) {
 	}
 }
 
+// TestCloseFreesTheAddress checks that once Close returns, the proxy's address is free to listen
+// on again, even when Close comes right after Start, as when a change to the route to Docker
+// keeps its internal port.
+func TestCloseFreesTheAddress(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	address := listener.Addr().String()
+
+	for range 100 {
+		proxy, _, _ := newProxy(t)
+		proxy.Start(listener)
+		proxy.Close()
+
+		if listener, err = net.Listen("tcp", address); err != nil {
+			t.Fatalf("listen again after Close: %v", err)
+		}
+	}
+
+	listener.Close()
+}
+
 // TestLabelsVolumesAndNetworks checks that the volumes and networks created inside are labelled
 // with the namespace, as containers are, so that it removes them when it ends.
 func TestLabelsVolumesAndNetworks(t *testing.T) {
