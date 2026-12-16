@@ -749,6 +749,32 @@ func TestErrorMessages(t *testing.T) {
 	}
 }
 
+// TestRepeatedFlags checks that a flag given twice is an error, rather than the last one winning.
+func TestRepeatedFlags(t *testing.T) {
+	c := newCLI(t)
+
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{
+			"a route field",
+			[]string{"route", "web", "to-host", "--internal-port", "5", "--internal-port=6"},
+		},
+		{"a file", []string{"route", "web", "-f", "a.json", "--filename", "b.json"}},
+		{"an mtu", []string{"create", "web", "--mtu", "1500", "--mtu", "1500"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, stderr, code := c.runWithStderr(test.args...)
+			if code != 125 || !strings.Contains(stderr, "given twice") {
+				t.Errorf("%q exited %d: %q", test.args, code, stderr)
+			}
+		})
+	}
+}
+
 // TestLogAppends checks that recreating a namespace appends to its log.
 func TestLogAppends(t *testing.T) {
 	c := newCLI(t)
