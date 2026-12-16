@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/firewall"
 	"github.com/orianna-ai/network-namespace/internal/netns"
 	"github.com/orianna-ai/network-namespace/internal/netstack"
+	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
@@ -386,7 +386,7 @@ func (d *Daemon) lockExternalIP(route *api.ToDocker) (*flock.Flock, error) {
 		return nil, nil
 	}
 
-	path := filepath.Join(d.dir, route.ExternalIP+".lock")
+	path := paths.IPLock(d.dir, route.ExternalIP)
 	if d.ipLock != nil && d.ipLock.Path() == path {
 		return d.ipLock, nil
 	}
