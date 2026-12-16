@@ -311,18 +311,13 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		d.fallback = host
 	}
 
-	hostAddresses, err := firewall.HostAddresses()
-	if err != nil {
-		return fmt.Errorf("list the host's addresses: %w", err)
-	}
-
 	d.policy.Store(&firewall.Policy{
-		Routes:        spec.Routes,
-		Gateway:       d.gateway,
-		Localhost:     d.localhost,
-		DNS:           d.dns,
-		Resolvers:     firewall.Resolvers(resolvConf()),
-		HostAddresses: hostAddresses,
+		Routes:    spec.Routes,
+		Gateway:   d.gateway,
+		Localhost: d.localhost,
+		DNS:       d.dns,
+		Resolvers: firewall.Resolvers(resolvConf()),
+		IsHost:    firewall.IsHost,
 	})
 
 	d.routes = routes
