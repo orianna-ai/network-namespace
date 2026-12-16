@@ -9,7 +9,7 @@ and Docker Compose projects side by side on one machine.
 
 Linux, with unprivileged user namespaces allowed (on Ubuntu,
 `kernel.apparmor_restrict_unprivileged_userns=0`), and `/dev/net/tun` readable and writable by the
-caller.
+caller. macOS works too, as an experiment with real limits: see [macOS](#macos-experimental).
 
 ## Install
 
@@ -130,3 +130,39 @@ Docker API inside for `to-docker`.
 - BuildKit builds (`docker build` with buildx) pass through the proxy unchecked, so
   `docker build --network host` runs on the host's network. To refuse it, set
   `"builder": {"entitlements": {"network-host": false}}` in the daemon's `daemon.json`.
+
+## macOS (experimental)
+
+macOS has no network namespaces. There, a namespace is a loopback address of its own, 127.0.0.N,
+and `exec` loads a library into each command with `DYLD_INSERT_LIBRARIES` that moves its sockets:
+a bind to `127.0.0.1`, `0.0.0.0`, `::1` or `::` binds 127.0.0.N, so two namespaces can each listen
+on port 3000, and `localhost` reaches the namespace's own listener, or the host's with `to-host`.
+Commands see the addresses they asked for.
+
+It needs, once:
+
+- The Xcode Command Line Tools (`xcode-select --install`), as the library is built on first use.
+- A loopback alias for each namespace that runs at once, which takes root, and again after each
+  restart unless `--install` adds them at boot:
+
+  ```sh
+  sudo scripts/macos-loopback-aliases.sh --install
+  ```
+
+Its limits:
+
+- **Nothing below the library enforces routes.** A program that doesn't load it isn't held to
+  them, and anything on the host can reach a namespace's ports at 127.0.0.N. Routes keep
+  namespaces' ports apart; they don't contain what runs inside.
+- **`to-internet` isn't enforced**, for the same reason, though the library refuses what its
+  `blocked_cidrs` block. `blocked_domains` isn't supported, and a route with it is refused: names
+  resolve through macOS's own resolver, not the namespace.
+- **System Integrity Protection strips `DYLD_` variables** from programs under `/bin` and
+  `/usr/bin`. The library puts itself back into shells' children (`sh -c`, so npm scripts) and
+  `#!/usr/bin/env` scripts, but other programs there, such as `/usr/bin/curl` and
+  `/usr/bin/python3`, and programs signed to refuse `DYLD_` variables, run without it, so their
+  `localhost` is the host's. CI's Macs run with System Integrity Protection off, so its behavior
+  with it on is unverified.
+- `exec` becomes its command, so a command a signal ends is reported as signalled, not as an
+  exit of 128+N.
+- `to-docker` isn't supported yet.
