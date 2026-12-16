@@ -13,9 +13,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
-	"github.com/c-robinson/iplib/v2"
-	"github.com/c-robinson/iplib/v2/iana"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
@@ -46,6 +45,21 @@ type Policy struct {
 	// IsHost reports whether an address is the host's, which a route to the internet doesn't
 	// reach. It's asked on each connection, so it sees addresses the host gains later.
 	IsHost func(address netip.Addr) (bool, error)
+
+	// parseOnce parses the routes to the internet into internet, the first time they're needed.
+	parseOnce sync.Once
+
+	// internet are the routes to the internet, with their blocked ranges parsed.
+	internet []internetRoute
+}
+
+// internetRoute is a route to the internet, as the policy checks connections against it.
+type internetRoute struct {
+	// port is the only port it reaches, or 0 for every port.
+	port uint16
+
+	// blocked are the ranges it doesn't reach.
+	blocked []netip.Prefix
 }
 
 var (
@@ -58,10 +72,9 @@ var (
 // Target is where a connection a command inside opens to `destination` goes, or why it may not.
 //
 // A route to the host reaches the host's localhost through the gateway address. A route to the
-// internet reaches public addresses, and the host's DNS resolvers on port 53 whichever ports it
-// allows, so names still resolve. Nothing else is reachable: not private, link-local, loopback or
-// other special-purpose addresses, such as the pod network and the cloud's metadata server, and
-// not the host's own addresses.
+// internet reaches any address but the host's own and those in its blocked_cidrs, which by default
+// are every range that isn't on the internet. The host's DNS resolvers are reachable on port 53
+// whichever ranges the routes block, so names resolve.
 func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 	address := destination.Addr().Unmap()
 
@@ -78,22 +91,9 @@ func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 		return netip.AddrPortFrom(api.Localhost, port), nil
 
 	case address == p.DNS && p.DNS.IsValid():
-		i := slices.IndexFunc(p.Resolvers, netip.Addr.IsLoopback)
-		if destination.Port() != 53 || i < 0 {
-			return netip.AddrPort{}, fmt.Errorf("%s is no DNS resolver", destination)
-		}
+		return p.loopbackResolver(destination)
 
-		if !p.hasInternet() {
-			return netip.AddrPort{}, fmt.Errorf(
-				"%s is the host's DNS resolver, which needs a route to the internet",
-				destination,
-			)
-		}
-
-		return netip.AddrPortFrom(p.Resolvers[i], 53), nil
-
-	case destination.Port() == 53 && !address.IsLoopback() &&
-		slices.Contains(p.Resolvers, address):
+	case p.isResolver(destination):
 		if !p.hasInternet() {
 			return netip.AddrPort{}, fmt.Errorf(
 				"%s is a DNS resolver, which needs a route to the internet",
@@ -103,41 +103,48 @@ func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 
 		return destination, nil
 
-	case public(address):
+	default:
 		if err := p.checkNotHost(address); err != nil {
 			return netip.AddrPort{}, fmt.Errorf("%s %w", destination, err)
 		}
 
 		if !p.reachesInternet(destination) {
 			return netip.AddrPort{}, fmt.Errorf(
-				"%s is on the internet, on a port no route reaches, or in a blocked range",
+				"%s is on a port no route to the internet reaches, or in a range it blocks",
 				destination,
 			)
 		}
 
 		return destination, nil
-
-	default:
-		return netip.AddrPort{}, fmt.Errorf(
-			"%s is on a private network, which no route reaches",
-			destination,
-		)
 	}
 }
 
-// public reports whether `address` is on the internet: a unicast address that IANA's
-// special-purpose registry doesn't mark as only reachable locally. An IPv6 address that carries an
-// IPv4 address is public if the IPv4 address is.
-func public(address netip.Addr) bool {
-	address = address.Unmap()
-	if !address.IsGlobalUnicast() ||
-		!iana.IsGlobal(iplib.NewNet(address.AsSlice(), address.BitLen())) {
-		return false
+// loopbackResolver is the host's resolver on a loopback address, which DNS queries to the DNS
+// address inside go to.
+func (p *Policy) loopbackResolver(destination netip.AddrPort) (netip.AddrPort, error) {
+	i := slices.IndexFunc(p.Resolvers, netip.Addr.IsLoopback)
+	if destination.Port() != 53 || i < 0 {
+		return netip.AddrPort{}, fmt.Errorf("%s is no DNS resolver", destination)
 	}
 
-	ipv4, ok := embedded(address)
+	if !p.hasInternet() {
+		return netip.AddrPort{}, fmt.Errorf(
+			"%s is the host's DNS resolver, which needs a route to the internet",
+			destination,
+		)
+	}
 
-	return !ok || public(ipv4)
+	return netip.AddrPortFrom(p.Resolvers[i], 53), nil
+}
+
+// isResolver reports whether `destination` is port 53 of one of the host's DNS resolvers. They're
+// exempt from blocked_cidrs, as they're often in a blocked range, such as GCE's on 169.254.169.254
+// or a cluster's on a private address, and without them no name would resolve.
+func (p *Policy) isResolver(destination netip.AddrPort) bool {
+	address := destination.Addr().Unmap()
+
+	return destination.Port() == 53 && !address.IsLoopback() &&
+		slices.Contains(p.Resolvers, address)
 }
 
 // embedded is the IPv4 address a NAT64 or 6to4 address carries, if `address` is one.
@@ -197,15 +204,45 @@ func (p *Policy) hasInternet() bool {
 	)
 }
 
-// reachesInternet reports whether a route to the internet reaches `destination`, a public
-// address: on its port, and outside the ranges it blocks.
+// reachesInternet reports whether a route to the internet reaches `destination`: on its port, and
+// with neither its address nor the IPv4 address it carries in a range the route blocks.
 func (p *Policy) reachesInternet(destination netip.AddrPort) bool {
-	return slices.ContainsFunc(p.Routes, func(route api.Route) bool {
-		to := route.ToInternet
+	p.parseOnce.Do(p.parseInternet)
 
-		return to != nil && (to.ExternalPort == 0 || to.ExternalPort == destination.Port()) &&
-			!to.Blocks(destination.Addr())
+	addresses := []netip.Addr{destination.Addr().Unmap()}
+	if ipv4, ok := embedded(addresses[0]); ok {
+		addresses = append(addresses, ipv4)
+	}
+
+	return slices.ContainsFunc(p.internet, func(route internetRoute) bool {
+		return (route.port == 0 || route.port == destination.Port()) &&
+			!slices.ContainsFunc(addresses, route.blocks)
 	})
+}
+
+// blocks reports whether the route blocks `address`.
+func (r internetRoute) blocks(address netip.Addr) bool {
+	return slices.ContainsFunc(r.blocked, func(p netip.Prefix) bool { return p.Contains(address) })
+}
+
+// parseInternet parses the routes to the internet into internet. A range that doesn't parse was
+// refused when the route was added, so it's left out.
+func (p *Policy) parseInternet() {
+	for _, route := range p.Routes {
+		if route.ToInternet == nil {
+			continue
+		}
+
+		parsed := internetRoute{port: route.ToInternet.ExternalPort}
+
+		for _, cidr := range route.ToInternet.BlockedCIDRs {
+			if prefix, err := api.ParseCIDR(cidr); err == nil {
+				parsed.blocked = append(parsed.blocked, prefix)
+			}
+		}
+
+		p.internet = append(p.internet, parsed)
+	}
 }
 
 // Resolvers lists the nameservers in the resolv.conf at `path`, loopback ones included.

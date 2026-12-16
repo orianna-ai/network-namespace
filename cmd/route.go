@@ -75,7 +75,9 @@ Kinds and their fields:
       --external-port, it takes a free port, which get shows.
   to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--blocked-domain NAME]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
-      resolvers, but not the --blocked-cidr ranges. The host's own addresses aren't public.
+      resolvers, but not the host's own addresses, nor the --blocked-cidr ranges. A new route
+      blocks the ranges that aren't on the internet too (private, link-local, special-purpose),
+      unless JSON gives it "blocked_cidrs": []; --remove one to reach it.
       DNS queries over UDP for a --blocked-domain, or a name under it, get NXDOMAIN; a command
       that uses an IP, its own resolver, DNS over TCP or HTTPS gets past that, so pair it with
       --blocked-cidr where that matters.
@@ -92,8 +94,8 @@ Kinds and their fields:
       tcp://127.0.0.1:2375, route's own DOCKER_HOST by default, or unix:///var/run/docker.sock.
       Containers publish their ports on --external-ip, a loopback address other than 127.0.0.1,
       a free one by default, which get shows. Those ports reach localhost inside.
-Private (RFC 1918), link-local and special-purpose addresses, such as the cloud's metadata
-server, are never reachable. Everything else is the internet, a GKE cluster's service range too.
+A GKE cluster's service range is public address space: block it with --blocked-cidr. The host's
+DNS resolvers stay reachable on port 53 whatever is blocked.
 
 A kind's key fields say which route it is, and its other fields are settings: from-host's key is
 all three of its fields, to-internet's --external-port, to-host's --internal-port, and to-docker
@@ -126,6 +128,8 @@ forwarded across restarts of the containers and of the daemon.`,
   network-namespace route web to-internet --blocked-cidr 34.118.224.0/20   # add a block
   network-namespace route web to-internet --blocked-cidr 34.118.224.0/20 --remove
                                                      # remove the block, keep the route
+  network-namespace route web to-internet --blocked-cidr 10.0.0.0/8 --remove
+                                                     # reach a private range blocked by default
   network-namespace route web to-internet --blocked-domain metadata.google.internal
   network-namespace route web to-host --internal-port 5432 --external-port 15432
   network-namespace route web to-host --internal-port 5432 --external-port 25432   # remap it

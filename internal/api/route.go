@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -73,9 +72,10 @@ type ToInternet struct {
 	// ExternalPort is the only port they may reach, or every port if 0.
 	ExternalPort uint16 `json:"external_port,omitempty"`
 
-	// BlockedCIDRs are address ranges they may not reach even though they're on the internet, such
-	// as a Kubernetes cluster's service range. A bare IP is a range of one address.
-	BlockedCIDRs []string `json:"blocked_cidrs,omitempty"`
+	// BlockedCIDRs are address ranges they may not reach, a bare IP being a range of one address.
+	// A new route blocks DefaultBlockedCIDRs too, unless it's given an empty list, and a range can
+	// be removed to reach it.
+	BlockedCIDRs []string `json:"blocked_cidrs"`
 
 	// BlockedDomains are DNS names they may not resolve, each with every name under it: the
 	// namespace answers queries for them with NXDOMAIN.
@@ -120,12 +120,46 @@ func notInLabel(c rune) bool {
 	return (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_'
 }
 
-// Blocks reports whether the route keeps commands from reaching `address`.
-func (t ToInternet) Blocks(address netip.Addr) bool {
-	return slices.ContainsFunc(t.BlockedCIDRs, func(cidr string) bool {
-		prefix, err := ParseCIDR(cidr)
-		return err == nil && prefix.Contains(address.Unmap())
-	})
+// DefaultBlockedCIDRs are the ranges a new route to the internet blocks: addresses that aren't on
+// the internet, so that only a route to the host reaches the host and its networks.
+var DefaultBlockedCIDRs = []string{
+	"0.0.0.0/8",       // "this network"
+	"10.0.0.0/8",      // private (RFC 1918), such as a Kubernetes pod network
+	"100.64.0.0/10",   // carrier-grade NAT
+	"127.0.0.0/8",     // loopback
+	"169.254.0.0/16",  // link-local, including the cloud's metadata server
+	"172.16.0.0/12",   // private (RFC 1918)
+	"192.0.0.0/24",    // IETF protocol assignments
+	"192.0.2.0/24",    // documentation (TEST-NET-1)
+	"192.168.0.0/16",  // private (RFC 1918)
+	"198.18.0.0/15",   // benchmarking
+	"198.51.100.0/24", // documentation (TEST-NET-2)
+	"203.0.113.0/24",  // documentation (TEST-NET-3)
+	"224.0.0.0/4",     // multicast
+	"240.0.0.0/4",     // reserved, and broadcast
+	"::/128",          // unspecified
+	"::1/128",         // loopback
+	"100::/64",        // discard
+	"2001:db8::/32",   // documentation
+	"fc00::/7",        // unique local
+	"fe80::/10",       // link-local
+	"ff00::/8",        // multicast
+}
+
+// withDefaultBlocks is `r`, a route to the internet that's new to a namespace, blocking
+// DefaultBlockedCIDRs as well as the ranges it's given, or blocking only those if `given` is set,
+// or none if it's given an empty list.
+func (r Route) withDefaultBlocks(given bool) Route {
+	if r.ToInternet == nil || r.ToInternet.BlockedCIDRs != nil && (given ||
+		len(r.ToInternet.BlockedCIDRs) == 0) {
+		return r
+	}
+
+	to := *r.ToInternet
+	to.BlockedCIDRs = union(DefaultBlockedCIDRs, to.BlockedCIDRs)
+	r.ToInternet = &to
+
+	return r
 }
 
 // ParseCIDR parses `cidr`, an address range as 10.0.0.0/8, or a bare IP as a range of one address.
@@ -173,7 +207,7 @@ type ToDocker struct {
 	DockerHost string `json:"docker_host,omitempty"`
 
 	// ExternalIP is the host loopback address containers publish their ports on. If empty, the
-	// namespace picks a free one, which status.routes shows.
+	// namespace picks a free one, which get's routes show.
 	ExternalIP string `json:"external_ip,omitempty"`
 }
 
