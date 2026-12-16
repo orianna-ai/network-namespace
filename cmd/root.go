@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
 // namespacesDir is where namespaces serve their APIs and write their logs.
@@ -75,18 +77,20 @@ func (e *exitError) Error() string {
 // gives, if that's why it failed, and otherwise 125.
 func Execute() {
 	err := rootCmd.Execute()
+	if err == nil {
+		return
+	}
 
-	var exit *exitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[*exitError](err); ok {
 		if exit.err != nil {
 			printError(exit.err)
 		}
 
 		os.Exit(exit.code)
-	} else if err != nil {
-		printError(err)
-		os.Exit(125)
 	}
+
+	printError(err)
+	os.Exit(api.ExitFailure)
 }
 
 // printError prints `err` on stderr, each line after "network-namespace: ".

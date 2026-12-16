@@ -18,6 +18,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
@@ -70,7 +71,7 @@ func RunHelper(arg string) int {
 		slog.Error("read the helper's config", "err", err)
 		_ = seqpacket.Send(controlFD, response{Error: "read the helper's config: " + err.Error()})
 
-		return 125
+		return api.ExitFailure
 	}
 
 	if err := mountProc(); err != nil {
@@ -82,7 +83,7 @@ func RunHelper(arg string) int {
 		slog.Error("set up the network", "err", err)
 		_ = seqpacket.Send(controlFD, response{Error: "set up the network: " + err.Error()})
 
-		return 125
+		return api.ExitFailure
 	}
 
 	if err := setupDNS(config.TapName, config.Resolvers, config.DNS); err != nil {
@@ -90,7 +91,7 @@ func RunHelper(arg string) int {
 	}
 
 	if err := seqpacket.Send(controlFD, response{}); err != nil {
-		return 125
+		return api.ExitFailure
 	}
 
 	h := &helper{config: config, tap: tap, execs: make(chan execRequest), exits: map[int]*os.File{}}
@@ -147,7 +148,7 @@ func (h *helper) run() int {
 
 	if err := dropCapabilities(); err != nil {
 		slog.Error("drop capabilities", "err", err)
-		return 125
+		return api.ExitFailure
 	}
 
 	signals := make(chan os.Signal, 8)
@@ -175,7 +176,7 @@ func (h *helper) run() int {
 				continue
 			}
 
-			return 128 + int(sig.(syscall.Signal))
+			return api.SignalExit(sig.(syscall.Signal))
 		}
 	}
 }
@@ -265,7 +266,7 @@ func (h *helper) reap() {
 
 		code := status.ExitStatus()
 		if status.Signaled() {
-			code = 128 + int(status.Signal())
+			code = api.SignalExit(status.Signal())
 		}
 
 		_ = seqpacket.Send(int(file.Fd()), exit{Code: code})

@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
@@ -230,7 +231,7 @@ func (p *Process) Wait() int {
 
 	var e exit
 	if _, err := seqpacket.Receive(int(p.status.Fd()), &e); err != nil {
-		return 128 + int(unix.SIGKILL)
+		return api.SignalExit(unix.SIGKILL)
 	}
 
 	return e.Code

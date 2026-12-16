@@ -182,7 +182,7 @@ func startCommand(conn *net.UnixConn, command []string) error {
 		return nil
 	}
 
-	code := 125
+	code := api.ExitFailure
 	if started.ExitCode != nil {
 		code = *started.ExitCode
 	}
