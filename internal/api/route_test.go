@@ -30,6 +30,12 @@ func TestParseRoute(t *testing.T) {
 			"to-internet --blocked-cidr 2001:db8::1/128 --blocked-cidr 34.118.224.0/20",
 		},
 		{"a blocked range that isn't one", "to-internet --blocked-cidr 10.0.0.0/33", ""},
+		{
+			"to the internet but some names",
+			"to-internet --blocked-domain Example.COM. --blocked-domain a.example.org",
+			"to-internet --blocked-domain a.example.org --blocked-domain example.com",
+		},
+		{"a blocked name that isn't one", "to-internet --blocked-domain bad!name.test", ""},
 		{"to the host", "to-host", "to-host"},
 		{
 			"to a host port",

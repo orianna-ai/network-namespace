@@ -133,6 +133,12 @@ func TestWithoutValues(t *testing.T) {
 			"to-internet --blocked-cidr 10.0.0.0/8",
 		},
 		{
+			"one name of two",
+			"to-internet --blocked-domain a.test --blocked-domain b.test",
+			"to-internet --blocked-domain a.test",
+			"to-internet --blocked-domain b.test",
+		},
+		{
 			"a value it doesn't have",
 			"to-internet --blocked-cidr 10.0.0.0/8",
 			"to-internet --blocked-cidr 1.1.1.1",

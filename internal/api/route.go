@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/orianna-ai/network-namespace/internal/dnsfilter"
 )
 
 // Route is one way connections go into or out of the namespace. Exactly one field is set, and each
@@ -74,6 +76,10 @@ type ToInternet struct {
 	// BlockedCIDRs are address ranges they may not reach even though they're on the internet, such
 	// as a Kubernetes cluster's service range. A bare IP is a range of one address.
 	BlockedCIDRs []string `json:"blocked_cidrs,omitempty"`
+
+	// BlockedDomains are DNS names they may not resolve, each with every name under it: the
+	// namespace answers queries for them with NXDOMAIN.
+	BlockedDomains []string `json:"blocked_domains,omitempty"`
 }
 
 // validate reports what's wrong with the route, if anything.
@@ -84,7 +90,34 @@ func (t ToInternet) validate() error {
 		}
 	}
 
+	for _, domain := range t.BlockedDomains {
+		if !validDomain(dnsfilter.Normalize(domain)) {
+			return fmt.Errorf("blocked_domains: %q isn't a DNS name", domain)
+		}
+	}
+
 	return nil
+}
+
+// validDomain reports whether `name` is a DNS name: dot-separated labels of 1 to 63 letters,
+// digits, hyphens and underscores, 253 bytes at most.
+func validDomain(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+
+	for label := range strings.SplitSeq(name, ".") {
+		if label == "" || len(label) > 63 || strings.ContainsFunc(label, notInLabel) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// notInLabel reports whether `c` can't be in a DNS label as validDomain takes one.
+func notInLabel(c rune) bool {
+	return (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_'
 }
 
 // Blocks reports whether the route keeps commands from reaching `address`.
@@ -376,6 +409,7 @@ func (r Route) fields() []field {
 		return []field{
 			key(portField("external-port", &r.ToInternet.ExternalPort)),
 			cidrsField("blocked-cidr", &r.ToInternet.BlockedCIDRs),
+			domainsField("blocked-domain", &r.ToInternet.BlockedDomains),
 		}
 	case r.ToHost != nil:
 		return []field{
@@ -425,6 +459,25 @@ func cidrsField(name string, p *[]string) field {
 			}
 
 			*p = union(*p, []string{prefix.String()})
+
+			return nil
+		},
+		list: true,
+	}
+}
+
+// domainsField is the list field `name`, held in `p`, of DNS names. Each flag adds one.
+func domainsField(name string, p *[]string) field {
+	return field{
+		name: name,
+		get:  func() []string { return *p },
+		set: func(value string) error {
+			domain := dnsfilter.Normalize(value)
+			if !validDomain(domain) {
+				return fmt.Errorf("--%s %q isn't a DNS name", name, value)
+			}
+
+			*p = union(*p, []string{domain})
 
 			return nil
 		},

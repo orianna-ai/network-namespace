@@ -35,6 +35,7 @@ func (r Route) merged(other Route) Route {
 	case r.ToInternet != nil:
 		to := *r.ToInternet
 		to.BlockedCIDRs = union(to.BlockedCIDRs, other.ToInternet.BlockedCIDRs)
+		to.BlockedDomains = union(to.BlockedDomains, other.ToInternet.BlockedDomains)
 		r.ToInternet = &to
 	case r.ToHost != nil:
 		to := *r.ToHost
@@ -107,14 +108,20 @@ func (r Route) HasListValues() bool {
 // WithoutValues is `r` without the values of its list fields that `filter` gives.
 func (r Route) WithoutValues(filter Route) Route {
 	if r.ToInternet != nil && filter.ToInternet != nil {
-		to := *r.ToInternet
-		to.BlockedCIDRs = slices.DeleteFunc(slices.Clone(to.BlockedCIDRs), func(cidr string) bool {
-			return slices.Contains(filter.ToInternet.BlockedCIDRs, cidr)
-		})
+		to, given := *r.ToInternet, filter.ToInternet
+		to.BlockedCIDRs = without(to.BlockedCIDRs, given.BlockedCIDRs)
+		to.BlockedDomains = without(to.BlockedDomains, given.BlockedDomains)
 		r.ToInternet = &to
 	}
 
 	return r
+}
+
+// without is `values` without those in `removed`.
+func without(values, removed []string) []string {
+	return slices.DeleteFunc(slices.Clone(values), func(v string) bool {
+		return slices.Contains(removed, v)
+	})
 }
 
 // values are the values of `r`'s fields, by name.

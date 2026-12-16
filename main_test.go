@@ -1292,6 +1292,48 @@ func waitListening(t *testing.T, c cli, name string, ports ...int) {
 	}
 }
 
+// TestBlockedDomains checks that DNS queries for a blocked name, or a name under it, get NXDOMAIN
+// from the namespace, while other names, a lookalike among them, go on to the resolver.
+func TestBlockedDomains(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+
+	udp, err := net.ListenPacket("udp", "127.0.0.154:53")
+	if err != nil {
+		t.Skipf("can't serve DNS on the host's loopback: %v", err)
+	}
+
+	echoUDP(t, udp)
+
+	resolvConf := filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.WriteFile(resolvConf, []byte("nameserver 127.0.0.154\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c.env = append(c.env, "NETWORK_NAMESPACE_RESOLV_CONF="+resolvConf)
+	c.namespace("dns", "to-internet --blocked-domain blocked.test")
+
+	out, code := c.run("exec", "dns", "--", "python3", "-c", lookup,
+		"blocked.test", "API.Blocked.Test", "allowed.test", "notblocked.test")
+	if code != 0 {
+		t.Fatalf("exec exited %d", code)
+	}
+
+	want := map[string]string{
+		"blocked.test":     "rcode-3",
+		"API.Blocked.Test": "rcode-3",
+		"allowed.test":     "forwarded",
+		"notblocked.test":  "forwarded",
+	}
+
+	got := results(out)
+	for name, result := range want {
+		if got[name] != result {
+			t.Errorf("%s: %q, want %q", name, got[name], result)
+		}
+	}
+}
+
 // TestExecNotRunning checks that exec exits 125 when it fails itself, as when the namespace isn't
 // running.
 func TestExecNotRunning(t *testing.T) {
@@ -1651,6 +1693,23 @@ threading.Event().wait()
 const fetch = `
 import sys, urllib.request
 print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())
+`
+
+// lookup is a Python program that sends a DNS query for each name it's given to 127.0.0.154:53,
+// and prints the name with "forwarded" if the resolver echoed it, or the answer's rcode.
+const lookup = `
+import socket, struct, sys
+def query(name):
+    labels = b"".join(bytes([len(l)]) + l.encode() for l in name.split("."))
+    header = struct.pack(">HHHHHH", 7, 0x0100, 1, 0, 0, 0)
+    message = header + labels + b"\x00" + struct.pack(">HH", 1, 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(2)
+    s.sendto(message, ("127.0.0.154", 53))
+    reply = s.recvfrom(512)[0]
+    return "forwarded" if reply.startswith(b"udp-") else "rcode-%d" % (reply[3] & 15)
+for name in sys.argv[1:]:
+    print(name, query(name))
 `
 
 // stuck is a Python program that listens on 127.0.0.1:3000 and never accepts.
