@@ -205,13 +205,13 @@ func TestToHost(t *testing.T) {
 		routes []string
 		want   map[string]string
 	}{
-		{"to the host", []string{"to-host"}, map[string]string{
+		{"to-the-host", []string{"to-host"}, map[string]string{
 			"gateway-tcp": "tcp",
 			"gateway-udp": "udp-ping",
 			"localhost":   "tcp",
 			"shadowed":    "inside",
 		}},
-		{"to the internet", []string{"to-internet"}, map[string]string{
+		{"to-the-internet", []string{"to-internet"}, map[string]string{
 			"gateway-tcp": "error: ConnectionRefusedError",
 			"gateway-udp": "error: TimeoutError",
 			"localhost":   "error: ConnectionRefusedError",
@@ -586,10 +586,6 @@ func TestListBrokenNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(paths.NameFile(broken), []byte("broken"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
 	l, err := unixsocket.Listen("unix", paths.APISocket(broken))
 	if err != nil {
 		t.Fatal(err)
@@ -615,12 +611,11 @@ func TestListBrokenNamespace(t *testing.T) {
 	}
 }
 
-// TestBadNames checks that empty names and names with control characters are refused before
-// anything is dialled.
+// TestBadNames checks that names that aren't valid are refused before anything is dialled.
 func TestBadNames(t *testing.T) {
 	c := newCLI(t)
 
-	for _, name := range []string{"", "a\nb", "a\tb"} {
+	for _, name := range []string{"", "a b", "a/b", "..", ".web", strings.Repeat("a", 64)} {
 		for _, args := range [][]string{
 			{"get", name}, {"delete", name}, {"exec", name, "true"}, {"create", name},
 		} {
@@ -725,13 +720,13 @@ func TestLoopbackResolver(t *testing.T) {
 		routes []string
 		want   map[string]string
 	}{
-		{"to the internet", []string{"to-internet"}, answered},
+		{"to-the-internet", []string{"to-internet"}, answered},
 		{
-			"to the internet on 443 only",
+			"to-the-internet-on-443-only",
 			[]string{"to-internet --external-port 443", "to-host"},
 			answered,
 		},
-		{"to the host only", []string{"to-host"}, refused},
+		{"to-the-host-only", []string{"to-host"}, refused},
 		{"nowhere", nil, refused},
 	}
 
@@ -767,41 +762,6 @@ func TestDockerExternalIPInUse(t *testing.T) {
 
 	if _, code := c.route("b", "to-docker --external-ip 127.0.0.2"); code != 0 {
 		t.Errorf("b couldn't take the docker external_ip a gave up: exited %d", code)
-	}
-}
-
-// TestAnyName checks that any string without control characters names a namespace.
-func TestAnyName(t *testing.T) {
-	c := newCLI(t)
-
-	names := []string{"my app", "pr:123", "café", "../x", "-x", strings.Repeat("long", 50)}
-	for _, name := range names {
-		out, code := c.run("create", "--", name)
-		if code != 0 || !strings.Contains(out, fmt.Sprintf(`"name": %q`, name)) {
-			t.Fatalf("create -- %q exited %d: %s", name, code, out)
-		}
-
-		t.Cleanup(func() { _ = c.command("delete", "--", name).Run() })
-
-		out, code = c.run("exec", "--", name, "sh", "-c", "echo $NETWORK_NAMESPACE")
-		if code != 0 || out != name+"\n" {
-			t.Errorf("exec -- %q exited %d: %q", name, code, out)
-		}
-
-		if _, code := c.run("get", "--", name); code != 0 {
-			t.Errorf("get -- %q exited %d", name, code)
-		}
-	}
-
-	out, _ := c.run("list")
-	for _, name := range names {
-		if !strings.Contains(out, "\n"+name+" ") {
-			t.Errorf("list = %q, want %q in it", out, name)
-		}
-	}
-
-	if _, code := c.run(append([]string{"delete", "--"}, names...)...); code != 0 {
-		t.Errorf("delete exited %d", code)
 	}
 }
 

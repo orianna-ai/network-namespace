@@ -48,8 +48,8 @@ network-namespace exec b -- npm run dev &
 | `list` | Lists the running namespaces |
 | `delete NAME...` | Ends every command in each namespace, and the namespace |
 
-A `NAME` can be any string that isn't empty and has no control characters, such as `my app` or
-`pr:123`. Put `--` before one that starts with `-`, as in `network-namespace get -- -x`.
+A `NAME` is up to 63 letters, digits, `.`, `_` and `-`, starting with a letter or digit, such as
+`web` or `pr-123`.
 
 A namespace runs in the background until it's deleted, and doesn't survive a reboot. `exec` exits
 with its command's status, or 128+N if signal N ended it, and passes SIGINT, SIGTERM, SIGHUP and
@@ -138,7 +138,7 @@ ignoring `status`:
       {"from_host": {"external_ip": "127.0.0.1", "external_port": 32001, "internal_port": 3000}},
       …
     ],
-    "dir": "/home/me/.network-namespace/9f86d081884c7d659a2feaa0c55ad015",
+    "dir": "/home/me/.network-namespace/web",
     "listening_ports": [3000]
   }
 }
@@ -212,12 +212,11 @@ run `network-namespace` too.
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside on the
 daemon's behalf and passes them back over a Unix socket.
 
-Each namespace has a directory in `~/.network-namespace`, which `status.dir` shows. It's named for
-the first 32 hex digits of the SHA-256 of its name, so any name fits. It holds the name in `name`,
-serves the API on `api.sock` and exec on `exec.sock`, and logs to `log`, which each start of the
-namespace appends to. Sockets are bound and dialled through `/proc/self/fd`, so a long `$HOME`
-doesn't hit Linux's 107-byte limit on socket paths. `create` locks `lock` while it checks whether the namespace
-runs and starts it, so concurrent creates start it once. Sockets left behind by a namespace that
+Each namespace has a directory named for it in `~/.network-namespace`, which `status.dir` shows.
+It serves the API on `api.sock` and exec on `exec.sock`, and logs to `log`, which each start of
+the namespace appends to. Sockets are bound and dialled through `/proc/self/fd`, so a long `$HOME`
+doesn't hit Linux's 107-byte limit on socket paths. `create` locks `lock` while it checks whether
+the namespace runs and starts it, so concurrent creates start it once. Sockets left behind by a namespace that
 stopped are removed the next time `list` finds them. The API times out after 30 seconds, and
 `list` shows a namespace that doesn't answer as `?`.
 

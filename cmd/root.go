@@ -42,10 +42,9 @@ A typical session:
   network-namespace delete web                          # stop everything in it
 
 A namespace runs in the background until it's deleted, and doesn't survive a reboot. Its
-sockets, log and lock are in a directory of ~/.network-namespace named for a hash of its name.
+sockets, log and lock are in ~/.network-namespace/NAME.
 
-A NAME can be any string that isn't empty and has no control characters. Put -- before a NAME
-that starts with -, as in get -- -x.
+A NAME is up to 63 letters, digits, '.', '_' and '-', starting with a letter or digit.
 
 create, route and get print the namespace as JSON on stdout. Errors go to stderr, each line
 starting with "network-namespace: ".
