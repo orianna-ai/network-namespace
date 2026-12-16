@@ -18,20 +18,20 @@ import (
 // rewriteCreate rewrites the body of the container create request `r` with rewriteBody, and
 // creates the named volumes its binds mount, labelled.
 func (p *Proxy) rewriteCreate(r *http.Request) error {
-	if err := rewriteRequest(r, p.rewriteBody); err != nil {
-		return err
-	}
-
-	body, _ := io.ReadAll(r.Body)
-	r.Body = io.NopCloser(bytes.NewReader(body))
-
-	for _, name := range namedVolumes(body) {
-		if err := p.createVolume(name); err != nil {
-			return fmt.Errorf("create volume %s: %w", name, err)
+	return rewriteRequest(r, func(body []byte) ([]byte, error) {
+		rewritten, err := p.rewriteBody(body)
+		if err != nil {
+			return nil, err
 		}
-	}
 
-	return nil
+		for _, name := range namedVolumes(rewritten) {
+			if err := p.createVolume(name); err != nil {
+				return nil, fmt.Errorf("create volume %s: %w", name, err)
+			}
+		}
+
+		return rewritten, nil
+	})
 }
 
 // rewriteRequest replaces `r`'s body with what `rewrite` makes of it.
@@ -349,31 +349,8 @@ func decodeBindings(raw json.RawMessage) (map[string][]*binding, error) {
 		return bindings, nil
 	}
 
-	ports, err := decodeObject(raw)
-	if err != nil {
+	if err := json.Unmarshal(raw, &bindings); err != nil {
 		return nil, err
-	}
-
-	for port, raw := range ports {
-		var list []json.RawMessage
-		if err := json.Unmarshal(raw, &list); err != nil {
-			return nil, fmt.Errorf("port %s: %w", port, err)
-		}
-
-		bindings[port] = []*binding{}
-
-		for _, raw := range list {
-			if string(raw) == "null" {
-				continue
-			}
-
-			var b binding
-			if err := json.Unmarshal(raw, &b); err != nil {
-				return nil, fmt.Errorf("port %s: %w", port, err)
-			}
-
-			bindings[port] = append(bindings[port], &b)
-		}
 	}
 
 	return bindings, nil
