@@ -4,6 +4,8 @@ package dockerproxy
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -19,13 +21,13 @@ import (
 func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	upstream, err := p.dial(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		refuse(w, http.StatusBadGateway, err)
 		return
 	}
 	defer upstream.Close()
 
 	if err := r.Write(upstream); err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		refuse(w, http.StatusBadGateway, err)
 		return
 	}
 
@@ -33,7 +35,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 
 	response, err := http.ReadResponse(reader, r)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		refuse(w, http.StatusBadGateway, err)
 		return
 	}
 	defer response.Body.Close()
@@ -49,7 +51,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
-		http.Error(w, "the connection can't be taken over", http.StatusInternalServerError)
+		refuse(w, http.StatusInternalServerError, errors.New("the connection can't be taken over"))
 		return
 	}
 
@@ -58,6 +60,12 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer client.Close()
+
+	stop := context.AfterFunc(r.Context(), func() {
+		_ = client.Close()
+		_ = upstream.Close()
+	})
+	defer stop()
 
 	_, err = fmt.Fprintf(client, "HTTP/%d.%d %s\r\n", response.ProtoMajor, response.ProtoMinor,
 		response.Status)
