@@ -105,7 +105,7 @@ type Daemon struct {
 
 // Start starts the namespace `name` in `root` as `spec` describes.
 func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
-	spec = spec.WithDefaults().WithoutDuplicates().WithDefaultBlocks()
+	spec = spec.WithDefaults()
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
@@ -115,7 +115,6 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 		name:    name,
 		root:    root,
 		gateway: subnet.Addr().Next(),
-		spec:    api.NamespaceSpec{},
 		done:    make(chan struct{}),
 	}
 	d.address = d.gateway.Next()
