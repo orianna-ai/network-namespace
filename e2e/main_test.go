@@ -163,32 +163,45 @@ func (c cli) start(args ...string) *exec.Cmd {
 }
 
 // namespace creates the namespace `name`, adds each of `routes` to it, deletes it when the test
-// ends, and returns it as it prints last.
+// ends, and returns it as get prints it then.
 func (c cli) namespace(name string, routes ...string) string {
 	c.t.Helper()
 
-	out, code := c.run("create", name)
-	if code != 0 {
+	if _, code := c.run("create", name); code != 0 {
 		c.t.Fatalf("create %s exited %d", name, code)
 	}
 
 	c.t.Cleanup(func() { _ = c.command("delete", name).Run() })
 
 	for _, route := range routes {
-		if out, code = c.route(name, route); code != 0 {
+		if code := c.route(name, route); code != 0 {
 			c.t.Fatalf("route %s %s exited %d", name, route, code)
 		}
 	}
 
-	return out
+	return c.get(name)
 }
 
-// route runs route for the namespace `name` with `route`, its kind and flags, and returns its
-// stdout and exit code.
-func (c cli) route(name, route string) (string, int) {
+// route runs route for the namespace `name` with `route`, its kind and flags, and returns its exit
+// code.
+func (c cli) route(name, route string) int {
 	c.t.Helper()
 
-	return c.run(append([]string{"route", name}, strings.Fields(route)...)...)
+	_, code := c.run(append([]string{"route", name}, strings.Fields(route)...)...)
+
+	return code
+}
+
+// get returns the namespace `name` as get prints it, and fails the test if get fails.
+func (c cli) get(name string) string {
+	c.t.Helper()
+
+	out, code := c.run("get", name)
+	if code != 0 {
+		c.t.Fatalf("get %s exited %d", name, code)
+	}
+
+	return out
 }
 
 // serve is a Python HTTP server on 127.0.0.1:3000 that answers every GET with its first argument.

@@ -65,7 +65,8 @@ host's files and processes as the same user.
 
 A NAME is up to 63 letters, digits, '.', '_' and '-', starting with a letter or digit.
 
-create, route and get print the namespace as JSON on stdout. Errors go to stderr, each line
+get and list print JSON on stdout. create, route and delete print nothing on success: run get to
+see what they did. exec's stdout and stderr are its command's. Errors go to stderr, each line
 starting with "network-namespace: ".
 
 Exit status: exec exits with its command's status, or 128+N if signal N ended it. If the command

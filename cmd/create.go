@@ -23,9 +23,9 @@ var (
 var createCmd = &cobra.Command{
 	Use:   "create NAME [--subnet SUBNET] [--mtu MTU]",
 	Short: "Create a network namespace",
-	Long: `Create the namespace NAME and print it as JSON. A new namespace has no routes: add
-them with route. If NAME is already running, create isn't an error: it leaves the namespace
-running as it is.
+	Long: `Create the namespace NAME and start it in the background. create prints nothing on
+success: get prints the namespace as JSON. A new namespace has no routes: add them with route. If
+NAME is already running, create isn't an error: it leaves the namespace running as it is.
 
 --subnet is a private IPv4 subnet, from /8 to /29, inside 10.0.0.0/8, 172.16.0.0/12,
 192.168.0.0/16 or 100.64.0.0/10, with no host bits set, as 10.8.0.0/24. --mtu is from 68 to
@@ -49,12 +49,9 @@ running.`,
 			return err
 		}
 
-		namespace, err := client.Create(cmd.Context(), rootDir, name, spec)
-		if err != nil {
-			return err
-		}
+		_, err := client.Create(cmd.Context(), rootDir, name, spec)
 
-		return printJSON(cmd.OutOrStdout(), namespace)
+		return err
 	},
 }
 

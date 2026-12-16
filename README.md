@@ -55,7 +55,9 @@ network-namespace delete a b
 | `get NAME`, `list` | Print namespaces as JSON |
 | `delete NAME...` | Ends a namespace and everything running in it |
 
-`network-namespace COMMAND --help` covers each command in full.
+`get` and `list` print JSON on stdout. `create`, `route` and `delete` print nothing on success:
+run `get` to see the host ports a route picked. Errors go to stderr, and every command but `exec`
+exits 125 on one. `network-namespace COMMAND --help` covers each command in full.
 
 ## Routes
 

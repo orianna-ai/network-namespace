@@ -70,8 +70,9 @@ var (
 var routeCmd = &cobra.Command{
 	Use:   "route NAMESPACE (KIND [--name ROUTE] [--FIELD VALUE]... | --remove ROUTE...)",
 	Short: "Add, replace or remove a running network namespace's named routes",
-	Long: `Change the routes of the running namespace NAMESPACE, then print the namespace as JSON.
-Commands running in it keep running. Each route has a name, unique in its namespace.
+	Long: `Change the routes of the running namespace NAMESPACE. route prints nothing on success:
+get prints the namespace as JSON, with the host ports and addresses its routes picked. Commands
+running in it keep running. Each route has a name, unique in its namespace.
 
   route NAMESPACE KIND [--name ROUTE] [--FIELD VALUE]...
       Add a route of the kind KIND named ROUTE, in place of the route of that name if there is
@@ -135,6 +136,7 @@ its --external-ip while it uses it. Ports of its running containers stay forward
 restarts of the containers and of the daemon.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
+  network-namespace route web from-host --internal-port 8080   # get shows the port it picked
   network-namespace route web to-internet --blocked-cidr 34.118.224.0/20
   network-namespace route web to-host --internal-port 5432 --external-port 15432
   network-namespace route web to-docker
@@ -148,23 +150,11 @@ restarts of the containers and of the daemon.`,
 			return err
 		}
 
-		var (
-			namespace api.Namespace
-			err       error
-		)
-
-		switch {
-		case len(routeRemove) > 0:
-			namespace, err = removeRoutes(cmd, args)
-		default:
-			namespace, err = addRoute(cmd, args)
+		if len(routeRemove) > 0 {
+			return removeRoutes(cmd, args)
 		}
 
-		if err != nil {
-			return err
-		}
-
-		return printJSON(cmd.OutOrStdout(), namespace)
+		return addRoute(cmd, args)
 	},
 }
 
@@ -189,35 +179,39 @@ func init() {
 
 // addRoute adds the route KIND [--FIELD VALUE]... to the namespace, as --name or the name its kind
 // and port give it.
-func addRoute(cmd *cobra.Command, args []string) (api.Namespace, error) {
+func addRoute(cmd *cobra.Command, args []string) error {
 	if len(args) != 2 {
-		return api.Namespace{}, errors.New("give a KIND or --remove ROUTE")
+		return errors.New("give a KIND or --remove ROUTE")
 	}
 
 	route, err := parseRoute(cmd, args[1])
 	if err != nil {
-		return api.Namespace{}, err
+		return err
 	}
 
 	allowed, err := allowedCIDRs(route)
 	if err != nil {
-		return api.Namespace{}, err
+		return err
 	}
 
 	name := cmp.Or(routeName, route.DefaultName())
 	spec := api.NamespaceSpec{Routes: map[string]api.Route{name: route.BlockingDefaults(allowed)}}
 
-	return client.New(rootDir, args[0]).
+	_, err = client.New(rootDir, args[0]).
 		AddRoutes(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
+
+	return err
 }
 
 // removeRoutes removes the routes --remove names from the namespace.
-func removeRoutes(cmd *cobra.Command, args []string) (api.Namespace, error) {
+func removeRoutes(cmd *cobra.Command, args []string) error {
 	if len(args) != 1 || routeName != "" || len(routeAllowed) > 0 || len(changedFields(cmd)) > 0 {
-		return api.Namespace{}, errors.New("give --remove ROUTE alone, without a KIND or fields")
+		return errors.New("give --remove ROUTE alone, without a KIND or fields")
 	}
 
-	return client.New(rootDir, args[0]).RemoveRoutes(cmd.Context(), routeRemove)
+	_, err := client.New(rootDir, args[0]).RemoveRoutes(cmd.Context(), routeRemove)
+
+	return err
 }
 
 // allowedCIDRs are the ranges --allowed-cidr gives, which only a route to the internet takes.

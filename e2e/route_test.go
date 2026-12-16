@@ -96,14 +96,15 @@ func TestRouteFromHost(t *testing.T) {
 	c.start("exec", "web", "--", "python3", "-c", serve, "web")
 	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", first[0]), "web")
 
-	out, _ := c.route("web", picked)
-	if got := inboundPorts(t, out); !slices.Equal(got, first) {
+	c.route("web", picked)
+
+	if got := inboundPorts(t, c.get("web")); !slices.Equal(got, first) {
 		t.Errorf("adding the route again changed the inbound routes from %v to %v", first, got)
 	}
 
-	out, _ = c.route("web", "from-host --name second --internal-port 3000")
+	c.route("web", "from-host --name second --internal-port 3000")
 
-	both := inboundPorts(t, out)
+	both := inboundPorts(t, c.get("web"))
 	if len(both) != 2 || !slices.Contains(both, first[0]) {
 		t.Fatalf("after adding a route: %v, want two including %d", both, first[0])
 	}
@@ -297,7 +298,7 @@ func TestToHostWithReadOnlySysctls(t *testing.T) {
 
 	t.Cleanup(func() { c.run("delete", "pod") })
 
-	if _, code := c.route("pod", "to-host"); code != 0 {
+	if code := c.route("pod", "to-host"); code != 0 {
 		t.Fatal("couldn't add a route to the host")
 	}
 
@@ -324,7 +325,7 @@ func TestRouteRemove(t *testing.T) {
 		t.Errorf("removing a route the namespace hasn't exited %d: %q", code, stderr)
 	}
 
-	if _, code := c.route("web", "--remove from-host-3000 --remove to-internet"); code != 0 {
+	if code := c.route("web", "--remove from-host-3000 --remove to-internet"); code != 0 {
 		t.Errorf("route web --remove exited %d", code)
 	}
 
@@ -342,10 +343,10 @@ func TestRouteName(t *testing.T) {
 	c.namespace("web", "to-internet --blocked-domain example.com")
 
 	c.route("web", "to-internet --name api --external-port 443")
-	out, _ := c.route("web", "to-internet --blocked-cidr 1.1.1.1")
+	c.route("web", "to-internet --blocked-cidr 1.1.1.1")
 
 	var namespace api.Namespace
-	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
+	if err := json.Unmarshal([]byte(c.get("web")), &namespace); err != nil {
 		t.Fatal(err)
 	}
 
@@ -397,12 +398,11 @@ func TestRouteOnPickedPort(t *testing.T) {
 		t.Errorf("route on another route's picked port exited %d: %q, want %q", code, stderr, want)
 	}
 
-	out, code := c.route("picked", fromHost(ports[0], 4000)+" --name from-host-3000")
-	if code != 0 {
+	if code := c.route("picked", fromHost(ports[0], 4000)+" --name from-host-3000"); code != 0 {
 		t.Fatalf("route of the same name on the picked port exited %d", code)
 	}
 
-	if got := inboundPorts(t, out); !slices.Equal(got, ports) {
+	if got := inboundPorts(t, c.get("picked")); !slices.Equal(got, ports) {
 		t.Errorf("inbound routes on %v, want only %v", got, ports)
 	}
 
@@ -415,14 +415,14 @@ func TestRouteAllowedCIDR(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("cluster")
 
-	out, code := c.route("cluster", "to-internet --allowed-cidr 10.0.0.0/8 "+
+	code := c.route("cluster", "to-internet --allowed-cidr 10.0.0.0/8 "+
 		"--allowed-cidr 192.168.1.0/24 --blocked-cidr 34.118.224.0/20")
 	if code != 0 {
 		t.Fatalf("route with --allowed-cidr exited %d", code)
 	}
 
 	var namespace api.Namespace
-	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
+	if err := json.Unmarshal([]byte(c.get("cluster")), &namespace); err != nil {
 		t.Fatal(err)
 	}
 
@@ -628,4 +628,44 @@ func acceptFromInside(b *testing.B, mode string) net.Conn {
 	b.Cleanup(func() { conn.Close() })
 
 	return conn
+}
+
+// TestRoutePrintsNothing checks that route prints nothing on success, whether it adds, replaces
+// or removes routes, and that get then shows the change.
+func TestRoutePrintsNothing(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("quiet")
+
+	tests := []struct {
+		name  string
+		route string
+		want  []string
+	}{
+		{"an added route", "to-host", []string{"to-host"}},
+		{"a replaced route", "to-host --name to-host --internal-port 5432", []string{"to-host"}},
+		{"another added route", "to-internet", []string{"to-host", "to-internet"}},
+		{"a removal", "--remove to-host", []string{"to-internet"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c := c.with(t)
+
+			args := append([]string{"route", "quiet"}, strings.Fields(test.route)...)
+			if out, stderr, code := c.runWithStderr(args...); code != 0 || out != "" ||
+				stderr != "" {
+				t.Errorf("route exited %d with stdout %q and stderr %q, want 0 and nothing",
+					code, out, stderr)
+			}
+
+			var namespace api.Namespace
+			if err := json.Unmarshal([]byte(c.get("quiet")), &namespace); err != nil {
+				t.Fatal(err)
+			}
+
+			if names := namespace.RouteNames(); !slices.Equal(names, test.want) {
+				t.Errorf("routes named %q, want %q", names, test.want)
+			}
+		})
+	}
 }
