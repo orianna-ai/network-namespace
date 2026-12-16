@@ -21,8 +21,11 @@ const (
 
 // Socket is a listening TCP socket.
 type Socket struct {
+	// Address is the address the socket listens on.
 	Address netip.Addr
-	Port    uint16
+
+	// Port is the port the socket listens on.
+	Port uint16
 }
 
 // Sockets lists the listening TCP sockets in the caller's network namespace. It asks the kernel's

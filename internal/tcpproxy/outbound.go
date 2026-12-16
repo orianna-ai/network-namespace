@@ -12,18 +12,29 @@ import (
 // OutboundPort is a port inside the namespace that reaches a port on the host, such as a
 // container's port the Docker proxy carries in.
 type OutboundPort struct {
-	Port   uint16
-	Target string
-	Owner  string
+	// Port is the port inside the namespace.
+	Port uint16
 
+	// Target is the address on the host that the port reaches.
+	Target string
+
+	// Owner is who added the port: the ID of the container it forwards.
+	Owner string
+
+	// listener listens on the port inside.
 	listener net.Listener
 }
 
 // Outbound carries ports inside a namespace to ports on the host.
 type Outbound struct {
+	// namespace is the namespace the ports are in.
 	namespace Namespace
-	mu        sync.Mutex
-	ports     map[uint16]*OutboundPort
+
+	// mu guards ports.
+	mu sync.Mutex
+
+	// ports are the ports listening inside, by port.
+	ports map[uint16]*OutboundPort
 }
 
 // NewOutbound returns an outbound proxy for `namespace`.
