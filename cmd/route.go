@@ -59,7 +59,9 @@ already listens on replaces that route, and a to-docker route replaces the one i
 from-host route on a host port something else uses is an error, and changes nothing.
 
 --remove with no fields removes every route of the kind. A from-host route whose host port was
-picked matches that port too. It's an error if no route matches.`,
+picked matches that port too. It's an error if no route matches.
+
+Ports are from 1 to 65535: leave a port's flag out for any port, or a free one.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web to-internet

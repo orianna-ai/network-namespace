@@ -362,7 +362,8 @@ func stringField(name string, p *string) field {
 	}
 }
 
-// portField is the port field `name`, held in `p`. A port of 0 is empty.
+// portField is the port field `name`, held in `p`. A port of 0 is empty, so a flag can't set it: a
+// filter of 0 would match every port.
 func portField(name string, p *uint16) field {
 	return field{
 		name: name,
@@ -377,6 +378,10 @@ func portField(name string, p *uint16) field {
 			port, err := strconv.ParseUint(value, 10, 16)
 			if err != nil {
 				return fmt.Errorf("--%s %q isn't a port", name, value)
+			}
+
+			if port == 0 {
+				return fmt.Errorf("--%s 0 isn't a port: leave the flag out instead", name)
 			}
 
 			*p = uint16(port)
