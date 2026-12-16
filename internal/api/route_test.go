@@ -114,6 +114,8 @@ func TestDockerExternalIP(t *testing.T) {
 	}
 }
 
+// TestInboundRoutesClash checks that from-host routes clash on one host port when their addresses
+// overlap, an empty address being 127.0.0.1.
 func TestInboundRoutesClash(t *testing.T) {
 	tests := []struct {
 		a, b  string
@@ -136,6 +138,16 @@ func TestInboundRoutesClash(t *testing.T) {
 		},
 		{
 			"from-host --external-ip 127.0.0.1 --external-port 32001 --internal-port 3000",
+			"from-host --external-ip 127.0.0.2 --external-port 32001 --internal-port 4000",
+			false,
+		},
+		{
+			"from-host --external-port 32001 --internal-port 3000",
+			"from-host --external-ip 127.0.0.1 --external-port 32001 --internal-port 4000",
+			true,
+		},
+		{
+			"from-host --external-port 32001 --internal-port 3000",
 			"from-host --external-ip 127.0.0.2 --external-port 32001 --internal-port 4000",
 			false,
 		},

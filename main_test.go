@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
@@ -67,6 +68,22 @@ func TestInboundIPv6(t *testing.T) {
 	c.namespace("v6", fromHost(port, 3000))
 	c.start("exec", "v6", "--", "python3", "-c", "import socket\n"+serveIPv6, "v6")
 	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", port), "v6")
+}
+
+// TestFromHostDefaultIP checks that a from-host route that names no address listens on
+// 127.0.0.1 only.
+func TestFromHostDefaultIP(t *testing.T) {
+	c := newCLI(t)
+	out := c.namespace("local", "from-host --internal-port 3000")
+
+	var namespace api.Namespace
+	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
+		t.Fatal(err)
+	}
+
+	if ip := namespace.Status.Routes[0].FromHost.ExternalIP; ip != "127.0.0.1" {
+		t.Errorf("from-host listens on %q, want 127.0.0.1", ip)
+	}
 }
 
 // TestRouteFromHost checks that adding a route the namespace has changes nothing, and that a

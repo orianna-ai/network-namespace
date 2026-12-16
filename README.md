@@ -71,9 +71,10 @@ and 126 if it couldn't be run. If `exec` itself fails, as when the namespace isn
 
 Internal ports are inside the namespace. External ports and addresses are on the host.
 
-- **`from-host`** listens on every address unless `--external-ip` names one, so the network can
-  reach it unless `--external-ip` is `127.0.0.1`. Without `--external-port`, it takes a free port,
-  which `status.routes` shows.
+- **`from-host`** listens on `127.0.0.1` unless `--external-ip` names another address, so only
+  the host and other namespaces reach it. `--external-ip 0.0.0.0` listens on every address, which
+  the network can reach. Without `--external-port`, it takes a free port, which `status.routes`
+  shows.
 - **`to-internet`** allows every port, or only `--external-port`. Names resolve either way, also
   when the host's resolver is on a loopback address, as systemd-resolved's is. The host's own
   addresses aren't on the internet: only `to-host` reaches the host.
@@ -134,7 +135,7 @@ ignoring `status`:
     "address": "192.168.127.2",
     "gateway": "192.168.127.1",
     "routes": [
-      {"from_host": {"external_ip": "0.0.0.0", "external_port": 32001, "internal_port": 3000}},
+      {"from_host": {"external_ip": "127.0.0.1", "external_port": 32001, "internal_port": 3000}},
       …
     ],
     "listening_ports": [3000]

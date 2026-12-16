@@ -4,6 +4,7 @@
 package tcpproxy
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -65,9 +66,7 @@ func (p *Inbound) Set(routes []api.FromHost) ([]api.FromHost, error) {
 	var added []int
 
 	for i, route := range routes {
-		if route.ExternalIP == "" {
-			route.ExternalIP = "0.0.0.0"
-		}
+		route.ExternalIP = cmp.Or(route.ExternalIP, api.DefaultExternalIP)
 
 		existing := p.match(route, kept)
 		if existing == nil {
