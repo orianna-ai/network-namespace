@@ -31,12 +31,31 @@ const StatusFD = 3
 const startTimeout = 30 * time.Second
 
 // Create adds `spec`'s routes to the running namespace `name` in `root`, or starts the namespace if
-// it isn't running. It holds the namespace's lock while it checks again and starts it, so when
-// another create is starting it, this one waits, then adds to it.
+// it isn't running.
 func Create(ctx context.Context, root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
-	c := New(root, name)
+	return startOr(ctx, root, name, spec, New(root, name).Add)
+}
 
-	namespace, err := c.Add(ctx, spec)
+// Replace makes the running namespace `name` in `root` what `spec` says, replacing its routes, or
+// starts the namespace if it isn't running.
+func Replace(
+	ctx context.Context,
+	root, name string,
+	spec api.NamespaceSpec,
+) (api.Namespace, error) {
+	return startOr(ctx, root, name, spec, New(root, name).Update)
+}
+
+// startOr applies `spec` to the running namespace with `change`, or starts the namespace with
+// `spec` if it isn't running. It holds the namespace's lock while it checks again and starts it,
+// so when another create or replace is starting it, this one waits, then applies `spec` to it.
+func startOr(
+	ctx context.Context,
+	root, name string,
+	spec api.NamespaceSpec,
+	change func(context.Context, api.NamespaceSpec) (api.Namespace, error),
+) (api.Namespace, error) {
+	namespace, err := change(ctx, spec)
 	if !errors.Is(err, ErrNotRunning) {
 		return namespace, err
 	}
@@ -47,7 +66,7 @@ func Create(ctx context.Context, root, name string, spec api.NamespaceSpec) (api
 	}
 	defer unlock()
 
-	namespace, err = c.Add(ctx, spec)
+	namespace, err = change(ctx, spec)
 	if !errors.Is(err, ErrNotRunning) {
 		return namespace, err
 	}
