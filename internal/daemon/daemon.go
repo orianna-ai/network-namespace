@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -280,7 +279,7 @@ func (d *Daemon) addRoute(spec *api.NamespaceSpec, route api.Route) {
 	clashes := func(running api.Route) bool { return api.Clash(running, route) }
 
 	if i := slices.IndexFunc(d.routes, clashes); i >= 0 &&
-		!reflect.DeepEqual(spec.Routes[i], route) {
+		!spec.Routes[i].Equal(route) {
 		spec.Routes[i] = route
 		return
 	}

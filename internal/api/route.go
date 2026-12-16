@@ -236,6 +236,19 @@ func (r Route) validate() error {
 	}
 }
 
+// Equal reports whether `r` and `other` are the same route: of the same kind, with the same fields.
+func (r Route) Equal(other Route) bool {
+	return equalValues(r.FromHost, other.FromHost) &&
+		equalValues(r.ToInternet, other.ToInternet) &&
+		equalValues(r.ToHost, other.ToHost) &&
+		equalValues(r.ToDocker, other.ToDocker)
+}
+
+// equalValues reports whether `a` and `b` are both nil, or point to equal values.
+func equalValues[T comparable](a, b *T) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
 // Clash reports whether `a` and `b` can't both be routes: two inbound routes listening on the same
 // host port and address, or two routes to Docker. An inbound route with host port 0 clashes with
 // none.

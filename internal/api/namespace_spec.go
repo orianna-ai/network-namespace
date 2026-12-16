@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"reflect"
 	"slices"
 )
 
@@ -149,9 +148,12 @@ func validSubnet(s string) bool {
 // WithoutDuplicates leaves out routes that are the same as one before them.
 func (s NamespaceSpec) WithoutDuplicates() NamespaceSpec {
 	routes := []Route{}
+	seen := map[string]bool{}
 
 	for _, route := range s.Routes {
-		if !slices.ContainsFunc(routes, func(r Route) bool { return reflect.DeepEqual(r, route) }) {
+		if key := route.String(); !seen[key] {
+			seen[key] = true
+
 			routes = append(routes, route)
 		}
 	}
@@ -172,7 +174,7 @@ func (s NamespaceSpec) HasRoute(kind string) bool {
 func (s *NamespaceSpec) AddRoute(route Route) {
 	if slices.ContainsFunc(
 		s.Routes,
-		func(existing Route) bool { return reflect.DeepEqual(existing, route) },
+		func(existing Route) bool { return existing.Equal(route) },
 	) {
 		return
 	}
