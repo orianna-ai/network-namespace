@@ -66,7 +66,7 @@ error.
 | Kind | Fields | Lets |
 |---|---|---|
 | `from-host` | `--internal-port` `[--external-port]` `[--external-ip]` | connections to `--external-port` on the host reach `--internal-port` inside |
-| `to-internet` | `[--external-port]` | commands inside reach public addresses, and the host's DNS resolvers |
+| `to-internet` | `[--external-port]` `[--exclude-cidr]...` | commands inside reach public addresses, and the host's DNS resolvers |
 | `to-host` | `[--internal-port [--external-port]]` | commands inside reach the host's `localhost` |
 | `to-docker` | `--external-ip` `[--external-address]` `[--internal-port]` | commands inside use the host's Docker daemon |
 
@@ -78,15 +78,18 @@ Internal ports are inside the namespace. External ports and addresses are on the
   shows.
 - **`to-internet`** allows every port, or only `--external-port`. Names resolve either way, also
   when the host's resolver is on a loopback address, as systemd-resolved's is. The host's own
-  addresses aren't on the internet: only `to-host` reaches the host.
+  addresses aren't on the internet: only `to-host` reaches the host. Each `--exclude-cidr`, a CIDR
+  or an IP, is a range it doesn't reach (`exclude_cidrs` in JSON).
 - **`to-host`** allows every port, or only `--internal-port`, which reaches the host's
   `--external-port` (the same port by default). Inside, TCP to `127.0.0.1:PORT` reaches the host
   unless a command inside listens on `PORT`, and TCP and UDP to the gateway address always do. That
   includes other namespaces' `from_host` ports and ports Docker publishes on the host's localhost.
 - **`to-docker`** serves the Docker API inside, at `DOCKER_HOST`. See [Docker](#docker).
 
-Private, link-local and other special-purpose addresses, such as the cloud's metadata server, are
-never reachable. Refused connections fail at once, and are logged to the
+Private (RFC 1918), link-local and other special-purpose addresses, such as the cloud's metadata
+server, are never reachable. Everything else counts as the internet, including ranges a network
+uses privately: a GKE cluster's service range, where the Kubernetes API answers, is public address
+space, so exclude it with `--exclude-cidr`. Refused connections fail at once, and are logged to the
 namespace's `log` (see [How it works](#how-it-works)), once a minute for each destination.
 
 Routes keep honest commands from reaching what they shouldn't by mistake. They aren't a boundary

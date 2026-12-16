@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -68,6 +69,51 @@ func (f FromHost) validate() error {
 type ToInternet struct {
 	// ExternalPort is the only port they may reach, or every port if 0.
 	ExternalPort uint16 `json:"external_port,omitempty"`
+
+	// ExcludeCIDRs are address ranges they may not reach, such as a Kubernetes cluster's service
+	// range, which is public. A bare IP is a range of one address.
+	ExcludeCIDRs []string `json:"exclude_cidrs,omitempty"`
+}
+
+// validate reports what's wrong with the route, if anything.
+func (t ToInternet) validate() error {
+	for _, cidr := range t.ExcludeCIDRs {
+		if _, err := ParseCIDR(cidr); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// Excludes reports whether the route keeps commands from reaching `address`.
+func (t ToInternet) Excludes(address netip.Addr) bool {
+	for _, cidr := range t.ExcludeCIDRs {
+		if prefix, err := ParseCIDR(cidr); err == nil && prefix.Contains(address.Unmap()) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// equal reports whether `t` and `other` are the same route to the internet.
+func (t ToInternet) equal(other ToInternet) bool {
+	return t.ExternalPort == other.ExternalPort && slices.Equal(t.ExcludeCIDRs, other.ExcludeCIDRs)
+}
+
+// ParseCIDR parses `cidr`, an address range as 10.0.0.0/8 or a bare IP, as a range of one address.
+func ParseCIDR(cidr string) (netip.Prefix, error) {
+	if ip, err := netip.ParseAddr(cidr); err == nil {
+		return netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()), nil
+	}
+
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("exclude_cidrs: %q isn't a CIDR or an IP", cidr)
+	}
+
+	return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()).Masked(), nil
 }
 
 // ToHost lets commands inside reach the host's localhost: at the gateway address, and at 127.0.0.1
@@ -223,7 +269,7 @@ func (r Route) String() string {
 
 	words := []string{commandKind(r.Kind())}
 	for _, f := range r.fields() {
-		if value := f.get(); value != "" {
+		for _, value := range f.get() {
 			words = append(words, "--"+f.name, value)
 		}
 	}
@@ -247,6 +293,9 @@ func (r Route) validate() error {
 	case r.FromHost != nil:
 		return r.FromHost.validate()
 
+	case r.ToInternet != nil:
+		return r.ToInternet.validate()
+
 	case r.ToHost != nil:
 		return r.ToHost.validate()
 
@@ -261,14 +310,19 @@ func (r Route) validate() error {
 // Equal reports whether `r` and `other` are the same route: of the same kind, with the same fields.
 func (r Route) Equal(other Route) bool {
 	return equalValues(r.FromHost, other.FromHost) &&
-		equalValues(r.ToInternet, other.ToInternet) &&
+		equalBy(r.ToInternet, other.ToInternet, ToInternet.equal) &&
 		equalValues(r.ToHost, other.ToHost) &&
 		equalValues(r.ToDocker, other.ToDocker)
 }
 
 // equalValues reports whether `a` and `b` are both nil, or point to equal values.
 func equalValues[T comparable](a, b *T) bool {
-	return a == b || a != nil && b != nil && *a == *b
+	return equalBy(a, b, func(a, b T) bool { return a == b })
+}
+
+// equalBy reports whether `a` and `b` are both nil, or point to values `equal` finds equal.
+func equalBy[T any](a, b *T, equal func(T, T) bool) bool {
+	return a == b || a != nil && b != nil && equal(*a, *b)
 }
 
 // Clash reports whether `a` and `b` can't both be routes: two inbound routes listening on the same
@@ -333,14 +387,16 @@ func (r Route) Matches(filter Route) bool {
 		return false
 	}
 
-	values := map[string]string{}
+	values := map[string][]string{}
 	for _, f := range r.fields() {
 		values[f.name] = f.get()
 	}
 
 	for _, f := range filter.fields() {
-		if value := f.get(); value != "" && value != values[f.name] {
-			return false
+		for _, value := range f.get() {
+			if !slices.Contains(values[f.name], value) {
+				return false
+			}
 		}
 	}
 
@@ -352,8 +408,8 @@ type field struct {
 	// name is the field's flag, without its dashes: its JSON name, with - for _.
 	name string
 
-	// get writes the field's value, or "" if it's empty.
-	get func() string
+	// get writes the field's values: none if it's empty, and one unless it's a list.
+	get func() []string
 
 	// set parses `value` into the field.
 	set func(value string) error
@@ -369,7 +425,10 @@ func (r Route) fields() []field {
 			portField("internal-port", &r.FromHost.InternalPort),
 		}
 	case r.ToInternet != nil:
-		return []field{portField("external-port", &r.ToInternet.ExternalPort)}
+		return []field{
+			portField("external-port", &r.ToInternet.ExternalPort),
+			cidrsField("exclude-cidr", &r.ToInternet.ExcludeCIDRs),
+		}
 	case r.ToHost != nil:
 		return []field{
 			portField("internal-port", &r.ToHost.InternalPort),
@@ -401,9 +460,36 @@ func (r Route) set(name, value string) error {
 func stringField(name string, p *string) field {
 	return field{
 		name: name,
-		get:  func() string { return *p },
+		get:  func() []string { return nonEmpty(*p) },
 		set:  func(value string) error { *p = value; return nil },
 	}
+}
+
+// cidrsField is the list field `name`, held in `p`, of address ranges. Each flag adds one.
+func cidrsField(name string, p *[]string) field {
+	return field{
+		name: name,
+		get:  func() []string { return *p },
+		set: func(value string) error {
+			prefix, err := ParseCIDR(value)
+			if err != nil {
+				return fmt.Errorf("--%s %q isn't a CIDR or an IP", name, value)
+			}
+
+			*p = append(*p, prefix.String())
+
+			return nil
+		},
+	}
+}
+
+// nonEmpty is `value` alone, or nothing if it's empty.
+func nonEmpty(value string) []string {
+	if value == "" {
+		return nil
+	}
+
+	return []string{value}
 }
 
 // portField is the port field `name`, held in `p`. A port of 0 is empty, so a flag can't set it: a
@@ -411,12 +497,12 @@ func stringField(name string, p *string) field {
 func portField(name string, p *uint16) field {
 	return field{
 		name: name,
-		get: func() string {
+		get: func() []string {
 			if *p == 0 {
-				return ""
+				return nil
 			}
 
-			return strconv.Itoa(int(*p))
+			return []string{strconv.Itoa(int(*p))}
 		},
 		set: func(value string) error {
 			port, err := strconv.ParseUint(value, 10, 16)

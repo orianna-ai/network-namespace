@@ -23,6 +23,12 @@ func TestParseRoute(t *testing.T) {
 			"to-internet --external-port 443",
 			"to-internet --external-port 443",
 		},
+		{
+			"to the internet but some ranges",
+			"to-internet --exclude-cidr 34.118.224.1/20 --exclude-cidr 2001:db8::1",
+			"to-internet --exclude-cidr 34.118.224.0/20 --exclude-cidr 2001:db8::1/128",
+		},
+		{"an excluded range that isn't one", "to-internet --exclude-cidr 10.0.0.0/33", ""},
 		{"to the host", "to-host", "to-host"},
 		{
 			"to a host port",
@@ -74,6 +80,18 @@ func TestMatches(t *testing.T) {
 		{"another kind", "to-host", "to-internet", false},
 		{"another port", "to-host --internal-port 5432", "to-host --internal-port 6379", false},
 		{"a field it doesn't set", "to-internet", "to-internet --external-port 443", false},
+		{
+			"one excluded range of two",
+			"to-internet --exclude-cidr 10.0.0.0/8 --exclude-cidr 1.1.1.1",
+			"to-internet --exclude-cidr 1.1.1.1",
+			true,
+		},
+		{
+			"an excluded range it doesn't have",
+			"to-internet --exclude-cidr 10.0.0.0/8",
+			"to-internet --exclude-cidr 1.1.1.1",
+			false,
+		},
 	}
 
 	for _, test := range tests {
@@ -95,6 +113,13 @@ func TestEqual(t *testing.T) {
 		{"empty routes of one kind", "to-internet", "to-internet", true},
 		{"another field", "to-host --internal-port 5432", "to-host --internal-port 6379", false},
 		{"another kind", "to-internet", "to-host", false},
+		{
+			"the same excluded ranges",
+			"to-internet --exclude-cidr 1.1.1.1",
+			"to-internet --exclude-cidr 1.1.1.1/32",
+			true,
+		},
+		{"another excluded range", "to-internet --exclude-cidr 1.1.1.1", "to-internet", false},
 	}
 
 	for _, test := range tests {
@@ -115,6 +140,10 @@ func TestInvalidRoutes(t *testing.T) {
 		{"two kinds", Route{ToInternet: &ToInternet{}, ToHost: &ToHost{}}},
 		{"no port inside", Route{FromHost: &FromHost{ExternalPort: 80}}},
 		{"a host port from any port", Route{ToHost: &ToHost{ExternalPort: 80}}},
+		{
+			"an excluded range that isn't one",
+			Route{ToInternet: &ToInternet{ExcludeCIDRs: []string{"x"}}},
+		},
 	}
 
 	for _, test := range tests {

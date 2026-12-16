@@ -27,10 +27,11 @@ func (v *onceValue) Set(s string) error {
 	return v.Value.Set(s)
 }
 
-// once makes each of `flags` that takes a value refuse to be given twice.
+// once makes each of `flags` that takes one value refuse to be given twice. A flag that takes a
+// list adds to it each time it's given.
 func once(flags *pflag.FlagSet) {
 	flags.VisitAll(func(flag *pflag.Flag) {
-		if flag.NoOptDefVal == "" {
+		if _, list := flag.Value.(pflag.SliceValue); !list && flag.NoOptDefVal == "" {
 			flag.Value = &onceValue{Value: flag.Value}
 		}
 	})

@@ -53,6 +53,37 @@ func TestTarget(t *testing.T) {
 			"",
 		},
 		{
+			"internet range excluded",
+			[]string{"to-internet --exclude-cidr 34.118.224.0/20"},
+			false,
+			"34.118.224.1:443",
+			"",
+		},
+		{
+			"internet address excluded",
+			[]string{"to-internet --exclude-cidr 8.8.4.4 --exclude-cidr 34.118.224.0/20"},
+			false,
+			"8.8.4.4:53",
+			"",
+		},
+		{
+			"internet outside the excluded range",
+			[]string{"to-internet --exclude-cidr 34.118.224.0/20"},
+			false,
+			"34.118.240.1:443",
+			"34.118.240.1:443",
+		},
+		{
+			"internet excluded by one route, reached by another",
+			[]string{
+				"to-internet --exclude-cidr 34.118.224.0/20",
+				"to-internet --external-port 443",
+			},
+			false,
+			"34.118.224.1:443",
+			"34.118.224.1:443",
+		},
+		{
 			"resolver on any internet port",
 			[]string{"to-internet --external-port 443"},
 			false,

@@ -17,6 +17,12 @@ var routeFields = map[string]string{
 	"external-address": "to-docker's Docker daemon, as `HOST:PORT` (default 127.0.0.1:2375)",
 }
 
+// routeListFields are the flags that add to a route's list fields, by name. Each can be given more
+// than once.
+var routeListFields = map[string]string{
+	"exclude-cidr": "an address range, as a `CIDR` or an IP, that to-internet doesn't reach",
+}
+
 var (
 	// routeRemove is route's --remove.
 	routeRemove bool
@@ -45,9 +51,10 @@ Kinds and their fields:
       Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
       every address), and carry each connection to --internal-port inside. Without
       --external-port, it takes a free port, which status.routes shows.
-  to-internet [--external-port PORT]
+  to-internet [--external-port PORT] [--exclude-cidr CIDR]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
-      resolvers. The host's own addresses aren't public.
+      resolvers, but no address in an --exclude-cidr range. The host's own addresses aren't
+      public. A Kubernetes cluster's service range can be public: exclude it.
   to-host [--internal-port PORT [--external-port PORT]]
       Reach the host's localhost, on every port or only one. TCP to 127.0.0.1:--internal-port
       inside reaches the host's --external-port (the same port by default), unless a command
@@ -57,8 +64,8 @@ Kinds and their fields:
       Use the host's Docker daemon, at DOCKER_HOST inside, on --internal-port (2375 by default).
       Containers publish their ports on --external-ip, a loopback address other than 127.0.0.1,
       and those ports reach localhost inside.
-Private, link-local and special-purpose addresses, such as the cloud's metadata server, are
-never reachable.
+Private (RFC 1918), link-local and special-purpose addresses, such as the cloud's metadata
+server, are never reachable. Everything else is the internet, a GKE cluster's service range too.
 
 Adding a route the namespace has changes nothing. A from-host route on a host port the namespace
 already listens on replaces that route, and a to-docker route replaces the one it has. A
@@ -151,6 +158,13 @@ func changedFields(cmd *cobra.Command) []string {
 		}
 	}
 
+	for name := range routeListFields {
+		values, _ := cmd.Flags().GetStringArray(name)
+		for _, value := range values {
+			args = append(args, "--"+name, value)
+		}
+	}
+
 	return args
 }
 
@@ -160,6 +174,10 @@ func init() {
 	flags := routeCmd.Flags()
 	for name, usage := range routeFields {
 		flags.String(name, "", usage)
+	}
+
+	for name, usage := range routeListFields {
+		flags.StringArray(name, nil, usage)
 	}
 
 	flags.BoolVar(&routeRemove, "remove", false,
