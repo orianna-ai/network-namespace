@@ -2,7 +2,11 @@
 
 package netns
 
-import "golang.org/x/sys/unix"
+import (
+	"golang.org/x/sys/unix"
+
+	"github.com/orianna-ai/network-namespace/internal/sockdiag"
+)
 
 // The daemon and the helper talk over a SOCK_SEQPACKET socket pair: each request and each
 // response is one JSON message, which can carry file descriptors.
@@ -47,19 +51,10 @@ type response struct {
 	Errno unix.Errno `json:"errno,omitempty"`
 
 	// Listeners are the listening sockets inside.
-	Listeners []listener `json:"listeners,omitempty"`
+	Listeners []sockdiag.Listener `json:"listeners,omitempty"`
 
 	// PID is the pid of the command the helper started.
 	PID int `json:"pid,omitempty"`
-}
-
-// listener is a listening TCP socket inside.
-type listener struct {
-	// Address is the address it listens on.
-	Address string `json:"address"`
-
-	// Port is the port it listens on.
-	Port uint16 `json:"port"`
 }
 
 // exit is what the helper writes to a command's exit socket when it exits.

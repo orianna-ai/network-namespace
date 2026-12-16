@@ -302,18 +302,7 @@ func (n *Namespace) Listeners() ([]sockdiag.Listener, error) {
 		return nil, err
 	}
 
-	var listeners []sockdiag.Listener
-
-	for _, l := range result.Listeners {
-		address, err := netip.ParseAddr(l.Address)
-		if err != nil {
-			return nil, err
-		}
-
-		listeners = append(listeners, sockdiag.Listener{Address: address, Port: l.Port})
-	}
-
-	return listeners, nil
+	return result.Listeners, nil
 }
 
 // SetLocalhostFallback turns the localhost fallback on or off.
