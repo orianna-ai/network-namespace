@@ -11,7 +11,7 @@ func TestPaths(t *testing.T) {
 		for _, path := range []string{
 			APISocket("/d", name),
 			ExecSocket("/d", name),
-			Log("/d", name),
+			LogFile("/d", name),
 			NamespaceLock("/d", name),
 		} {
 			if seen[path] {

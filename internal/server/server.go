@@ -284,7 +284,7 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 	}
 
 	if len(files) != 3 {
-		seqpacket.Close(files)
+		seqpacket.CloseFiles(files)
 
 		_ = seqpacket.SendUnix(conn, api.ExecStatus{Error: "exec needs stdin, stdout and stderr"})
 
@@ -297,7 +297,7 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 		request.Dir,
 		[3]*os.File{files[0], files[1], files[2]},
 	)
-	seqpacket.Close(files)
+	seqpacket.CloseFiles(files)
 
 	if err != nil {
 		code := startFailure(err)
@@ -333,7 +333,7 @@ func receiveExecRequest(conn *net.UnixConn, request *api.ExecRequest) ([]*os.Fil
 	}
 
 	if err := conn.SetReadDeadline(time.Time{}); err != nil {
-		seqpacket.Close(files)
+		seqpacket.CloseFiles(files)
 		return nil, err
 	}
 

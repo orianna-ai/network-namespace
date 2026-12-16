@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"os"
 
 	"github.com/spf13/cobra"
 
@@ -23,13 +24,21 @@ var routeFields = []routeField{
 	{"external-ip", "the host `IP` from-host listens on, or Docker publishes on"},
 	{"external-port", "the host `PORT`"},
 	{"internal-port", "the `PORT` inside the namespace"},
-	{"external-address", "to-docker's Docker daemon, as `HOST:PORT` (default 127.0.0.1:2375)"},
+	{
+		"docker-host",
+		"to-docker's Docker daemon, as `DOCKER_HOST` names one: unix:///PATH or tcp://HOST:PORT " +
+			"(default $DOCKER_HOST, or unix:///var/run/docker.sock)",
+	},
 }
 
-// routeListFields are the flags that add to a route's list fields, which can be given more than
-// once.
+// routeListFields are the flags that add values to a route's list fields. Each can be given more
+// than once.
 var routeListFields = []routeField{
-	{"exclude-cidr", "an address range, as a `CIDR` or an IP, that to-internet doesn't reach"},
+	{
+		"blocked-cidr",
+		"refuse connections to this range, a `CIDR` or an IP, even though it's on the internet, " +
+			"e.g. a cluster's service range",
+	},
 }
 
 var (
@@ -60,28 +69,36 @@ Kinds and their fields:
       Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
       every address), and carry each connection to --internal-port inside. Without
       --external-port, it takes a free port, which status.routes shows.
-  to-internet [--external-port PORT] [--exclude-cidr CIDR]...
+  to-internet [--external-port PORT] [--blocked-cidr CIDR]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
-      resolvers, but no address in an --exclude-cidr range. The host's own addresses aren't
-      public. A Kubernetes cluster's service range can be public: exclude it.
+      resolvers, but not the --blocked-cidr ranges. The host's own addresses aren't public.
+      Blocks apply to commands exec runs, not to Docker containers, and a block on the route for
+      every port doesn't cover a route for one port.
   to-host [--internal-port PORT [--external-port PORT]]
       Reach the host's localhost, on every port or only one. TCP to 127.0.0.1:--internal-port
       inside reaches the host's --external-port (the same port by default), unless a command
-      inside listens on it. TCP and UDP to status.gateway reach the host too, as do other
+      inside listens on it. TCP and UDP to status.gateway_ip reach the host too, as do other
       namespaces' from-host ports and Docker's published ports.
-  to-docker --external-ip IP [--external-address HOST:PORT] [--internal-port PORT]
-      Use the host's Docker daemon, at DOCKER_HOST inside, on --internal-port (2375 by default).
+  to-docker [--docker-host DOCKER_HOST] [--external-ip IP] [--internal-port PORT]
+      Use a Docker daemon, at DOCKER_HOST inside, on --internal-port (2375 by default).
+      --docker-host is the daemon, written as DOCKER_HOST is: unix:///var/run/docker.sock or
+      tcp://127.0.0.1:2375, route's own DOCKER_HOST by default, or unix:///var/run/docker.sock.
       Containers publish their ports on --external-ip, a loopback address other than 127.0.0.1,
-      and those ports reach localhost inside.
+      a free one by default, which status.routes shows. Those ports reach localhost inside.
 Private (RFC 1918), link-local and special-purpose addresses, such as the cloud's metadata
 server, are never reachable. Everything else is the internet, a GKE cluster's service range too.
 
-Adding a route the namespace has changes nothing. A from-host route on a host port the namespace
-already listens on replaces that route, and a to-docker route replaces the one it has. A
-from-host route on a host port something else uses is an error, and changes nothing.
+A kind's key fields say which route it is, and its other fields are settings: from-host's key is
+all three of its fields, to-internet's --external-port, to-host's --internal-port, and to-docker
+has none, as a namespace has one. Adding a route whose key a route has updates that route's
+settings: a value given replaces the old one, and list values are added. A from-host route on a
+host port the namespace already listens on replaces that route. A from-host route on a host port
+something else uses is an error, and changes nothing.
 
---remove with no fields removes every route of the kind. A from-host route whose host port was
-picked matches that port too. It's an error if no route matches.
+--remove with only key fields, or none, removes the routes of the kind that have them. With list
+values, it removes just those values, and the route stays. A setting given with --remove that the
+route doesn't have is an error. A from-host route whose host port was picked matches that port
+too. It's an error if no route matches.
 
 Ports are from 1 to 65535: leave a port's flag out for any port, or a free one.
 
@@ -89,9 +106,9 @@ Inbound routes that stay keep their host ports and connections, and removed ones
 Outbound changes apply to new connections; UDP flows last up to 10 minutes. Refused connections
 fail at once, and are logged to the namespace's log once a minute for each destination.
 
-The route to Docker passes requests to the host's daemon, except that: containers, volumes and
-networks created inside are labelled network-namespace.name=NAME, and delete removes them; TCP
-ports containers publish on a wildcard or loopback address, or with -P, are published on
+The route to Docker passes requests to the daemon at --docker-host, except that: containers,
+volumes and networks created inside are labelled network-namespace.name=NAME, and delete removes
+them; TCP ports containers publish on a wildcard or loopback address, or with -P, are published on
 --external-ip instead and reach localhost inside; publishing on another address, --network host,
 another container's network and swarm services are refused. A namespace has at most one route to
 Docker, and locks its --external-ip while it uses it. Ports of its running containers stay
@@ -99,8 +116,13 @@ forwarded across restarts of the containers and of the daemon.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web to-internet
+  network-namespace route web to-internet --blocked-cidr 34.118.224.0/20   # add a block
+  network-namespace route web to-internet --blocked-cidr 34.118.224.0/20 --remove
+                                                     # remove the block, keep the route
   network-namespace route web to-host --internal-port 5432 --external-port 15432
-  network-namespace route web to-docker --external-ip 127.0.0.2
+  network-namespace route web to-host --internal-port 5432 --external-port 25432   # remap it
+  network-namespace route web to-docker
+  network-namespace route web to-docker --external-ip 127.0.0.5   # update its settings
   network-namespace route web to-internet --remove
   network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
     network-namespace route web -f - --overwrite`,
@@ -143,7 +165,8 @@ func init() {
 	}
 
 	flags.BoolVar(&routeRemove, "remove", false,
-		"remove the routes of the kind that have every field given, instead of adding one")
+		"remove the routes of the kind that have the key fields given, or just the list "+
+			"values given")
 	flags.StringVarP(&routeFile, "filename", "f", "",
 		"a namespace as JSON in `FILE`, or - for stdin")
 	flags.BoolVar(&routeOverwrite, "overwrite", false,
@@ -167,7 +190,9 @@ func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
 		return c.RemoveRoutes(cmd.Context(), route)
 	}
 
-	return c.Add(cmd.Context(), api.NamespaceSpec{Routes: []api.Route{route}})
+	spec := api.NamespaceSpec{Routes: []api.Route{route}}
+
+	return c.Add(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
 }
 
 // routeFromFile adds -f's routes to the namespace, or replaces its routes with them.
@@ -180,6 +205,8 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 	if err != nil {
 		return api.Namespace{}, err
 	}
+
+	spec = spec.WithDockerHost(os.Getenv("DOCKER_HOST"))
 
 	c := client.New(namespacesDir, args[0])
 	if routeOverwrite {

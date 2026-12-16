@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,14 +71,14 @@ type ToInternet struct {
 	// ExternalPort is the only port they may reach, or every port if 0.
 	ExternalPort uint16 `json:"external_port,omitempty"`
 
-	// ExcludeCIDRs are address ranges they may not reach, such as a Kubernetes cluster's service
-	// range, which is public. A bare IP is a range of one address.
-	ExcludeCIDRs []string `json:"exclude_cidrs,omitempty"`
+	// BlockedCIDRs are address ranges they may not reach even though they're on the internet, such
+	// as a Kubernetes cluster's service range. A bare IP is a range of one address.
+	BlockedCIDRs []string `json:"blocked_cidrs,omitempty"`
 }
 
 // validate reports what's wrong with the route, if anything.
 func (t ToInternet) validate() error {
-	for _, cidr := range t.ExcludeCIDRs {
+	for _, cidr := range t.BlockedCIDRs {
 		if _, err := ParseCIDR(cidr); err != nil {
 			return err
 		}
@@ -86,23 +87,15 @@ func (t ToInternet) validate() error {
 	return nil
 }
 
-// Excludes reports whether the route keeps commands from reaching `address`.
-func (t ToInternet) Excludes(address netip.Addr) bool {
-	for _, cidr := range t.ExcludeCIDRs {
-		if prefix, err := ParseCIDR(cidr); err == nil && prefix.Contains(address.Unmap()) {
-			return true
-		}
-	}
-
-	return false
+// Blocks reports whether the route keeps commands from reaching `address`.
+func (t ToInternet) Blocks(address netip.Addr) bool {
+	return slices.ContainsFunc(t.BlockedCIDRs, func(cidr string) bool {
+		prefix, err := ParseCIDR(cidr)
+		return err == nil && prefix.Contains(address.Unmap())
+	})
 }
 
-// equal reports whether `t` and `other` are the same route to the internet.
-func (t ToInternet) equal(other ToInternet) bool {
-	return t.ExternalPort == other.ExternalPort && slices.Equal(t.ExcludeCIDRs, other.ExcludeCIDRs)
-}
-
-// ParseCIDR parses `cidr`, an address range as 10.0.0.0/8 or a bare IP, as a range of one address.
+// ParseCIDR parses `cidr`, an address range as 10.0.0.0/8, or a bare IP as a range of one address.
 func ParseCIDR(cidr string) (netip.Prefix, error) {
 	if ip, err := netip.ParseAddr(cidr); err == nil {
 		return netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()), nil
@@ -110,7 +103,7 @@ func ParseCIDR(cidr string) (netip.Prefix, error) {
 
 	prefix, err := netip.ParsePrefix(cidr)
 	if err != nil {
-		return netip.Prefix{}, fmt.Errorf("exclude_cidrs: %q isn't a CIDR or an IP", cidr)
+		return netip.Prefix{}, fmt.Errorf("blocked_cidrs: %q isn't a CIDR or an IP", cidr)
 	}
 
 	return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()).Masked(), nil
@@ -141,76 +134,65 @@ type ToDocker struct {
 	// InternalPort is where the API listens inside, 2375 if 0.
 	InternalPort uint16 `json:"internal_port,omitempty"`
 
-	// ExternalAddress is the Docker daemon on the host, 127.0.0.1:2375 if empty.
-	ExternalAddress string `json:"external_address,omitempty"`
+	// DockerHost is the Docker daemon requests pass through to, written as DOCKER_HOST is:
+	// unix:///var/run/docker.sock or tcp://127.0.0.1:2375. If empty, route and create use their own
+	// DOCKER_HOST, or DefaultDockerHost without one.
+	DockerHost string `json:"docker_host,omitempty"`
 
-	// ExternalIP is where containers publish their ports on the host.
-	ExternalIP string `json:"external_ip"`
+	// ExternalIP is the host loopback address containers publish their ports on. If empty, the
+	// namespace picks a free one, which status.routes shows.
+	ExternalIP string `json:"external_ip,omitempty"`
 }
 
 // validate reports what's wrong with the route, if anything.
 func (t ToDocker) validate() error {
-	ip, err := netip.ParseAddr(t.ExternalIP)
-	if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == Localhost {
-		return fmt.Errorf(
-			"docker external_ip %q isn't a loopback address other than 127.0.0.1, "+
-				"such as 127.0.0.2",
-			t.ExternalIP,
-		)
+	if t.ExternalIP != "" {
+		ip, err := netip.ParseAddr(t.ExternalIP)
+		if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == Localhost {
+			return fmt.Errorf(
+				"docker external_ip %q isn't a loopback address other than 127.0.0.1, "+
+					"such as 127.0.0.2",
+				t.ExternalIP,
+			)
+		}
 	}
 
-	if t.ExternalAddress != "" && !validHostPort(t.ExternalAddress) {
-		return fmt.Errorf(
-			"docker external_address %q isn't HOST:PORT with a port from 1 to 65535, "+
-				"such as 127.0.0.1:2375",
-			t.ExternalAddress,
-		)
+	if t.DockerHost != "" {
+		if _, _, err := ParseDockerHost(t.DockerHost); err != nil {
+			return err
+		}
 	}
 
 	return nil
 }
 
-// validHostPort reports whether `address` is a host and a port from 1 to 65535, as HOST:PORT or
-// [IPv6]:PORT, with a host that's an IP address or a DNS name.
-func validHostPort(address string) bool {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil || host == "" {
-		return false
+// ParseDockerHost reads `dockerHost`, a Docker daemon as DOCKER_HOST names one, as the network and
+// address to dial it at: unix:///PATH or tcp://HOST:PORT, on port 2375 if it gives none.
+func ParseDockerHost(dockerHost string) (string, string, error) {
+	invalid := fmt.Errorf(
+		"docker_host %q isn't unix:///PATH or tcp://HOST:PORT, "+
+			"such as unix:///var/run/docker.sock or tcp://127.0.0.1:2375",
+		dockerHost,
+	)
+
+	u, err := url.Parse(dockerHost)
+	if err != nil {
+		return "", "", invalid
 	}
 
-	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-		return false
-	}
-
-	if _, err := netip.ParseAddr(host); err == nil {
-		return true
-	}
-
-	return validDNSName(host)
-}
-
-// validDNSName reports whether `name` is a DNS name: dot-separated labels of 1 to 63 letters,
-// digits, hyphens and underscores, neither starting nor ending with a hyphen, 253 bytes at most.
-func validDNSName(name string) bool {
-	if len(name) > 253 {
-		return false
-	}
-
-	for label := range strings.SplitSeq(name, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
-			strings.ContainsFunc(label, notInDNSName) {
-			return false
+	switch {
+	case u.Scheme == "unix" && u.Host == "" && u.Path != "":
+		return "unix", u.Path, nil
+	case u.Scheme == "tcp" && u.Hostname() != "" && (u.Path == "" || u.Path == "/"):
+		port, err := strconv.ParseUint(cmp.Or(u.Port(), "2375"), 10, 16)
+		if err != nil || port == 0 {
+			return "", "", invalid
 		}
+
+		return "tcp", net.JoinHostPort(u.Hostname(), strconv.Itoa(int(port))), nil
+	default:
+		return "", "", invalid
 	}
-
-	return true
-}
-
-// notInDNSName reports whether `c` can't be in a DNS name's label: it isn't an ASCII letter, a
-// digit, a hyphen or an underscore, which Docker's and Compose's names may have.
-func notInDNSName(c rune) bool {
-	return (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' &&
-		c != '_'
 }
 
 // The kinds of route, by their field's name.
@@ -307,24 +289,6 @@ func (r Route) validate() error {
 	}
 }
 
-// Equal reports whether `r` and `other` are the same route: of the same kind, with the same fields.
-func (r Route) Equal(other Route) bool {
-	return equalValues(r.FromHost, other.FromHost) &&
-		equalBy(r.ToInternet, other.ToInternet, ToInternet.equal) &&
-		equalValues(r.ToHost, other.ToHost) &&
-		equalValues(r.ToDocker, other.ToDocker)
-}
-
-// equalValues reports whether `a` and `b` are both nil, or point to equal values.
-func equalValues[T comparable](a, b *T) bool {
-	return equalBy(a, b, func(a, b T) bool { return a == b })
-}
-
-// equalBy reports whether `a` and `b` are both nil, or point to values `equal` finds equal.
-func equalBy[T any](a, b *T, equal func(T, T) bool) bool {
-	return a == b || a != nil && b != nil && equal(*a, *b)
-}
-
 // Clashes reports whether `r` and `other` can't both be routes: two inbound routes listening on
 // the same host port and address, or two routes to Docker. An inbound route with host port 0
 // clashes with none.
@@ -381,28 +345,6 @@ func ParseRoute(args []string) (Route, error) {
 	return route, nil
 }
 
-// Matches reports whether the route is of `filter`'s kind and has each field `filter` sets.
-func (r Route) Matches(filter Route) bool {
-	if r.Kind() != filter.Kind() {
-		return false
-	}
-
-	values := map[string][]string{}
-	for _, f := range r.fields() {
-		values[f.name] = f.get()
-	}
-
-	for _, f := range filter.fields() {
-		for _, value := range f.get() {
-			if !slices.Contains(values[f.name], value) {
-				return false
-			}
-		}
-	}
-
-	return true
-}
-
 // field is one of a route's fields, by its flag's name.
 type field struct {
 	// name is the field's flag, without its dashes: its JSON name, with - for _.
@@ -411,8 +353,14 @@ type field struct {
 	// get writes the field's values: none if it's empty, and one unless it's a list.
 	get func() []string
 
-	// set parses `value` into the field.
+	// set parses `value` into the field, or adds it to a list.
 	set func(value string) error
+
+	// key reports whether the field says which route it is. A route's other fields are settings.
+	key bool
+
+	// list reports whether the field holds a list of values.
+	list bool
 }
 
 // fields are the route's fields, in the order String writes them.
@@ -420,24 +368,24 @@ func (r Route) fields() []field {
 	switch {
 	case r.FromHost != nil:
 		return []field{
-			stringField("external-ip", &r.FromHost.ExternalIP),
-			portField("external-port", &r.FromHost.ExternalPort),
-			portField("internal-port", &r.FromHost.InternalPort),
+			key(stringField("external-ip", &r.FromHost.ExternalIP)),
+			key(portField("external-port", &r.FromHost.ExternalPort)),
+			key(portField("internal-port", &r.FromHost.InternalPort)),
 		}
 	case r.ToInternet != nil:
 		return []field{
-			portField("external-port", &r.ToInternet.ExternalPort),
-			cidrsField("exclude-cidr", &r.ToInternet.ExcludeCIDRs),
+			key(portField("external-port", &r.ToInternet.ExternalPort)),
+			cidrsField("blocked-cidr", &r.ToInternet.BlockedCIDRs),
 		}
 	case r.ToHost != nil:
 		return []field{
-			portField("internal-port", &r.ToHost.InternalPort),
+			key(portField("internal-port", &r.ToHost.InternalPort)),
 			portField("external-port", &r.ToHost.ExternalPort),
 		}
 	case r.ToDocker != nil:
 		return []field{
+			stringField("docker-host", &r.ToDocker.DockerHost),
 			stringField("external-ip", &r.ToDocker.ExternalIP),
-			stringField("external-address", &r.ToDocker.ExternalAddress),
 			portField("internal-port", &r.ToDocker.InternalPort),
 		}
 	default:
@@ -476,11 +424,18 @@ func cidrsField(name string, p *[]string) field {
 				return fmt.Errorf("--%s %q isn't a CIDR or an IP", name, value)
 			}
 
-			*p = append(*p, prefix.String())
+			*p = union(*p, []string{prefix.String()})
 
 			return nil
 		},
+		list: true,
 	}
+}
+
+// key marks `f` as one of the fields that say which route it is.
+func key(f field) field {
+	f.key = true
+	return f
 }
 
 // nonEmpty is `value` alone, or nothing if it's empty.

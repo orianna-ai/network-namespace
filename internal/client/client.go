@@ -23,8 +23,8 @@ import (
 // Docker containers, volumes and networks.
 const DeleteTimeout = 90 * time.Second
 
-// Timeout is how long a call to a namespace's API can take. Exec has no timeout.
-const Timeout = 30 * time.Second
+// CallTimeout is how long a call to a namespace's API can take. Exec has no timeout.
+const CallTimeout = 30 * time.Second
 
 // Client calls a running namespace's API.
 type Client struct {
@@ -43,7 +43,7 @@ func New(root, name string) *Client {
 	socket := paths.APISocket(root, name)
 
 	return &Client{root: root, name: name, httpClient: &http.Client{
-		Timeout: Timeout,
+		Timeout: CallTimeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return unixsocket.Dial(ctx, "unix", socket)
@@ -145,8 +145,8 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 			return fmt.Errorf(
 				"%s didn't answer within %s; see %s",
 				c.name,
-				Timeout,
-				paths.Log(c.root, c.name),
+				CallTimeout,
+				paths.LogFile(c.root, c.name),
 			)
 		}
 

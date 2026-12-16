@@ -108,7 +108,7 @@ func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 
 		if !p.reachesInternet(destination) {
 			return netip.AddrPort{}, fmt.Errorf(
-				"%s is on the internet, on a port or in a range no route reaches",
+				"%s is on the internet, on a port no route reaches, or in a blocked range",
 				destination,
 			)
 		}
@@ -196,13 +196,13 @@ func (p *Policy) hasInternet() bool {
 }
 
 // reachesInternet reports whether a route to the internet reaches `destination`, a public
-// address: on its port, and outside its excluded ranges.
+// address: on its port, and outside the ranges it blocks.
 func (p *Policy) reachesInternet(destination netip.AddrPort) bool {
 	return slices.ContainsFunc(p.Routes, func(route api.Route) bool {
 		to := route.ToInternet
 
 		return to != nil && (to.ExternalPort == 0 || to.ExternalPort == destination.Port()) &&
-			!to.Excludes(destination.Addr())
+			!to.Blocks(destination.Addr())
 	})
 }
 

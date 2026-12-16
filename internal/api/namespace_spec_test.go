@@ -101,9 +101,32 @@ func TestDockerDefaults(t *testing.T) {
 	}.WithDefaults().
 		Docker()
 
-	if docker.ExternalAddress != DefaultDockerExternalAddress ||
-		docker.InternalPort != DefaultDockerInternalPort {
-		t.Errorf("Docker() = %+v, want the default address and port", docker)
+	if docker.DockerHost != DefaultDockerHost || docker.InternalPort != DefaultDockerInternalPort {
+		t.Errorf("Docker() = %+v, want the default Docker host and port", docker)
+	}
+}
+
+// TestWithDockerHost checks that routes to Docker that name no Docker daemon get the caller's
+// DOCKER_HOST, and that the others keep theirs.
+func TestWithDockerHost(t *testing.T) {
+	tests := []struct {
+		name  string
+		route string
+		want  string
+	}{
+		{"none named", "to-docker", "tcp://localhost:2375"},
+		{"one named", "to-docker --docker-host unix:///run/d.sock", "unix:///run/d.sock"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			spec := NamespaceSpec{Routes: []Route{route(t, test.route)}}
+
+			got := spec.WithDockerHost("tcp://localhost:2375").Docker()
+			if got.DockerHost != test.want {
+				t.Errorf("docker_host = %q, want %q", got.DockerHost, test.want)
+			}
+		})
 	}
 }
 
@@ -201,7 +224,7 @@ func TestAddRoute(t *testing.T) {
 			},
 		},
 		{
-			"another Docker",
+			"Docker again, with another IP",
 			"to-docker --external-ip 127.0.0.3",
 			[]string{
 				"from-host --external-port 32001 --internal-port 3000",
@@ -224,5 +247,85 @@ func TestAddRoute(t *testing.T) {
 				t.Errorf("adding %s: routes = %q, want %q", test.add, got, test.want)
 			}
 		})
+	}
+}
+
+// TestAddRouteUpdatesSettings checks that adding a route whose key a route has updates that
+// route's settings, and that other routes are added beside it.
+func TestAddRouteUpdatesSettings(t *testing.T) {
+	tests := []struct {
+		name   string
+		routes []string
+		add    string
+		want   []string
+	}{
+		{
+			"from-host on two host ports is two routes",
+			[]string{"from-host --external-port 8080 --internal-port 3000"},
+			"from-host --external-port 8081 --internal-port 3000",
+			[]string{
+				"from-host --external-port 8080 --internal-port 3000",
+				"from-host --external-port 8081 --internal-port 3000",
+			},
+		},
+		{
+			"to-host added again remaps it",
+			[]string{"to-host --internal-port 5432 --external-port 15432"},
+			"to-host --internal-port 5432 --external-port 25432",
+			[]string{"to-host --internal-port 5432 --external-port 25432"},
+		},
+		{
+			"to-docker added again updates it",
+			[]string{"to-docker --docker-host tcp://127.0.0.1:2375 --external-ip 127.0.0.2"},
+			"to-docker --external-ip 127.0.0.3",
+			[]string{"to-docker --docker-host tcp://127.0.0.1:2375 --external-ip 127.0.0.3"},
+		},
+		{
+			"to-internet's blocks merge",
+			[]string{"to-internet --blocked-cidr 10.0.0.0/8"},
+			"to-internet --blocked-cidr 1.1.1.1",
+			[]string{"to-internet --blocked-cidr 1.1.1.1/32 --blocked-cidr 10.0.0.0/8"},
+		},
+		{
+			"a block it has is added once",
+			[]string{"to-internet --blocked-cidr 1.1.1.1"},
+			"to-internet --blocked-cidr 1.1.1.1/32",
+			[]string{"to-internet --blocked-cidr 1.1.1.1/32"},
+		},
+		{
+			"to-internet on one port is another route",
+			[]string{"to-internet --blocked-cidr 1.1.1.1"},
+			"to-internet --external-port 443",
+			[]string{"to-internet --blocked-cidr 1.1.1.1/32", "to-internet --external-port 443"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var spec NamespaceSpec
+			for _, r := range test.routes {
+				spec.Routes = append(spec.Routes, route(t, r))
+			}
+
+			spec.AddRoute(route(t, test.add))
+
+			if got := routeStrings(spec.Routes); !slices.Equal(got, test.want) {
+				t.Errorf("routes = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// TestWithoutDuplicatesMerges checks that routes of one key in a spec merge into the first.
+func TestWithoutDuplicatesMerges(t *testing.T) {
+	spec := NamespaceSpec{Routes: []Route{
+		route(t, "to-internet --blocked-cidr 10.0.0.0/8"),
+		route(t, "to-host"),
+		route(t, "to-internet --blocked-cidr 1.1.1.1"),
+	}}.WithoutDuplicates()
+
+	want := []string{"to-internet --blocked-cidr 1.1.1.1/32 --blocked-cidr 10.0.0.0/8", "to-host"}
+	if got := routeStrings(spec.Routes); !slices.Equal(got, want) {
+		t.Errorf("routes = %q, want %q", got, want)
 	}
 }

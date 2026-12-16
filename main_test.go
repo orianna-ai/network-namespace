@@ -947,7 +947,7 @@ func TestLogAppends(t *testing.T) {
 	c.run("delete", "logged")
 	c.namespace("logged")
 
-	log, err := os.ReadFile(paths.Log(c.dir(), "logged"))
+	log, err := os.ReadFile(paths.LogFile(c.dir(), "logged"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1041,6 +1041,56 @@ func TestDockerExternalIPInUse(t *testing.T) {
 	if _, code := c.route("b", "to-docker --external-ip 127.0.0.2"); code != 0 {
 		t.Errorf("b couldn't take the docker external_ip a gave up: exited %d", code)
 	}
+}
+
+// TestDockerRouteDefaults checks that a route to Docker with no flags reaches the Docker daemon in
+// route's DOCKER_HOST and picks a free external IP, that two namespaces never pick the same one,
+// and that adding the route again keeps it.
+func TestDockerRouteDefaults(t *testing.T) {
+	c := newCLI(t)
+	c.env = append(slices.Clone(c.env), "DOCKER_HOST=tcp://127.0.0.1:1")
+
+	c.namespace("a", "to-docker")
+	c.namespace("b", "to-docker")
+
+	a, b := dockerRoute(t, c, "a"), dockerRoute(t, c, "b")
+
+	if a.DockerHost != "tcp://127.0.0.1:1" {
+		t.Errorf("a's docker_host = %q, want route's DOCKER_HOST", a.DockerHost)
+	}
+
+	if a.ExternalIP == "" || a.ExternalIP == b.ExternalIP {
+		t.Errorf("a and b picked external_ip %q and %q, want two", a.ExternalIP, b.ExternalIP)
+	}
+
+	c.route("a", "to-docker")
+
+	if again := dockerRoute(t, c, "a"); again.ExternalIP != a.ExternalIP {
+		t.Errorf("a moved from %q to %q when its route was added again", a.ExternalIP,
+			again.ExternalIP)
+	}
+}
+
+// dockerRoute is the route to Docker of the namespace `name`, as it runs.
+func dockerRoute(t *testing.T, c cli, name string) api.ToDocker {
+	t.Helper()
+
+	out, _ := c.run("get", name)
+
+	var namespace api.Namespace
+	if err := json.Unmarshal([]byte(out), &namespace); err != nil || namespace.Status == nil {
+		t.Fatalf("get %s: %q", name, out)
+	}
+
+	for _, route := range namespace.Status.Routes {
+		if route.ToDocker != nil {
+			return *route.ToDocker
+		}
+	}
+
+	t.Fatalf("%s has no route to Docker: %q", name, out)
+
+	return api.ToDocker{}
 }
 
 // TestExecNotRunning checks that exec exits 125 when it fails itself, as when the namespace isn't

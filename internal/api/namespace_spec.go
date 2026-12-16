@@ -42,8 +42,9 @@ const (
 	// MaxMTU is the largest MTU the link takes.
 	MaxMTU = 65520
 
-	// DefaultDockerExternalAddress is the Docker daemon a route to Docker reaches if it gives none.
-	DefaultDockerExternalAddress = "127.0.0.1:2375"
+	// DefaultDockerHost is the Docker daemon a route to Docker reaches if neither it nor
+	// DOCKER_HOST gives one.
+	DefaultDockerHost = "unix:///var/run/docker.sock"
 
 	// DefaultDockerInternalPort is where a route to Docker serves the API inside if it gives none.
 	DefaultDockerInternalPort = 2375
@@ -67,8 +68,24 @@ func (s NamespaceSpec) WithDefaults() NamespaceSpec {
 	for i, route := range s.Routes {
 		if route.ToDocker != nil {
 			docker := *route.ToDocker
-			docker.ExternalAddress = cmp.Or(docker.ExternalAddress, DefaultDockerExternalAddress)
+			docker.DockerHost = cmp.Or(docker.DockerHost, DefaultDockerHost)
 			docker.InternalPort = cmp.Or(docker.InternalPort, DefaultDockerInternalPort)
+			s.Routes[i].ToDocker = &docker
+		}
+	}
+
+	return s
+}
+
+// WithDockerHost gives each route to Docker that names no Docker daemon `dockerHost`, if it isn't
+// empty: the DOCKER_HOST of whoever adds the route.
+func (s NamespaceSpec) WithDockerHost(dockerHost string) NamespaceSpec {
+	s.Routes = slices.Clone(s.Routes)
+
+	for i, route := range s.Routes {
+		if route.ToDocker != nil && route.ToDocker.DockerHost == "" {
+			docker := *route.ToDocker
+			docker.DockerHost = dockerHost
 			s.Routes[i].ToDocker = &docker
 		}
 	}
@@ -156,17 +173,20 @@ func validSubnet(s string) bool {
 	})
 }
 
-// WithoutDuplicates leaves out routes that are the same as one before them.
+// WithoutDuplicates merges each route into the first before it of the same key, as AddRoute
+// does, and keeps the others in order.
 func (s NamespaceSpec) WithoutDuplicates() NamespaceSpec {
 	routes := []Route{}
-	seen := map[string]bool{}
+	index := map[string]int{}
 
 	for _, route := range s.Routes {
-		if key := route.String(); !seen[key] {
-			seen[key] = true
-
-			routes = append(routes, route)
+		if i, ok := index[route.Key()]; ok {
+			routes[i] = routes[i].merged(route)
+			continue
 		}
+
+		index[route.Key()] = len(routes)
+		routes = append(routes, route)
 	}
 
 	s.Routes = routes
@@ -174,19 +194,29 @@ func (s NamespaceSpec) WithoutDuplicates() NamespaceSpec {
 	return s
 }
 
+// mergeRoute merges `route` into the spec's route of the same key, as [Route.Key] has it, and
+// reports whether it had one.
+func (s *NamespaceSpec) mergeRoute(route Route) bool {
+	i := slices.IndexFunc(s.Routes, func(r Route) bool { return r.Key() == route.Key() })
+	if i < 0 {
+		return false
+	}
+
+	s.Routes[i] = s.Routes[i].merged(route)
+
+	return true
+}
+
 // HasRoute reports whether the spec has a route of the kind `kind`.
 func (s NamespaceSpec) HasRoute(kind string) bool {
 	return slices.ContainsFunc(s.Routes, func(route Route) bool { return route.Kind() == kind })
 }
 
-// AddRoute adds `route`. It replaces the route it would clash with, if any: an inbound route on
-// the same host port and address, or the route to Docker. A route the spec already has is left as
-// it is.
+// AddRoute adds `route`. A route of the same key takes its settings, as [Route.Key] has it.
+// Otherwise it replaces the route it would clash with, an inbound route on the same host port and
+// address, or it's added.
 func (s *NamespaceSpec) AddRoute(route Route) {
-	if slices.ContainsFunc(
-		s.Routes,
-		func(existing Route) bool { return existing.Equal(route) },
-	) {
+	if s.mergeRoute(route) {
 		return
 	}
 

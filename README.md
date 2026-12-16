@@ -57,20 +57,32 @@ describes each command in full, including the JSON, the exit codes and the files
 | Kind | Lets |
 |---|---|
 | `from-host --internal-port PORT [--external-port PORT]` | the host reach a port inside, on its `127.0.0.1` |
-| `to-internet [--external-port PORT] [--exclude-cidr CIDR]...` | commands inside reach public addresses, and DNS |
+| `to-internet [--external-port PORT] [--blocked-cidr CIDR]...` | commands inside reach public addresses, and DNS |
 | `to-host [--internal-port PORT [--external-port PORT]]` | commands inside reach the host's `localhost` |
-| `to-docker` | commands inside use the host's Docker daemon |
+| `to-docker [--docker-host DOCKER_HOST] [--external-ip IP]` | commands inside use a Docker daemon |
 
 Internal ports are inside the namespace, external ports on the host. Private (RFC 1918),
 link-local and other special-purpose addresses, such as the cloud's metadata server, are never
-reachable. Everything else counts as the internet, including a GKE cluster's service range, where
-the Kubernetes API answers: exclude it with `--exclude-cidr`. `route` changes a running
-namespace's routes without stopping the commands in it.
+reachable. Everything else is the internet, including a GKE cluster's service range, where the
+Kubernetes API answers. `--blocked-cidr` refuses a range anyway, for commands `exec` runs (Docker
+containers' traffic doesn't pass through the namespace):
 
-With `to-docker`, `DOCKER_HOST` inside reaches a proxy of the host's daemon. Ports containers
-publish land on an address of the namespace's own and reach `localhost` inside, so two namespaces
-can each run a container on port 5432. `delete` removes the containers, volumes and networks the
-namespace created.
+```sh
+network-namespace route web to-internet --blocked-cidr 34.118.224.0/20           # add a block
+network-namespace route web to-internet --blocked-cidr 34.118.224.0/20 --remove  # remove it
+```
+
+`route` changes a running namespace's routes without stopping the commands in it. Adding a route
+the namespace has updates its settings, as `route --help` describes.
+
+With `to-docker`, `DOCKER_HOST` inside reaches a proxy of a Docker daemon: `--docker-host`, written
+as `DOCKER_HOST` is, by default the `DOCKER_HOST` of whoever runs `route`, or
+`unix:///var/run/docker.sock`. Ports containers publish land on a loopback address of the
+namespace's own, `--external-ip` or a free one it picks, and reach `localhost` inside, so two
+namespaces can each run a container on port 5432. `exec` sets `COMPOSE_PROJECT_NAME` to the
+namespace's name unless it's set, so two namespaces running Compose in same-named directories, or
+with the same `name:`, get containers of their own. `delete` removes the containers, volumes and
+networks the namespace created.
 
 ## Limits
 
@@ -78,6 +90,8 @@ namespace created.
   user, and can reach this tool's own sockets, so a namespace isn't a security boundary.
 - `to-docker` gives commands inside full control of the host's Docker daemon, which is equivalent
   to root on the host.
+- Container names that `docker compose -p`, `container_name:` or `docker run --name` give are the
+  daemon's, shared by every namespace: a name one namespace uses fails in another.
 - BuildKit builds (`docker build` with buildx) pass through the proxy unchecked, so
   `docker build --network host` runs on the host's network. To refuse it, set
   `"builder": {"entitlements": {"network-host": false}}` in the daemon's `daemon.json`.

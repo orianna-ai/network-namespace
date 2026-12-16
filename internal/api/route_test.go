@@ -25,10 +25,11 @@ func TestParseRoute(t *testing.T) {
 		},
 		{
 			"to the internet but some ranges",
-			"to-internet --exclude-cidr 34.118.224.1/20 --exclude-cidr 2001:db8::1",
-			"to-internet --exclude-cidr 34.118.224.0/20 --exclude-cidr 2001:db8::1/128",
+			"to-internet --blocked-cidr 34.118.224.1/20 --blocked-cidr 2001:db8::1 " +
+				"--blocked-cidr 34.118.224.0/20",
+			"to-internet --blocked-cidr 2001:db8::1/128 --blocked-cidr 34.118.224.0/20",
 		},
-		{"an excluded range that isn't one", "to-internet --exclude-cidr 10.0.0.0/33", ""},
+		{"a blocked range that isn't one", "to-internet --blocked-cidr 10.0.0.0/33", ""},
 		{"to the host", "to-host", "to-host"},
 		{
 			"to a host port",
@@ -62,75 +63,6 @@ func TestParseRoute(t *testing.T) {
 	}
 }
 
-func TestMatches(t *testing.T) {
-	tests := []struct {
-		name    string
-		route   string
-		filter  string
-		matches bool
-	}{
-		{"the same route", "to-host --internal-port 5432", "to-host --internal-port 5432", true},
-		{"only its kind", "to-host --internal-port 5432", "to-host", true},
-		{
-			"one field of two",
-			"from-host --external-port 8080 --internal-port 3000",
-			"from-host --external-port 8080",
-			true,
-		},
-		{"another kind", "to-host", "to-internet", false},
-		{"another port", "to-host --internal-port 5432", "to-host --internal-port 6379", false},
-		{"a field it doesn't set", "to-internet", "to-internet --external-port 443", false},
-		{
-			"one excluded range of two",
-			"to-internet --exclude-cidr 10.0.0.0/8 --exclude-cidr 1.1.1.1",
-			"to-internet --exclude-cidr 1.1.1.1",
-			true,
-		},
-		{
-			"an excluded range it doesn't have",
-			"to-internet --exclude-cidr 10.0.0.0/8",
-			"to-internet --exclude-cidr 1.1.1.1",
-			false,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := route(t, test.route).Matches(route(t, test.filter)); got != test.matches {
-				t.Errorf("%s matches %s = %v", test.route, test.filter, got)
-			}
-		})
-	}
-}
-
-func TestEqual(t *testing.T) {
-	tests := []struct {
-		name  string
-		a, b  string
-		equal bool
-	}{
-		{"the same fields", "to-host --internal-port 5432", "to-host --internal-port 5432", true},
-		{"empty routes of one kind", "to-internet", "to-internet", true},
-		{"another field", "to-host --internal-port 5432", "to-host --internal-port 6379", false},
-		{"another kind", "to-internet", "to-host", false},
-		{
-			"the same excluded ranges",
-			"to-internet --exclude-cidr 1.1.1.1",
-			"to-internet --exclude-cidr 1.1.1.1/32",
-			true,
-		},
-		{"another excluded range", "to-internet --exclude-cidr 1.1.1.1", "to-internet", false},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := route(t, test.a).Equal(route(t, test.b)); got != test.equal {
-				t.Errorf("%s equal to %s = %v", test.a, test.b, got)
-			}
-		})
-	}
-}
-
 func TestInvalidRoutes(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -140,10 +72,6 @@ func TestInvalidRoutes(t *testing.T) {
 		{"two kinds", Route{ToInternet: &ToInternet{}, ToHost: &ToHost{}}},
 		{"no port inside", Route{FromHost: &FromHost{ExternalPort: 80}}},
 		{"a host port from any port", Route{ToHost: &ToHost{ExternalPort: 80}}},
-		{
-			"an excluded range that isn't one",
-			Route{ToInternet: &ToInternet{ExcludeCIDRs: []string{"x"}}},
-		},
 	}
 
 	for _, test := range tests {
@@ -198,7 +126,7 @@ func TestDockerExternalIP(t *testing.T) {
 		{"IPv6 loopback", "::1", false},
 		{"an IPv4-mapped address", "::ffff:127.0.0.2", false},
 		{"an address with a port", "127.0.0.2:2375", false},
-		{"empty", "", false},
+		{"empty, to pick one", "", true},
 	}
 
 	for _, test := range tests {
@@ -211,37 +139,35 @@ func TestDockerExternalIP(t *testing.T) {
 	}
 }
 
-func TestDockerExternalAddress(t *testing.T) {
+func TestParseDockerHost(t *testing.T) {
 	tests := []struct {
-		name    string
-		address string
-		valid   bool
+		name        string
+		dockerHost  string
+		wantNetwork string
+		wantAddress string
 	}{
-		{"an IPv4 address", "127.0.0.1:2375", true},
-		{"an IPv6 address", "[::1]:2375", true},
-		{"a name", "docker:2375", true},
-		{"a dotted name", "docker.internal:2376", true},
-		{"a name with an underscore", "docker_host:2375", true},
-		{"empty", "", true},
-		{"no port", "127.0.0.1", false},
-		{"port 0", "127.0.0.1:0", false},
-		{"a port too big", "127.0.0.1:65536", false},
-		{"no host", ":2375", false},
-		{"a space", "a b:1", false},
-		{"a percent sign", "%zz:1", false},
-		{"a leading hyphen", "-docker:2375", false},
-		{"a unix socket", "unix:///var/run/d.sock", false},
-		{"a URL", "tcp://127.0.0.1:2375", false},
+		{"a unix socket", "unix:///var/run/docker.sock", "unix", "/var/run/docker.sock"},
+		{"an IPv4 address", "tcp://127.0.0.1:2375", "tcp", "127.0.0.1:2375"},
+		{"an IPv6 address", "tcp://[::1]:2376", "tcp", "[::1]:2376"},
+		{"a name", "tcp://localhost:2375", "tcp", "localhost:2375"},
+		{"no port", "tcp://127.0.0.1", "tcp", "127.0.0.1:2375"},
+		{"port 0", "tcp://127.0.0.1:0", "", ""},
+		{"a port too big", "tcp://127.0.0.1:65536", "", ""},
+		{"no host", "tcp://:2375", "", ""},
+		{"no path", "unix://", "", ""},
+		{"a relative socket", "unix://docker.sock", "", ""},
+		{"HOST:PORT", "127.0.0.1:2375", "", ""},
+		{"ssh", "ssh://me@host", "", ""},
+		{"a space", "tcp://a b:1", "", ""},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			spec := NamespaceSpec{Routes: []Route{{ToDocker: &ToDocker{
-				ExternalIP:      "127.0.0.2",
-				ExternalAddress: test.address,
-			}}}}
-			if err := spec.Validate(); (err == nil) != test.valid {
-				t.Errorf("external_address %q: %v, want valid %v", test.address, err, test.valid)
+			network, address, err := ParseDockerHost(test.dockerHost)
+			if (err == nil) != (test.wantNetwork != "") || network != test.wantNetwork ||
+				address != test.wantAddress {
+				t.Errorf("ParseDockerHost(%q) = %q, %q, %v; want %q, %q",
+					test.dockerHost, network, address, err, test.wantNetwork, test.wantAddress)
 			}
 		})
 	}
