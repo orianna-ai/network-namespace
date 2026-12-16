@@ -1,26 +1,52 @@
 package cmd
 
 import (
+	"errors"
+
 	"github.com/spf13/cobra"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
 var execCmd = &cobra.Command{
-	Use:   "exec NAME -- COMMAND [ARG...]",
+	Use:   "exec NAME [--] COMMAND [ARG...]",
 	Short: "Run a command in a network namespace",
 	Long: `Run COMMAND in the running namespace NAME, with exec's stdin, stdout, stderr,
 working directory and environment, and exit with its exit status, or 128+N if signal N ended it.
-SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to exec go to the command.
+If COMMAND doesn't start, exec says why and exits 127 if it wasn't found, 126 if it couldn't be
+run, or 125. SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to exec go to the command.
+
+Flags after NAME belong to COMMAND, so -- is optional: a -- right after NAME is dropped.
 
 Inside, NETWORK_NAMESPACE is NAME. With a route to Docker, DOCKER_HOST is the Docker API inside.
-Without one, a DOCKER_HOST on the host's loopback is moved to the gateway, which a route to the
-host reaches.`,
+Without one, a DOCKER_HOST on the host's loopback is moved to the gateway, on port 2375 if it
+names none, which a route to the host reaches.`,
 	Example: `  network-namespace exec web -- npm run dev
+  network-namespace exec web ls -la
   network-namespace exec web -- sh -c 'curl -s localhost:3000'`,
-	Args: cobra.MinimumNArgs(2),
+	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		code, err := client.New(namespacesDir, args[0]).Exec(args[1:])
+		name, command := args[0], args[1:]
+		if err := api.ValidateName(name); err != nil {
+			return err
+		}
+
+		if len(command) > 0 && command[0] == "--" {
+			command = command[1:]
+		}
+
+		if len(command) == 0 {
+			return errors.New("give a command to run, as exec NAME -- COMMAND [ARG...]")
+		}
+
+		code, err := client.New(namespacesDir, name).Exec(command)
+
+		var startErr *client.StartError
+		if errors.As(err, &startErr) {
+			return &exitError{code: startErr.Code, err: err}
+		}
+
 		if err != nil {
 			return err
 		}
@@ -31,4 +57,5 @@ host reaches.`,
 
 func init() {
 	rootCmd.AddCommand(execCmd)
+	execCmd.Flags().SetInterspersed(false)
 }

@@ -11,33 +11,46 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 )
 
+// Timeout is how long a call to a namespace's API can take. Exec has no timeout.
+const Timeout = 30 * time.Second
+
 // Client calls a running namespace's API.
 type Client struct {
-	dir  string
+	// dir is the directory namespaces are in.
+	dir string
+
+	// name names the namespace.
 	name string
+
+	// http calls the namespace's API socket.
 	http *http.Client
 }
 
-// New returns a client for the namespace `name` serving in `dir`.
+// New returns a client for the namespace `name` in `dir`.
 func New(dir, name string) *Client {
 	path := api.SocketPath(dir, name)
 
-	return &Client{dir: dir, name: name, http: &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var dialer net.Dialer
-			return dialer.DialContext(ctx, "unix", path)
+	return &Client{dir: dir, name: name, http: &http.Client{
+		Timeout: Timeout,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var dialer net.Dialer
+				return dialer.DialContext(ctx, "unix", path)
+			},
 		},
-	}}}
+	}}
 }
 
 // Get describes the namespace.
@@ -46,10 +59,17 @@ func (c *Client) Get() (api.Namespace, error) {
 	return namespace, c.call(http.MethodGet, "/v1/namespace", nil, &namespace)
 }
 
-// Update changes the namespace's spec, and returns the namespace as it is then.
+// Update replaces the namespace's routes with `spec`'s, and returns the namespace as it is then.
 func (c *Client) Update(spec api.Spec) (api.Namespace, error) {
 	var namespace api.Namespace
 	return namespace, c.call(http.MethodPut, "/v1/namespace/spec", spec, &namespace)
+}
+
+// Add adds `spec`'s routes to the namespace's, as [api.Spec.AddRoute] does, and returns the
+// namespace as it is then.
+func (c *Client) Add(spec api.Spec) (api.Namespace, error) {
+	var namespace api.Namespace
+	return namespace, c.call(http.MethodPatch, "/v1/namespace/spec", spec, &namespace)
 }
 
 // Delete ends the namespace, and waits until it has.
@@ -70,9 +90,26 @@ func (c *Client) Delete() error {
 	return fmt.Errorf("%s didn't end within 10s", c.name)
 }
 
+// StartError is why a command exec was given didn't start.
+type StartError struct {
+	// Code is what exec exits with: 127 if the command wasn't found, 126 if it couldn't be run,
+	// and 125 otherwise.
+	Code int
+
+	// Message says why the command didn't start.
+	Message string
+}
+
+func (e *StartError) Error() string { return e.Message }
+
 // Exec runs `command` in the namespace on the caller's stdin, stdout and stderr, passes on the
-// caller's signals, and returns its exit code.
+// caller's signals, and returns its exit code. If the command doesn't start, the error is a
+// [*StartError].
 func (c *Client) Exec(command []string) (int, error) {
+	if err := api.CheckSocketPaths(c.dir, c.name); err != nil {
+		return 0, err
+	}
+
 	conn, err := net.DialUnix(
 		"unixpacket",
 		nil,
@@ -99,7 +136,12 @@ func (c *Client) Exec(command []string) (int, error) {
 	}
 
 	if started.Error != "" {
-		return 0, errors.New(started.Error)
+		code := 125
+		if started.ExitCode != nil {
+			code = *started.ExitCode
+		}
+
+		return 0, &StartError{Code: code, Message: started.Error}
 	}
 
 	signals := make(chan os.Signal, 8)
@@ -133,32 +175,44 @@ func (c *Client) Exec(command []string) (int, error) {
 }
 
 func (c *Client) call(method, path string, body, result any) error {
-	var reader *bytes.Reader
-
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-
-		reader = bytes.NewReader(data)
-	} else {
-		reader = bytes.NewReader(nil)
+	if err := api.CheckSocketPaths(c.dir, c.name); err != nil {
+		return err
 	}
 
-	request, err := http.NewRequest(method, "http://network-namespace"+path, reader)
+	var data []byte
+
+	if body != nil {
+		var err error
+		if data, err = json.Marshal(body); err != nil {
+			return err
+		}
+	}
+
+	request, err := http.NewRequest(method, "http://network-namespace"+path, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
 
 	response, err := c.http.Do(request)
 	if err != nil {
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return fmt.Errorf(
+				"%s didn't answer within %s; see %s",
+				c.name,
+				Timeout,
+				api.LogPath(c.dir, c.name),
+			)
+		}
+
 		return notRunning(c.name, err)
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		var failure struct{ Error string }
+		var failure struct {
+			Error string `json:"error"`
+		}
 
 		_ = json.NewDecoder(response.Body).Decode(&failure)
 		if failure.Error == "" {
@@ -187,40 +241,109 @@ func notRunning(name string, err error) error {
 	return err
 }
 
-// List lists the namespaces running in `dir`, by name, and removes what's left of ones that aren't.
-func List(dir string) ([]api.Namespace, error) {
-	paths, err := filepath.Glob(filepath.Join(dir, "*.sock"))
+// Lock takes the namespace's lock, waiting for it if it's taken, and returns the function that
+// lets it go. configure holds it while it checks whether the namespace is running and starts it.
+func Lock(dir, name string) (func(), error) {
+	return lock(dir, name, unix.LOCK_EX)
+}
+
+func lock(dir, name string, how int) (func(), error) {
+	if err := os.MkdirAll(api.Dir(dir, name), 0o700); err != nil {
+		return nil, err
+	}
+
+	file, err := os.OpenFile(api.LockPath(dir, name), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
 	}
 
-	namespaces := []api.Namespace{}
-
-	for _, path := range paths {
-		name := strings.TrimSuffix(filepath.Base(path), ".sock")
-		if strings.HasSuffix(name, ".exec") {
-			continue
+	for {
+		err = unix.Flock(int(file.Fd()), how)
+		if !errors.Is(err, unix.EINTR) {
+			break
 		}
-
-		namespace, err := New(dir, name).Get()
-		if errors.Is(err, ErrNotRunning) {
-			_ = os.Remove(path)
-			_ = os.Remove(api.ExecSocketPath(dir, name))
-
-			continue
-		}
-
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-
-		namespaces = append(namespaces, namespace)
 	}
 
-	slices.SortFunc(
-		namespaces,
-		func(a, b api.Namespace) int { return strings.Compare(a.Name, b.Name) },
+	if err != nil {
+		file.Close()
+		return nil, fmt.Errorf("lock %s: %w", api.LockPath(dir, name), err)
+	}
+
+	return func() { file.Close() }, nil
+}
+
+// Listed is a namespace List found: the namespace, or why it couldn't be read.
+type Listed struct {
+	// Name names the namespace.
+	Name string
+
+	// Namespace is the namespace, if Err is nil.
+	Namespace api.Namespace
+
+	// Err is why the namespace couldn't be read.
+	Err error
+}
+
+// List lists the namespaces running in `dir`, by name, and removes the sockets of ones that aren't.
+// A namespace that can't be read is listed with the error.
+func List(dir string) ([]Listed, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return []Listed{}, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+		listed = []Listed{}
 	)
 
-	return namespaces, nil
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || api.ValidateName(name) != nil {
+			continue
+		}
+
+		if _, err := os.Lstat(api.SocketPath(dir, name)); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+
+		wg.Go(func() {
+			namespace, err := New(dir, name).Get()
+			if errors.Is(err, ErrNotRunning) {
+				removeStale(dir, name)
+				return
+			}
+
+			mu.Lock()
+
+			listed = append(listed, Listed{Name: name, Namespace: namespace, Err: err})
+			mu.Unlock()
+		})
+	}
+
+	wg.Wait()
+
+	slices.SortFunc(listed, func(a, b Listed) int { return strings.Compare(a.Name, b.Name) })
+
+	return listed, nil
+}
+
+// removeStale removes the sockets of a namespace that isn't running, unless configure is starting
+// it.
+func removeStale(dir, name string) {
+	unlock, err := lock(dir, name, unix.LOCK_EX|unix.LOCK_NB)
+	if err != nil {
+		return
+	}
+	defer unlock()
+
+	if _, err := New(dir, name).Get(); errors.Is(err, ErrNotRunning) {
+		_ = os.Remove(api.SocketPath(dir, name))
+		_ = os.Remove(api.ExecSocketPath(dir, name))
+	}
 }

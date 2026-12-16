@@ -1,5 +1,7 @@
 package netns
 
+import "syscall"
+
 // The daemon and the helper talk over a SOCK_SEQPACKET socket pair: each request and each
 // response is one JSON message, which can carry file descriptors.
 
@@ -25,9 +27,12 @@ type request struct {
 }
 
 type response struct {
-	Error     string     `json:"error,omitempty"`
-	Listeners []listener `json:"listeners,omitempty"`
-	Pid       int        `json:"pid,omitempty"`
+	Error string `json:"error,omitempty"`
+
+	// Errno is the errno behind Error, if there is one.
+	Errno     syscall.Errno `json:"errno,omitempty"`
+	Listeners []listener    `json:"listeners,omitempty"`
+	Pid       int           `json:"pid,omitempty"`
 }
 
 type listener struct {
