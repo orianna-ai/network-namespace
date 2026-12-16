@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSubnet(t *testing.T) {
@@ -80,9 +81,26 @@ func TestDockerDefaults(t *testing.T) {
 }
 
 func TestValidateNamesTheRoute(t *testing.T) {
-	err := (NamespaceSpec{Routes: []Route{{}}}).Validate()
-	if err == nil || !strings.Contains(err.Error(), "route 0, an empty route:") {
-		t.Errorf("an empty route: %v, want it named", err)
+	tests := []struct {
+		name  string
+		route Route
+		want  string
+	}{
+		{"no kind", Route{}, "route 0, an empty route:"},
+		{
+			"two kinds",
+			Route{ToInternet: &ToInternet{}, ToHost: &ToHost{}},
+			"route 0, a route of several kinds:",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := (NamespaceSpec{Routes: []Route{test.route}}).Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("%v, want an error with %q", err, test.want)
+			}
+		})
 	}
 }
 
@@ -102,6 +120,25 @@ func TestWithoutDuplicates(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("routes = %q, want %q", got, want)
+	}
+}
+
+// TestWithoutDuplicatesIsLinear checks that leaving out duplicates of many routes takes time in
+// proportion to their number: comparing each route with every other took 30s for 20,000.
+func TestWithoutDuplicatesIsLinear(t *testing.T) {
+	var spec NamespaceSpec
+	for port := range 20000 {
+		spec.Routes = append(spec.Routes, Route{ToHost: &ToHost{InternalPort: uint16(port + 1)}})
+	}
+
+	start := time.Now()
+
+	if got := len(spec.WithoutDuplicates().Routes); got != 20000 {
+		t.Errorf("%d routes, want 20000", got)
+	}
+
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("took %s, want under 2s", elapsed)
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -79,6 +78,9 @@ type Daemon struct {
 
 	// mu guards the fields below it.
 	mu sync.Mutex
+
+	// closed is whether Close has begun, after which the routes can't change.
+	closed bool
 
 	// spec is what the namespace should be.
 	spec api.NamespaceSpec
@@ -195,6 +197,10 @@ func (d *Daemon) Update(spec api.NamespaceSpec, add bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	if d.closed {
+		return ErrClosed
+	}
+
 	if err := d.fixed(spec); err != nil {
 		return err
 	}
@@ -218,6 +224,9 @@ func (d *Daemon) Update(spec api.NamespaceSpec, add bool) error {
 	return d.change(spec)
 }
 
+// ErrClosed is returned when the routes are changed once the namespace has begun to end.
+var ErrClosed = errors.New("the namespace is ending")
+
 // ErrNoRoute is returned when no route matches the one RemoveRoutes is given.
 var ErrNoRoute = errors.New("no route matches")
 
@@ -226,6 +235,10 @@ var ErrNoRoute = errors.New("no route matches")
 func (d *Daemon) RemoveRoutes(filter api.Route) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+
+	if d.closed {
+		return ErrClosed
+	}
 
 	spec := d.spec
 	spec.Routes = []api.Route{}
@@ -266,7 +279,7 @@ func (d *Daemon) addRoute(spec *api.NamespaceSpec, route api.Route) {
 	clashes := func(running api.Route) bool { return api.Clash(running, route) }
 
 	if i := slices.IndexFunc(d.routes, clashes); i >= 0 &&
-		!reflect.DeepEqual(spec.Routes[i], route) {
+		!spec.Routes[i].Equal(route) {
 		spec.Routes[i] = route
 		return
 	}
@@ -494,14 +507,17 @@ func setEnv(env []string, key string, value string) []string {
 	return append(result, key+"="+value)
 }
 
-// Close ends the namespace and everything in it.
+// Close ends the namespace and everything in it. It waits for a change to the routes in progress,
+// and fails those that come after it with [ErrClosed], so none reopens a port or retakes a lock.
 func (d *Daemon) Close() {
 	d.closeOnce.Do(func() {
+		d.mu.Lock()
+		d.closed = true
+
 		if d.inbound != nil {
 			d.inbound.Close()
 		}
 
-		d.mu.Lock()
 		if d.docker != nil {
 			d.docker.Close()
 		}

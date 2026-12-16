@@ -81,15 +81,24 @@ func (c *Client) RemoveRoutes(filter api.Route) (api.Namespace, error) {
 	return namespace, c.call(http.MethodDelete, "/v1/namespace/routes", filter, &namespace)
 }
 
-// Delete ends the namespace, and waits until it has.
+// Delete ends the namespace, and waits until it has: until the API socket it called is gone.
+// A create of the same name can start a new namespace meanwhile, with a new socket at the same
+// path, which doesn't count.
 func (c *Client) Delete() error {
+	path := paths.APISocket(c.root, c.name)
+
+	socket, err := os.Stat(path)
+	if err != nil {
+		return notRunning(c.name, err)
+	}
+
 	if err := c.call(http.MethodDelete, "/v1/namespace", nil, nil); err != nil {
 		return err
 	}
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(paths.APISocket(c.root, c.name)); errors.Is(err, os.ErrNotExist) {
+		if !sameSocket(path, socket) {
 			return nil
 		}
 
@@ -97,6 +106,14 @@ func (c *Client) Delete() error {
 	}
 
 	return fmt.Errorf("%s didn't end within 10s", c.name)
+}
+
+// sameSocket reports whether the file at `path` is still `socket`. A new socket can reuse the old
+// one's inode once it's removed, so its modification time must match too.
+func sameSocket(path string, socket os.FileInfo) bool {
+	current, err := os.Stat(path)
+
+	return err == nil && os.SameFile(current, socket) && current.ModTime().Equal(socket.ModTime())
 }
 
 // StartError is why a command exec was given didn't start.
@@ -123,47 +140,12 @@ func (c *Client) Exec(command []string) (int, error) {
 	}
 	defer conn.Close()
 
-	dir, err := os.Getwd()
-	if err != nil {
+	if err := startCommand(conn, command); err != nil {
 		return 0, err
 	}
 
-	request := api.ExecRequest{Command: command, Env: os.Environ(), Dir: dir}
-	if err := seqpacket.SendUnix(conn, request, os.Stdin, os.Stdout, os.Stderr); err != nil {
-		return 0, err
-	}
-
-	var started api.ExecStatus
-	if _, err := seqpacket.ReceiveUnix(conn, &started); err != nil {
-		return 0, err
-	}
-
-	if started.Error != "" {
-		code := 125
-		if started.ExitCode != nil {
-			code = *started.ExitCode
-		}
-
-		return 0, &StartError{Code: code, Message: started.Error}
-	}
-
-	signals := make(chan os.Signal, 8)
-
-	signal.Notify(
-		signals,
-		syscall.SIGINT,
-		syscall.SIGTERM,
-		syscall.SIGHUP,
-		syscall.SIGQUIT,
-		syscall.SIGWINCH,
-	)
-	defer signal.Stop(signals)
-
-	go func() {
-		for sig := range signals {
-			_ = seqpacket.SendUnix(conn, api.ExecSignal{Signal: int(sig.(syscall.Signal))})
-		}
-	}()
+	stop := forwardSignals(conn)
+	defer stop()
 
 	for {
 		var message api.ExecStatus
@@ -174,6 +156,64 @@ func (c *Client) Exec(command []string) (int, error) {
 		if message.ExitCode != nil {
 			return *message.ExitCode, nil
 		}
+	}
+}
+
+// startCommand asks the daemon over `conn` to start `command` on this process's stdin, stdout,
+// stderr, working directory and environment, and waits until it has. If the command didn't start,
+// the error is a [*StartError].
+func startCommand(conn *net.UnixConn, command []string) error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+
+	request := api.ExecRequest{Command: command, Env: os.Environ(), Dir: dir}
+	if err := seqpacket.SendUnix(conn, request, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		return err
+	}
+
+	var started api.ExecStatus
+	if _, err := seqpacket.ReceiveUnix(conn, &started); err != nil {
+		return err
+	}
+
+	if started.Error == "" {
+		return nil
+	}
+
+	code := 125
+	if started.ExitCode != nil {
+		code = *started.ExitCode
+	}
+
+	return &StartError{Code: code, Message: started.Error}
+}
+
+// forwardSignals passes the signals exec passes on to the command over `conn` until the returned
+// function is called.
+func forwardSignals(conn *net.UnixConn) func() {
+	signals := make(chan os.Signal, 8)
+
+	signal.Notify(
+		signals,
+		syscall.SIGINT,
+		syscall.SIGTERM,
+		syscall.SIGHUP,
+		syscall.SIGQUIT,
+		syscall.SIGCONT,
+		syscall.SIGWINCH,
+	)
+
+	go func() {
+		for sig := range signals {
+			_ = seqpacket.SendUnix(conn, api.ExecSignal{Signal: int(sig.(syscall.Signal))})
+		}
+	}()
+
+	return func() {
+		signal.Stop(signals)
+		close(signals)
 	}
 }
 

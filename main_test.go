@@ -373,6 +373,42 @@ func TestExecSignal(t *testing.T) {
 	}
 }
 
+// TestExecTimeoutEndsAStoppedCommand checks that timeout(1) ends a command exec runs that has
+// stopped, as timeout sends SIGCONT after SIGTERM, and exec passes both on.
+func TestExecTimeoutEndsAStoppedCommand(t *testing.T) {
+	needs(t, "timeout")
+
+	c := newCLI(t)
+	c.namespace("stopped")
+
+	command := exec.Command("timeout", "1", c.bin, "exec", "stopped", "sh", "-c", "kill -STOP $$")
+	command.Env = c.env
+
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+
+	go func() {
+		_ = command.Wait()
+
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = command.Process.Kill()
+
+		t.Fatal("timeout 1 exec of a stopped command ran over 10s")
+	}
+
+	if code := command.ProcessState.ExitCode(); code != 124 {
+		t.Errorf("timeout exited %d, want 124", code)
+	}
+}
+
 // TestExecDoesNotInheritTheHelperSocket checks that commands inside don't inherit the socket the
 // daemon talks to the helper over.
 func TestExecDoesNotInheritTheHelperSocket(t *testing.T) {
@@ -382,6 +418,39 @@ func TestExecDoesNotInheritTheHelperSocket(t *testing.T) {
 	out, code := c.run("exec", "fds", "--", "sh", "-c", "readlink /proc/$$/fd/3 || true")
 	if code != 0 || strings.Contains(out, "socket:") {
 		t.Errorf("exec: %d, %q; want fd 3 not to be a socket", code, out)
+	}
+}
+
+// TestOwnProc checks that /proc inside shows the namespace's own pids, so that a command's pid is
+// its pid in /proc, and that a command inside can create a namespace of its own.
+func TestOwnProc(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("proc")
+
+	script := `echo $$; exec cut -d" " -f1 /proc/self/stat`
+
+	out, code := c.run("exec", "proc", "--", "sh", "-c", script)
+	if lines := strings.Fields(out); code != 0 || len(lines) != 2 || lines[0] != lines[1] {
+		t.Errorf("exec: %d, %q; want the shell's pid twice", code, out)
+	}
+
+	out, code = c.run("exec", "proc", "--", c.bin, "create", "nested")
+	if code != 0 {
+		t.Errorf("create inside: %d, %q; want 0", code, out)
+	}
+
+	_ = c.command("delete", "nested").Run()
+}
+
+// TestExecHasNoCapabilities checks that commands inside have no capabilities, nor any they could
+// gain from a file's inheritable capabilities.
+func TestExecHasNoCapabilities(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("caps")
+
+	out, code := c.run("exec", "caps", "--", "grep", "^Cap[IPEA]", "/proc/self/status")
+	if code != 0 || strings.Count(out, "0000000000000000") != 4 {
+		t.Errorf("exec: %d, %q; want no capabilities", code, out)
 	}
 }
 

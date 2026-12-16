@@ -100,8 +100,8 @@ func Start(options Options) (*Namespace, error) {
 	helper.Stdout, helper.Stderr = os.Stderr, os.Stderr
 	helper.ExtraFiles = []*os.File{child}
 	helper.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNET | unix.CLONE_NEWPID |
-			unix.CLONE_NEWIPC | unix.CLONE_NEWUTS,
+		Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNS | unix.CLONE_NEWNET |
+			unix.CLONE_NEWPID | unix.CLONE_NEWIPC | unix.CLONE_NEWUTS,
 		UidMappings: []syscall.SysProcIDMap{
 			{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1},
 		},
@@ -109,7 +109,7 @@ func Start(options Options) (*Namespace, error) {
 			{ContainerID: os.Getgid(), HostID: os.Getgid(), Size: 1},
 		},
 		GidMappingsEnableSetgroups: false,
-		AmbientCaps:                []uintptr{unix.CAP_NET_ADMIN},
+		AmbientCaps:                []uintptr{unix.CAP_NET_ADMIN, unix.CAP_SYS_ADMIN},
 		Pdeathsig:                  unix.SIGKILL,
 	}
 
