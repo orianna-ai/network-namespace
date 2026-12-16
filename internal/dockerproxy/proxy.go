@@ -745,33 +745,50 @@ func (p *Proxy) sync() {
 // stops. Each time it connects to the daemon's events, it syncs with every running container, so
 // it misses nothing while it was away, such as the daemon restarting.
 func (p *Proxy) watchEvents() {
-	filters := p.filters(map[string][]string{
-		"type":  {"container"},
-		"event": {"start", "die", "destroy"},
-	})
-
 	for p.ctx.Err() == nil {
-		request, _ := http.NewRequestWithContext(
-			p.ctx,
-			http.MethodGet,
-			"http://"+p.Upstream+"/events?filters="+filters,
-			nil,
-		)
-
-		response, err := http.DefaultClient.Do(request)
-		if err == nil {
-			if response.StatusCode == http.StatusOK {
-				p.sync()
-				p.readEvents(response.Body)
-			}
-
-			response.Body.Close()
+		request, err := p.eventsRequest()
+		if err != nil {
+			slog.Error("watch Docker's events", "err", err)
+			return
 		}
+
+		p.followEvents(request)
 
 		select {
 		case <-p.ctx.Done():
 		case <-time.After(time.Second):
 		}
+	}
+}
+
+// eventsRequest is a request for the daemon's start, die and destroy events of the namespace's
+// containers.
+func (p *Proxy) eventsRequest() (*http.Request, error) {
+	filters := p.filters(map[string][]string{
+		"type":  {"container"},
+		"event": {"start", "die", "destroy"},
+	})
+
+	return http.NewRequestWithContext(
+		p.ctx,
+		http.MethodGet,
+		"http://"+p.Upstream+"/events?filters="+filters,
+		nil,
+	)
+}
+
+// followEvents sends `request` for the daemon's events, syncs with every running container once
+// the daemon answers, and follows the events until the connection ends.
+func (p *Proxy) followEvents(request *http.Request) {
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode == http.StatusOK {
+		p.sync()
+		p.readEvents(response.Body)
 	}
 }
 
