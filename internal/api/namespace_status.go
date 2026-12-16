@@ -18,6 +18,7 @@ type NamespaceStatus struct {
 	// Dir is the namespace's folder on the host, which holds its sockets, its lock and its log.
 	Dir string `json:"dir"`
 
-	// ListeningPorts are the ports commands inside listen on.
+	// ListeningPorts are the ports listening on localhost inside: those commands inside listen on,
+	// and those the namespace's containers publish.
 	ListeningPorts []uint16 `json:"listening_ports"`
 }

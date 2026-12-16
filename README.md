@@ -176,7 +176,8 @@ ignoring `status`. Names are case-sensitive, and an unknown or repeated name is 
 
 Each route sets exactly one kind. `status.routes` are the routes as they run, with the host ports
 inbound routes listen on, `status.dir` the namespace's folder, which holds its log, and
-`status.listening_ports` the ports commands inside listen on.
+`status.listening_ports` the ports listening on localhost inside: those commands inside listen on,
+and those the namespace's containers publish.
 
 `subnet` is a private IPv4 subnet, from /8 to /29, inside `10.0.0.0/8`, `172.16.0.0/12`,
 `192.168.0.0/16` or `100.64.0.0/10`, with no host bits set, as `10.8.0.0/24`. `mtu` is from 68
