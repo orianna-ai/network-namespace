@@ -313,7 +313,10 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 		return err
 	}
 
+	before := d.spec.Docker()
 	d.spec = spec
+
+	d.removeDocker(before, spec.Docker())
 
 	return nil
 }
