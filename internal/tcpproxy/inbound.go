@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"slices"
 	"strconv"
 	"sync"
 
@@ -56,9 +55,8 @@ func NewInbound(network Network) *Inbound {
 // Set makes the proxied ports `routes`, and returns them as they listen, in the same order. A port
 // that stays keeps listening, with its connections, and a port removed closes its connections. A
 // route with no host port keeps the host port it had before for the same port inside. When a new
-// one can't listen, nothing changes, except where a route moves a host port to another address:
-// the old address closes before the new one listens, and if that fails and the old one can't
-// listen again either, the error says so.
+// one can't listen, nothing changes, but the ports it would remove stop accepting for a moment, and
+// if one of them can't listen again, the error says so.
 func (p *Inbound) Set(routes []api.FromHost) ([]api.FromHost, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -129,56 +127,25 @@ func (p *Inbound) plan(routes []api.FromHost) *inboundPlan {
 	return plan
 }
 
-// listenAll opens the ports `plan` adds, and returns them. A new route on the port of one being
-// removed, at another address, may not be able to listen until that one closes, so those listen
-// last, each once the ports it replaces have closed. If one can't listen, it closes the ports it
-// opened, reopens those it closed, and returns why.
+// listenAll opens the ports `plan` adds, and returns them. It first closes the listeners of the
+// ports `plan` removes, but not their connections, so a new route can take the port of one it
+// replaces. If one can't listen, it closes the ports it opened, listens again on those it closed,
+// and returns why.
 func (p *Inbound) listenAll(plan *inboundPlan) ([]*inboundPort, error) {
-	var now, moves []int
-
-	for _, i := range plan.added {
-		if onPort(plan.removed, plan.listening[i].ExternalPort) {
-			moves = append(moves, i)
-		} else {
-			now = append(now, i)
-		}
+	for _, existing := range plan.removed {
+		_ = existing.listener.Close()
 	}
 
 	var opened []*inboundPort
 
-	closeOpened := func() {
-		for _, o := range opened {
-			_ = o.listener.Close()
-		}
-	}
-
-	for _, i := range now {
+	for _, i := range plan.added {
 		o, err := listen(plan.listening[i])
 		if err != nil {
-			closeOpened()
-			return nil, err
-		}
-
-		plan.listening[i] = o.route
-		opened = append(opened, o)
-	}
-
-	var moved []netip.AddrPort
-
-	for _, i := range moves {
-		for key, existing := range plan.removed {
-			if key.Port() == plan.listening[i].ExternalPort && !slices.Contains(moved, key) {
-				_ = existing.listener.Close()
-
-				moved = append(moved, key)
+			for _, o := range opened {
+				_ = o.listener.Close()
 			}
-		}
 
-		o, err := listen(plan.listening[i])
-		if err != nil {
-			closeOpened()
-
-			return nil, errors.Join(err, p.reopen(moved, plan.removed))
+			return nil, errors.Join(err, p.reopen(plan.removed))
 		}
 
 		plan.listening[i] = o.route
@@ -208,26 +175,25 @@ func (p *Inbound) commit(plan *inboundPlan, opened []*inboundPort) {
 	}
 }
 
-// reopen listens again on the host ports `keys` of `removed`, which a failed Set closed, and
-// returns what it couldn't reopen.
-func (p *Inbound) reopen(keys []netip.AddrPort, removed map[netip.AddrPort]*inboundPort) error {
+// reopen listens again on the host ports `removed`, which a failed Set closed, and returns what it
+// couldn't reopen.
+func (p *Inbound) reopen(removed map[netip.AddrPort]*inboundPort) error {
 	var errs []error
 
-	for _, key := range keys {
-		o, err := listen(removed[key].route)
+	for key, existing := range removed {
+		o, err := listen(existing.route)
 		if err != nil {
 			delete(p.ports, key)
-			removed[key].close()
+			existing.close()
 
 			errs = append(errs, fmt.Errorf("the route it replaced is gone: %w", err))
 
 			continue
 		}
 
-		removed[key].listener = o.listener
-		p.ports[key] = removed[key]
+		existing.listener = o.listener
 
-		go serve(o.listener, removed[key].handler(p.dialer(key)))
+		go serve(o.listener, existing.handler(p.dialer(key)))
 	}
 
 	return errors.Join(errs...)
@@ -252,17 +218,6 @@ func listen(route api.FromHost) (*inboundPort, error) {
 	route.ExternalPort = uint16(listener.Addr().(*net.TCPAddr).Port)
 
 	return &inboundPort{route: route, port: newPort(listener)}, nil
-}
-
-// onPort reports whether one of `ports` listens on the host port `port`, which isn't 0.
-func onPort(ports map[netip.AddrPort]*inboundPort, port uint16) bool {
-	for key := range ports {
-		if port != 0 && key.Port() == port {
-			return true
-		}
-	}
-
-	return false
 }
 
 // match finds the existing port `route` describes that isn't already kept: the one on its host
