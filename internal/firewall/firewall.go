@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package firewall decides where connections commands inside open may go: which routes allow
 // them, and where on the host they land.
 package firewall

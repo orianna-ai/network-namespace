@@ -1,3 +1,5 @@
+//go:build linux
+
 package dockerproxy
 
 import (
@@ -35,7 +37,7 @@ func TestStartWithADockerHostThatIsNoURL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	proxy := &Proxy{Name: "a", Address: netip.MustParseAddr("127.0.0.2"), DockerHost: "a b:1"}
+	proxy := &Proxy{Name: "a", ExternalIP: netip.MustParseAddr("127.0.0.2"), DockerHost: "a b:1"}
 	proxy.Start(listener)
 	proxy.watching.Wait()
 	proxy.Close()

@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package dockerproxy gives a namespace its own view of a shared Docker daemon. It serves the
 // Docker API inside the namespace and passes requests through, except that:
 //
@@ -71,8 +73,8 @@ type Proxy struct {
 	// Name is the namespace's name, which labels the containers it creates.
 	Name string
 
-	// Address is the namespace's own address on the host, where its containers publish ports.
-	Address netip.Addr
+	// ExternalIP is the namespace's own address on the host, where its containers publish ports.
+	ExternalIP netip.Addr
 
 	// DockerHost is the Docker daemon, as DOCKER_HOST names one: unix:///PATH or tcp://HOST:PORT.
 	DockerHost string

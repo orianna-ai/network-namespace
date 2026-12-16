@@ -1,3 +1,5 @@
+//go:build linux
+
 package cmd
 
 import (
@@ -18,7 +20,8 @@ var getCmd = &cobra.Command{
     "routes": [
       {
         "from_host": {
-          "external_port": 0,
+          "external_ip": "127.0.0.1",
+          "external_port": 32001,
           "internal_port": 3000
         }
       },
@@ -32,18 +35,6 @@ var getCmd = &cobra.Command{
       "pid": 4123,
       "ip": "192.168.127.2",
       "gateway_ip": "192.168.127.1",
-      "routes": [
-        {
-          "from_host": {
-            "external_ip": "127.0.0.1",
-            "external_port": 32001,
-            "internal_port": 3000
-          }
-        },
-        {
-          "to_internet": {}
-        }
-      ],
       "dir": "/home/me/.network-namespace/namespace/web",
       "listening_ports": [
         3000
@@ -51,15 +42,16 @@ var getCmd = &cobra.Command{
     }
   }
 
-routes, subnet and mtu are what the namespace was given, and create -f and route -f take them
-back. An external_port of 0 asks for a free port. status is what's running: its helper's pid,
-which every command inside descends from, its ip, the gateway_ip that reaches the host,
-its routes with the host ports from-host routes picked, dir, the folder with its sockets, lock and
-log, and listening_ports, the ports listening on localhost inside: commands' and those the
-namespace's containers publish.`,
+routes are the namespace's routes as they run, with the values they picked filled in: the host
+port of a from-host route given none, and the external_ip and docker_host of a to-docker route.
+create -f and route -f take routes, subnet and mtu back, and keep the picked values: drop a field
+to pick again. status is what's running: its helper's pid, which every command inside descends
+from, its ip, the gateway_ip that reaches the host, dir, the folder with its sockets, lock and log,
+and listening_ports, the ports listening on localhost inside: commands' and those the namespace's
+containers publish.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace get web
-  network-namespace get web | jq '.status.routes[].from_host.external_port // empty'`,
+  network-namespace get web | jq '.routes[].from_host.external_port // empty'`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := api.ValidateName(args[0]); err != nil {

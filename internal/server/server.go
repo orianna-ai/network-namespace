@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package server serves a running namespace's API on Unix sockets in its directory. Get, update and
 // delete are HTTP on api.sock; exec passes the caller's stdin, stdout and stderr over the packet
 // socket exec.sock.

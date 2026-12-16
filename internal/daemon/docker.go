@@ -1,3 +1,5 @@
+//go:build linux
+
 package daemon
 
 import (
@@ -54,7 +56,7 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	d.docker = &dockerproxy.Proxy{
 		Name:       d.name,
-		Address:    ip,
+		ExternalIP: ip,
 		DockerHost: route.DockerHost,
 		Outbound:   d.outbound,
 	}

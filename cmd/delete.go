@@ -1,3 +1,5 @@
+//go:build linux
+
 package cmd
 
 import (
@@ -15,9 +17,10 @@ var deleteCmd = &cobra.Command{
 	Use:   "delete NAME...",
 	Short: "Delete network namespaces, and end everything in them",
 	Long: `Delete each NAME: end every command running in it, close its routes, remove
-the containers, volumes and networks created through its route to Docker, and wait until it has
-stopped. A name that isn't running is an error, reported after the others are
-deleted. A name given twice is deleted once.`,
+the containers, volumes and networks created through its route to Docker, wait until it has
+stopped, and remove its folder, ~/.network-namespace/namespace/NAME, with its log. A namespace
+that ended on its own keeps its folder and log, for debugging. A name that isn't running is an
+error, reported after the others are deleted. A name given twice is deleted once.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace delete web
   network-namespace delete web api`,

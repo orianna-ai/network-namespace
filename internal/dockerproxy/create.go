@@ -1,3 +1,5 @@
+//go:build linux
+
 package dockerproxy
 
 import (
@@ -296,16 +298,16 @@ func (p *Proxy) rewriteBindings(list []*binding) ([]*binding, error) {
 			}
 
 			ip = ip.Unmap()
-			if !ip.IsLoopback() && !ip.IsUnspecified() && ip != p.Address {
+			if !ip.IsLoopback() && !ip.IsUnspecified() && ip != p.ExternalIP {
 				return nil, fmt.Errorf(
 					"can't publish on %s: publish on %s, a loopback address or every address",
 					b.HostIP,
-					p.Address,
+					p.ExternalIP,
 				)
 			}
 		}
 
-		b.HostIP = p.Address.String()
+		b.HostIP = p.ExternalIP.String()
 		if !seen[*b] {
 			seen[*b] = true
 
