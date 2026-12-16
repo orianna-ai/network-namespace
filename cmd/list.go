@@ -13,9 +13,8 @@ import (
 var listCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List the network namespaces running",
-	Long: `List the running namespaces, one per line, with their pid, address and routes.
-Routes read as "in [EXTERNAL_IP:]EXTERNAL_PORT:INTERNAL_PORT", "out internet[:PORT]",
-"out host[:PORTS]" or "out docker:EXTERNAL_IP". Use get for JSON.
+	Long: `List the running namespaces, one per line, with their pid, address and routes, each
+route as the route command takes it. Use get for JSON.
 
 A namespace that doesn't answer is listed with "?" for its pid, address and routes, and why on
 stderr.`,
@@ -50,7 +49,7 @@ stderr.`,
 				entry.Name,
 				status.Pid,
 				status.Address,
-				orNone(strings.Join(routes, ",")),
+				orNone(strings.Join(routes, ", ")),
 			)
 		}
 

@@ -5,56 +5,75 @@ import (
 	"testing"
 )
 
-func TestParseInboundRoute(t *testing.T) {
-	tests := map[string]string{
-		"3000":                   "in 3000:3000",
-		"0:3000":                 "in 0:3000",
-		"127.0.0.1:32001:3000":   "in 127.0.0.1:32001:3000",
-		"[::1]:32001:3000":       "in [::1]:32001:3000",
-		"[::]:0:3000":            "in [::]:0:3000",
-		"32001:0":                "",
-		"a:b:c:d":                "",
-		"nowhere:32001:3000":     "",
-		"[::1]:3000":             "",
-		"::1:32001:3000":         "",
-		"[127.0.0.1]:32001:3000": "",
+func TestParseRoute(t *testing.T) {
+	tests := []struct {
+		name string
+		args string
+		want string
+	}{
+		{"from the host", "from-host --internal-port 3000", "from-host --internal-port 3000"},
+		{
+			"from a host port and address",
+			"from-host --internal-port=3000 --external-ip ::1 --external-port 32001",
+			"from-host --external-ip ::1 --external-port 32001 --internal-port 3000",
+		},
+		{"to the internet", "to-internet", "to-internet"},
+		{
+			"to an internet port",
+			"to-internet --external-port 443",
+			"to-internet --external-port 443",
+		},
+		{"to the host", "to-host", "to-host"},
+		{
+			"to a host port",
+			"to-host --external-port 15432 --internal-port 5432",
+			"to-host --internal-port 5432 --external-port 15432",
+		},
+		{"to Docker", "to-docker --external-ip 127.0.0.2", "to-docker --external-ip 127.0.0.2"},
+		{"no kind", "", ""},
+		{"an unknown kind", "to-everywhere", ""},
+		{"a field of another kind", "to-internet --internal-port 3000", ""},
+		{"a port that isn't one", "from-host --internal-port http", ""},
+		{"a port too big", "from-host --internal-port 65536", ""},
+		{"a flag without a value", "to-internet --external-port", ""},
+		{"a value without a flag", "to-internet 443", ""},
 	}
 
-	for s, want := range tests {
+	for _, test := range tests {
 		got := ""
-		if route, err := ParseInboundRoute(s); err == nil {
+		if route, err := ParseRoute(strings.Fields(test.args)); err == nil {
 			got = route.String()
 		}
 
-		if got != want {
-			t.Errorf("ParseInboundRoute(%q) = %q, want %q", s, got, want)
+		if got != test.want {
+			t.Errorf("%s: ParseRoute(%q) = %q, want %q", test.name, test.args, got, test.want)
 		}
 	}
 }
 
-func TestParseOutboundRoute(t *testing.T) {
-	tests := map[string]string{
-		"internet":         "out internet",
-		"internet:443":     "out internet:443",
-		"host":             "out host",
-		"host:5432":        "out host:5432",
-		"host:15432:5432":  "out host:15432:5432",
-		"docker:127.0.0.2": "out docker:127.0.0.2",
-		"internet:":        "",
-		"host:":            "",
-		"host:15432:":      "",
-		"docker":           "",
-		"everywhere":       "",
+func TestMatches(t *testing.T) {
+	tests := []struct {
+		name    string
+		route   string
+		filter  string
+		matches bool
+	}{
+		{"the same route", "to-host --internal-port 5432", "to-host --internal-port 5432", true},
+		{"only its kind", "to-host --internal-port 5432", "to-host", true},
+		{
+			"one field of two",
+			"from-host --external-port 8080 --internal-port 3000",
+			"from-host --external-port 8080",
+			true,
+		},
+		{"another kind", "to-host", "to-internet", false},
+		{"another port", "to-host --internal-port 5432", "to-host --internal-port 6379", false},
+		{"a field it doesn't set", "to-internet", "to-internet --external-port 443", false},
 	}
 
-	for s, want := range tests {
-		got := ""
-		if route, err := ParseOutboundRoute(s); err == nil {
-			got = route.String()
-		}
-
-		if got != want {
-			t.Errorf("ParseOutboundRoute(%q) = %q, want %q", s, got, want)
+	for _, test := range tests {
+		if got := route(t, test.route).Matches(route(t, test.filter)); got != test.matches {
+			t.Errorf("%s: %s matches %s = %v", test.name, test.route, test.filter, got)
 		}
 	}
 }
@@ -100,16 +119,36 @@ func TestInboundRoutesClash(t *testing.T) {
 		a, b  string
 		clash bool
 	}{
-		{"32001:3000", "32001:4000", true},
-		{"127.0.0.1:32001:3000", "0.0.0.0:32001:4000", true},
-		{"127.0.0.1:32001:3000", "[::]:32001:4000", true},
-		{"127.0.0.1:32001:3000", "127.0.0.2:32001:4000", false},
-		{"127.0.0.1:32001:3000", "[::1]:32001:4000", false},
-		{"0:3000", "0:3000", false},
+		{
+			"from-host --external-port 32001 --internal-port 3000",
+			"from-host --external-port 32001 --internal-port 4000",
+			true,
+		},
+		{
+			"from-host --external-ip 127.0.0.1 --external-port 32001 --internal-port 3000",
+			"from-host --external-ip 0.0.0.0 --external-port 32001 --internal-port 4000",
+			true,
+		},
+		{
+			"from-host --external-ip 127.0.0.1 --external-port 32001 --internal-port 3000",
+			"from-host --external-ip :: --external-port 32001 --internal-port 4000",
+			true,
+		},
+		{
+			"from-host --external-ip 127.0.0.1 --external-port 32001 --internal-port 3000",
+			"from-host --external-ip 127.0.0.2 --external-port 32001 --internal-port 4000",
+			false,
+		},
+		{
+			"from-host --external-ip 127.0.0.1 --external-port 32001 --internal-port 3000",
+			"from-host --external-ip ::1 --external-port 32001 --internal-port 4000",
+			false,
+		},
+		{"from-host --internal-port 3000", "from-host --internal-port 3000", false},
 	}
 
 	for _, test := range tests {
-		err := Spec{Routes: []Route{inbound(t, test.a), inbound(t, test.b)}}.Validate()
+		err := Spec{Routes: []Route{route(t, test.a), route(t, test.b)}}.Validate()
 
 		clash := err != nil && strings.Contains(err.Error(), "same host port")
 		if clash != test.clash {
@@ -118,11 +157,11 @@ func TestInboundRoutesClash(t *testing.T) {
 	}
 }
 
-// inbound parses `s` as a route from the host, and fails the test if it can't.
-func inbound(t *testing.T, s string) Route {
+// route parses `s` as route add takes it, and fails the test if it can't.
+func route(t *testing.T, s string) Route {
 	t.Helper()
 
-	route, err := ParseInboundRoute(s)
+	route, err := ParseRoute(strings.Fields(s))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,19 +169,7 @@ func inbound(t *testing.T, s string) Route {
 	return route
 }
 
-// outbound parses `s` as a route out of the namespace, and fails the test if it can't.
-func outbound(t *testing.T, s string) Route {
-	t.Helper()
-
-	route, err := ParseOutboundRoute(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return route
-}
-
-// routeStrings writes each of `routes` as list shows it.
+// routeStrings writes each of `routes` as String does.
 func routeStrings(routes []Route) []string {
 	var s []string
 	for _, route := range routes {

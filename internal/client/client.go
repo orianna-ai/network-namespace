@@ -73,6 +73,13 @@ func (c *Client) Add(spec api.Spec) (api.Namespace, error) {
 	return namespace, c.call(http.MethodPatch, "/v1/namespace/spec", spec, &namespace)
 }
 
+// RemoveRoutes removes the routes that match `filter`, as [api.Route.Matches] has it, and returns
+// the namespace as it is then. It's an error if none does.
+func (c *Client) RemoveRoutes(filter api.Route) (api.Namespace, error) {
+	var namespace api.Namespace
+	return namespace, c.call(http.MethodDelete, "/v1/namespace/routes", filter, &namespace)
+}
+
 // Delete ends the namespace, and waits until it has.
 func (c *Client) Delete() error {
 	if err := c.call(http.MethodDelete, "/v1/namespace", nil, nil); err != nil {

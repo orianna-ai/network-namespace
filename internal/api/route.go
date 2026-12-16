@@ -136,36 +136,21 @@ func (r Route) Kind() string {
 	return kind
 }
 
-// String writes the route as list shows it: "in [external_ip:]external_port:internal_port", with
-// an IPv6 external_ip in brackets, or
-// "out internet[:external_port]", "out host[:[external_port:]internal_port]" or
-// "out docker:external_ip".
+// String writes the route as route add takes it: its kind, then each field that isn't empty as a
+// flag, as in "from-host --external-port 8080 --internal-port 3000".
 func (r Route) String() string {
-	switch {
-	case r.FromHost != nil:
-		s := fmt.Sprintf("%d:%d", r.FromHost.ExternalPort, r.FromHost.InternalPort)
-
-		switch ip := r.FromHost.ExternalIP; {
-		case strings.Contains(ip, ":"):
-			s = "[" + ip + "]:" + s
-		case ip != "":
-			s = ip + ":" + s
-		}
-
-		return "in " + s
-
-	case r.ToInternet != nil:
-		return "out " + withPorts("internet", 0, r.ToInternet.ExternalPort)
-
-	case r.ToHost != nil:
-		return "out " + withPorts("host", r.ToHost.ExternalPort, r.ToHost.InternalPort)
-
-	case r.ToDocker != nil:
-		return "out docker:" + r.ToDocker.ExternalIP
-
-	default:
+	if r.Kind() == "" {
 		return "an empty route"
 	}
+
+	words := []string{commandKind(r.Kind())}
+	for _, f := range r.fields() {
+		if value := f.get(); value != "" {
+			words = append(words, "--"+f.name, value)
+		}
+	}
+
+	return strings.Join(words, " ")
 }
 
 func (r Route) validate() error {
@@ -212,140 +197,193 @@ func Clash(a, b Route) bool {
 		wildcard(b.FromHost.ExternalIP)
 }
 
-func withPorts(name string, externalPort, internalPort uint16) string {
-	if externalPort != 0 {
-		return fmt.Sprintf("%s:%d:%d", name, externalPort, internalPort)
+// ParseRoute parses a route as String writes it and route add takes it: its kind, as from-host,
+// to-internet, to-host or to-docker, then its fields as flags, each --name VALUE or --name=VALUE.
+// A field left out is empty.
+func ParseRoute(args []string) (Route, error) {
+	if len(args) == 0 {
+		return Route{}, fmt.Errorf("a route needs its kind: %s", strings.Join(commandKinds(), ", "))
 	}
 
-	if internalPort != 0 {
-		return fmt.Sprintf("%s:%d", name, internalPort)
-	}
-
-	return name
-}
-
-// ParseInboundRoute parses a route from the host, as [[external_ip:]external_port:]internal_port,
-// with an IPv6 external_ip in brackets. A lone port listens on the same port on the host.
-func ParseInboundRoute(s string) (Route, error) {
-	invalid := fmt.Errorf(
-		"%q isn't [[EXTERNAL_IP:]EXTERNAL_PORT:]INTERNAL_PORT, with an IPv6 EXTERNAL_IP in "+
-			"brackets, as [::1]:8080:3000",
-		s,
-	)
-
-	route := &FromHost{}
-	ports := s
-
-	if rest, ok := strings.CutPrefix(s, "["); ok {
-		ip, after, ok := strings.Cut(rest, "]:")
-		if !ok || !strings.Contains(ip, ":") {
-			return Route{}, invalid
-		}
-
-		route.ExternalIP, ports = ip, after
-	}
-
-	parts := strings.Split(ports, ":")
-	if len(parts) > 3 || (route.ExternalIP != "" && len(parts) != 2) {
-		return Route{}, invalid
-	}
-
-	if len(parts) == 3 {
-		route.ExternalIP, parts = parts[0], parts[1:]
-	}
-
-	var numbers []uint16
-
-	for _, part := range parts {
-		port, err := parsePort(part)
-		if err != nil {
-			return Route{}, invalid
-		}
-
-		numbers = append(numbers, port)
-	}
-
-	route.ExternalPort, route.InternalPort = numbers[0], numbers[len(numbers)-1]
-
-	if route.InternalPort == 0 {
-		return Route{}, invalid
-	}
-
-	if route.ExternalIP != "" {
-		if _, err := netip.ParseAddr(route.ExternalIP); err != nil {
-			return Route{}, fmt.Errorf("%q: %q isn't an IP address", s, route.ExternalIP)
-		}
-	}
-
-	return Route{FromHost: route}, nil
-}
-
-// ParseOutboundRoute parses a route out of the namespace, as internet[:external_port],
-// host[:[external_port:]internal_port] or docker:external_ip. host:15432:5432 takes
-// localhost:5432 inside to the host's 15432.
-func ParseOutboundRoute(s string) (Route, error) {
-	name, options, hasOptions := strings.Cut(s, ":")
-	if hasOptions && options == "" && name != "docker" {
-		return Route{}, fmt.Errorf("%q: give a port after the colon, or leave the colon out", s)
-	}
-
-	switch name {
-	case "internet":
-		route := &ToInternet{}
-
-		if options != "" {
-			port, err := parsePort(options)
-			if err != nil {
-				return Route{}, err
-			}
-
-			route.ExternalPort = port
-		}
-
-		return Route{ToInternet: route}, nil
-
-	case "host":
-		route := &ToHost{}
-
-		if options != "" {
-			ports := strings.Split(options, ":")
-			if len(ports) > 2 {
-				return Route{}, fmt.Errorf("%q isn't host[:[external_port:]internal_port]", s)
-			}
-
-			for i, part := range ports {
-				port, err := parsePort(part)
-				if err != nil {
-					return Route{}, err
-				}
-
-				if i == len(ports)-1 {
-					route.InternalPort = port
-				} else {
-					route.ExternalPort = port
-				}
-			}
-		}
-
-		return Route{ToHost: route}, nil
-
-	case "docker":
-		if options == "" {
-			return Route{}, fmt.Errorf("%q: docker needs an address, as docker:EXTERNAL_IP", s)
-		}
-
-		return Route{ToDocker: &ToDocker{ExternalIP: options}}, nil
-
-	default:
-		return Route{}, fmt.Errorf("%q: want internet, host or docker:EXTERNAL_IP", s)
-	}
-}
-
-func parsePort(s string) (uint16, error) {
-	port, err := strconv.ParseUint(s, 10, 16)
+	route, err := newRoute(args[0])
 	if err != nil {
-		return 0, fmt.Errorf("%q isn't a port", s)
+		return Route{}, err
 	}
 
-	return uint16(port), nil
+	values, err := parseFlags(args[1:])
+	if err != nil {
+		return Route{}, err
+	}
+
+	for _, value := range values {
+		if err := route.set(value[0], value[1]); err != nil {
+			return Route{}, err
+		}
+	}
+
+	return route, nil
+}
+
+// Matches reports whether the route is of `filter`'s kind and has each field `filter` sets.
+func (r Route) Matches(filter Route) bool {
+	if r.Kind() != filter.Kind() {
+		return false
+	}
+
+	values := map[string]string{}
+	for _, f := range r.fields() {
+		values[f.name] = f.get()
+	}
+
+	for _, f := range filter.fields() {
+		if value := f.get(); value != "" && value != values[f.name] {
+			return false
+		}
+	}
+
+	return true
+}
+
+// field is one of a route's fields, by its flag's name.
+type field struct {
+	// name is the field's flag, without its dashes: its JSON name, with - for _.
+	name string
+
+	// get writes the field's value, or "" if it's empty.
+	get func() string
+
+	// set parses `value` into the field.
+	set func(value string) error
+}
+
+// fields are the route's fields, in the order String writes them.
+func (r Route) fields() []field {
+	switch {
+	case r.FromHost != nil:
+		return []field{
+			stringField("external-ip", &r.FromHost.ExternalIP),
+			portField("external-port", &r.FromHost.ExternalPort),
+			portField("internal-port", &r.FromHost.InternalPort),
+		}
+	case r.ToInternet != nil:
+		return []field{portField("external-port", &r.ToInternet.ExternalPort)}
+	case r.ToHost != nil:
+		return []field{
+			portField("internal-port", &r.ToHost.InternalPort),
+			portField("external-port", &r.ToHost.ExternalPort),
+		}
+	case r.ToDocker != nil:
+		return []field{
+			stringField("external-ip", &r.ToDocker.ExternalIP),
+			stringField("external-address", &r.ToDocker.ExternalAddress),
+			portField("internal-port", &r.ToDocker.InternalPort),
+		}
+	default:
+		return nil
+	}
+}
+
+// set parses `value` into the field `name`.
+func (r Route) set(name, value string) error {
+	for _, f := range r.fields() {
+		if f.name == name {
+			return f.set(value)
+		}
+	}
+
+	return fmt.Errorf("%s has no --%s", commandKind(r.Kind()), name)
+}
+
+// stringField is the field `name`, held in `p`.
+func stringField(name string, p *string) field {
+	return field{
+		name: name,
+		get:  func() string { return *p },
+		set:  func(value string) error { *p = value; return nil },
+	}
+}
+
+// portField is the port field `name`, held in `p`. A port of 0 is empty.
+func portField(name string, p *uint16) field {
+	return field{
+		name: name,
+		get: func() string {
+			if *p == 0 {
+				return ""
+			}
+
+			return strconv.Itoa(int(*p))
+		},
+		set: func(value string) error {
+			port, err := strconv.ParseUint(value, 10, 16)
+			if err != nil {
+				return fmt.Errorf("--%s %q isn't a port", name, value)
+			}
+
+			*p = uint16(port)
+
+			return nil
+		},
+	}
+}
+
+// newRoute is an empty route of the kind `kind`, as route add names it.
+func newRoute(kind string) (Route, error) {
+	switch kind {
+	case commandKind(KindFromHost):
+		return Route{FromHost: &FromHost{}}, nil
+	case commandKind(KindToInternet):
+		return Route{ToInternet: &ToInternet{}}, nil
+	case commandKind(KindToHost):
+		return Route{ToHost: &ToHost{}}, nil
+	case commandKind(KindToDocker):
+		return Route{ToDocker: &ToDocker{}}, nil
+	default:
+		return Route{}, fmt.Errorf(
+			"%q isn't a kind of route: use %s",
+			kind,
+			strings.Join(commandKinds(), ", "),
+		)
+	}
+}
+
+// commandKind is the kind `kind` as route add names it: from-host for from_host.
+func commandKind(kind string) string {
+	return strings.ReplaceAll(kind, "_", "-")
+}
+
+// commandKinds are the kinds of route, as route add names them.
+func commandKinds() []string {
+	kinds := []string{KindFromHost, KindToInternet, KindToHost, KindToDocker}
+	for i, kind := range kinds {
+		kinds[i] = commandKind(kind)
+	}
+
+	return kinds
+}
+
+// parseFlags parses `args` as flags, each --name VALUE or --name=VALUE, into names and values.
+func parseFlags(args []string) ([][2]string, error) {
+	var values [][2]string
+
+	for i := 0; i < len(args); i++ {
+		name, ok := strings.CutPrefix(args[i], "--")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("%q isn't a flag: give each field as --name VALUE", args[i])
+		}
+
+		if name, value, ok := strings.Cut(name, "="); ok {
+			values = append(values, [2]string{name, value})
+			continue
+		}
+
+		if i+1 == len(args) {
+			return nil, fmt.Errorf("--%s needs a value", name)
+		}
+
+		values = append(values, [2]string{name, args[i+1]})
+		i++
+	}
+
+	return values, nil
 }

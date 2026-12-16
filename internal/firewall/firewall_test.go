@@ -13,66 +13,138 @@ import (
 func TestTarget(t *testing.T) {
 	tests := []struct {
 		name             string
-		routes           string
+		routes           []string
 		loopbackResolver bool
 		destination      string
 		want             string
 	}{
-		{"host via gateway", "host", false, "192.168.127.1:5432", "127.0.0.1:5432"},
-		{"host via fallback", "host", false, "192.168.127.3:5432", "127.0.0.1:5432"},
-		{"host without a route", "internet", false, "192.168.127.1:5432", ""},
-		{"host port mapped", "host:15432:5432", false, "192.168.127.1:5432", "127.0.0.1:15432"},
-		{"host port not routed", "host:15432:5432", false, "192.168.127.1:6379", ""},
-		{"internet", "internet", false, "8.8.8.8:443", "8.8.8.8:443"},
-		{"internet without a route", "host", false, "8.8.8.8:443", ""},
-		{"internet port routed", "internet:443", false, "8.8.8.8:443", "8.8.8.8:443"},
-		{"internet port not routed", "internet:443", false, "8.8.8.8:80", ""},
+		{"host via gateway", []string{"to-host"}, false, "192.168.127.1:5432", "127.0.0.1:5432"},
+		{"host via fallback", []string{"to-host"}, false, "192.168.127.3:5432", "127.0.0.1:5432"},
+		{"host without a route", []string{"to-internet"}, false, "192.168.127.1:5432", ""},
+		{
+			"host port mapped",
+			[]string{"to-host --internal-port 5432 --external-port 15432"},
+			false,
+			"192.168.127.1:5432",
+			"127.0.0.1:15432",
+		},
+		{
+			"host port not routed",
+			[]string{"to-host --internal-port 5432 --external-port 15432"},
+			false,
+			"192.168.127.1:6379",
+			"",
+		},
+		{"internet", []string{"to-internet"}, false, "8.8.8.8:443", "8.8.8.8:443"},
+		{"internet without a route", []string{"to-host"}, false, "8.8.8.8:443", ""},
+		{
+			"internet port routed",
+			[]string{"to-internet --external-port 443"},
+			false,
+			"8.8.8.8:443",
+			"8.8.8.8:443",
+		},
+		{
+			"internet port not routed",
+			[]string{"to-internet --external-port 443"},
+			false,
+			"8.8.8.8:80",
+			"",
+		},
 		{
 			"resolver on any internet port",
-			"internet:443",
+			[]string{"to-internet --external-port 443"},
 			false,
 			"169.254.20.10:53",
 			"169.254.20.10:53",
 		},
-		{"resolver needs internet", "host", false, "169.254.20.10:53", ""},
-		{"resolver on 53 only", "internet", false, "203.0.113.53:80", ""},
+		{"resolver needs internet", []string{"to-host"}, false, "169.254.20.10:53", ""},
+		{"resolver on 53 only", []string{"to-internet"}, false, "203.0.113.53:80", ""},
 		{
 			"loopback resolver via DNS address",
-			"internet:443",
+			[]string{"to-internet --external-port 443"},
 			true,
 			"192.168.127.4:53",
 			"127.0.0.53:53",
 		},
-		{"loopback resolver needs internet", "host", true, "192.168.127.4:53", ""},
-		{"DNS address on 53 only", "internet host", true, "192.168.127.4:80", ""},
-		{"DNS address without a loopback resolver", "internet host", false, "192.168.127.4:53", ""},
-		{"loopback resolver at its own address", "internet host", true, "127.0.0.53:53", ""},
-		{"host address", "internet", false, "198.51.99.2:9998", ""},
-		{"host IPv6 address", "internet", false, "[2600::2]:443", ""},
-		{"host address in 6to4", "internet", false, "[2002:c633:6302::1]:443", ""},
-		{"host address in NAT64", "internet", false, "[64:ff9b::c633:6302]:443", ""},
-		{"metadata server", "internet host", false, "169.254.169.254:80", ""},
-		{"private", "internet host", false, "10.0.0.5:5432", ""},
-		{"shared address space", "internet host", false, "100.64.0.1:443", ""},
-		{"loopback", "internet host", false, "127.0.0.1:80", ""},
-		{"this network", "internet host", false, "0.1.2.3:443", ""},
-		{"documentation", "internet host", false, "192.0.2.2:443", ""},
-		{"benchmarking", "internet host", false, "198.19.255.255:443", ""},
-		{"reserved", "internet host", false, "240.0.0.1:443", ""},
-		{"unique local", "internet host", false, "[fd00::1]:443", ""},
-		{"IPv6 documentation", "internet host", false, "[2001:db8::1]:443", ""},
-		{"IPv6 discard", "internet host", false, "[100::1]:443", ""},
-		{"private, IPv4-mapped", "internet host", false, "[::ffff:10.0.0.5]:443", ""},
-		{"private in NAT64", "internet host", false, "[64:ff9b::a00:5]:443", ""},
-		{"private in 6to4", "internet host", false, "[2002:a00:5::1]:443", ""},
-		{"public IPv6", "internet", false, "[2606:4700::1111]:443", "[2606:4700::1111]:443"},
-		{"public in NAT64", "internet", false, "[64:ff9b::808:808]:443", "[64:ff9b::808:808]:443"},
-		{"public in 6to4", "internet", false, "[2002:808:808::1]:443", "[2002:808:808::1]:443"},
-		{"public, IPv4-mapped", "internet", false, "[::ffff:8.8.8.8]:443", "[::ffff:8.8.8.8]:443"},
+		{"loopback resolver needs internet", []string{"to-host"}, true, "192.168.127.4:53", ""},
+		{
+			"DNS address on 53 only",
+			[]string{"to-internet", "to-host"},
+			true,
+			"192.168.127.4:80",
+			"",
+		},
+		{
+			"DNS address without a loopback resolver",
+			[]string{"to-internet", "to-host"},
+			false,
+			"192.168.127.4:53",
+			"",
+		},
+		{
+			"loopback resolver at its own address",
+			[]string{"to-internet", "to-host"},
+			true,
+			"127.0.0.53:53",
+			"",
+		},
+		{"host address", []string{"to-internet"}, false, "198.51.99.2:9998", ""},
+		{"host IPv6 address", []string{"to-internet"}, false, "[2600::2]:443", ""},
+		{"host address in 6to4", []string{"to-internet"}, false, "[2002:c633:6302::1]:443", ""},
+		{"host address in NAT64", []string{"to-internet"}, false, "[64:ff9b::c633:6302]:443", ""},
+		{"metadata server", []string{"to-internet", "to-host"}, false, "169.254.169.254:80", ""},
+		{"private", []string{"to-internet", "to-host"}, false, "10.0.0.5:5432", ""},
+		{"shared address space", []string{"to-internet", "to-host"}, false, "100.64.0.1:443", ""},
+		{"loopback", []string{"to-internet", "to-host"}, false, "127.0.0.1:80", ""},
+		{"this network", []string{"to-internet", "to-host"}, false, "0.1.2.3:443", ""},
+		{"documentation", []string{"to-internet", "to-host"}, false, "192.0.2.2:443", ""},
+		{"benchmarking", []string{"to-internet", "to-host"}, false, "198.19.255.255:443", ""},
+		{"reserved", []string{"to-internet", "to-host"}, false, "240.0.0.1:443", ""},
+		{"unique local", []string{"to-internet", "to-host"}, false, "[fd00::1]:443", ""},
+		{"IPv6 documentation", []string{"to-internet", "to-host"}, false, "[2001:db8::1]:443", ""},
+		{"IPv6 discard", []string{"to-internet", "to-host"}, false, "[100::1]:443", ""},
+		{
+			"private, IPv4-mapped",
+			[]string{"to-internet", "to-host"},
+			false,
+			"[::ffff:10.0.0.5]:443",
+			"",
+		},
+		{"private in NAT64", []string{"to-internet", "to-host"}, false, "[64:ff9b::a00:5]:443", ""},
+		{"private in 6to4", []string{"to-internet", "to-host"}, false, "[2002:a00:5::1]:443", ""},
+		{
+			"public IPv6",
+			[]string{"to-internet"},
+			false,
+			"[2606:4700::1111]:443",
+			"[2606:4700::1111]:443",
+		},
+		{
+			"public in NAT64",
+			[]string{"to-internet"},
+			false,
+			"[64:ff9b::808:808]:443",
+			"[64:ff9b::808:808]:443",
+		},
+		{
+			"public in 6to4",
+			[]string{"to-internet"},
+			false,
+			"[2002:808:808::1]:443",
+			"[2002:808:808::1]:443",
+		},
+		{
+			"public, IPv4-mapped",
+			[]string{"to-internet"},
+			false,
+			"[::ffff:8.8.8.8]:443",
+			"[::ffff:8.8.8.8]:443",
+		},
 	}
 
 	for _, test := range tests {
-		p := policy(t, strings.Fields(test.routes), test.loopbackResolver)
+		p := policy(t, test.routes, test.loopbackResolver)
 
 		got, err := p.Target(netip.MustParseAddrPort(test.destination))
 
@@ -124,7 +196,7 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) Policy {
 	}
 
 	for _, s := range routes {
-		route, err := api.ParseOutboundRoute(s)
+		route, err := api.ParseRoute(strings.Fields(s))
 		if err != nil {
 			t.Fatal(err)
 		}
