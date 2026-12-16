@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package cmd
 
@@ -128,7 +128,12 @@ them; TCP ports containers publish on a wildcard or loopback address, or with -P
 --external-ip instead and reach localhost inside; publishing on another address, --network host,
 another container's network and swarm services are refused. A namespace has at most one route to
 Docker, and locks its --external-ip while it uses it. Ports of its running containers stay
-forwarded across restarts of the containers and of the daemon.`,
+forwarded across restarts of the containers and of the daemon.
+
+On macOS, a library each command loads keeps the routes, not the kernel: they keep namespaces'
+ports apart, but don't limit what commands reach, and a program that doesn't load the library,
+such as one under /usr/bin, isn't held to them. --blocked-domain and to-docker aren't supported
+there.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web to-internet
