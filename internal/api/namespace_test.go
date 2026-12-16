@@ -1,27 +1,36 @@
 package api
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-// Any name is valid unless it's empty or has a control character.
 func TestValidateName(t *testing.T) {
-	tests := map[string]bool{
-		"web":      true,
-		"my app":   true,
-		"pr:123":   true,
-		"café":     true,
-		"../x":     true,
-		"-x":       true,
-		"x.exec":   true,
-		"":         false,
-		"a\nb":     false,
-		"a\tb":     false,
-		"a\x00b":   false,
-		"a\u0085b": false,
+	tests := []struct {
+		name  string
+		input string
+		valid bool
+	}{
+		{"word", "web", true},
+		{"punctuation", "pr-123.web_2", true},
+		{"starts with a digit", "1web", true},
+		{"longest", strings.Repeat("a", 63), true},
+		{"empty", "", false},
+		{"too long", strings.Repeat("a", 64), false},
+		{"space", "my app", false},
+		{"slash", "a/b", false},
+		{"dot dot", "..", false},
+		{"starts with a dot", ".web", false},
+		{"starts with a dash", "-x", false},
+		{"not ASCII", "café", false},
+		{"control character", "a\nb", false},
 	}
 
-	for name, valid := range tests {
-		if err := ValidateName(name); (err == nil) != valid {
-			t.Errorf("ValidateName(%q) = %v, want valid: %v", name, err, valid)
-		}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if err := ValidateName(test.input); (err == nil) != test.valid {
+				t.Errorf("ValidateName(%q) = %v, want valid: %v", test.input, err, test.valid)
+			}
+		})
 	}
 }

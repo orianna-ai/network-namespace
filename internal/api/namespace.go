@@ -3,10 +3,8 @@
 package api
 
 import (
-	"errors"
 	"fmt"
-	"strings"
-	"unicode"
+	"regexp"
 )
 
 // Namespace is a network namespace.
@@ -21,15 +19,18 @@ type Namespace struct {
 	Status *NamespaceStatus `json:"status,omitempty"`
 }
 
-// ValidateName reports whether `name` can name a namespace: any string that isn't empty and has
-// no control characters.
-func ValidateName(name string) error {
-	if name == "" {
-		return errors.New("a name can't be empty")
-	}
+// validName matches a name: a letter or digit, then up to 62 letters, digits, '.', '_' and '-'.
+var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
 
-	if strings.ContainsFunc(name, unicode.IsControl) {
-		return fmt.Errorf("%q isn't a name: a name can't have control characters", name)
+// ValidateName reports whether `name` can name a namespace. A name is also its folder's name, so
+// it can't hold a '/' or start with '.'.
+func ValidateName(name string) error {
+	if !validName.MatchString(name) {
+		return fmt.Errorf(
+			"%q isn't a name: use up to 63 letters, digits, '.', '_' and '-', "+
+				"starting with a letter or digit",
+			name,
+		)
 	}
 
 	return nil

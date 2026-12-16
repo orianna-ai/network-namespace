@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -244,7 +243,6 @@ func notRunning(name string, err error) error {
 
 // Lock takes the namespace's lock, waiting for it if it's taken, and returns the function that
 // lets it go. create holds it while it checks whether the namespace is running and starts it.
-// It writes the namespace's name in its directory, which list reads.
 func Lock(dir, name string) (func(), error) {
 	lock, err := namespaceLock(dir, name)
 	if err != nil {
@@ -253,11 +251,6 @@ func Lock(dir, name string) (func(), error) {
 
 	if err := lock.Lock(); err != nil {
 		return nil, fmt.Errorf("lock %s: %w", lock.Path(), err)
-	}
-
-	if err := os.WriteFile(paths.NameFile(paths.Dir(dir, name)), []byte(name), 0o600); err != nil {
-		lock.Close()
-		return nil, err
 	}
 
 	return func() { lock.Close() }, nil
@@ -308,19 +301,13 @@ func List(dir string) ([]Listed, error) {
 			continue
 		}
 
-		folder := filepath.Join(dir, entry.Name())
-
-		data, err := os.ReadFile(paths.NameFile(folder))
-		if err != nil {
+		name := entry.Name()
+		if api.ValidateName(name) != nil {
 			continue
 		}
 
-		name := string(data)
-		if api.ValidateName(name) != nil || paths.Dir(dir, name) != folder {
-			continue
-		}
-
-		if _, err := os.Lstat(paths.APISocket(folder)); errors.Is(err, os.ErrNotExist) {
+		socket := paths.APISocket(paths.Dir(dir, name))
+		if _, err := os.Lstat(socket); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 
