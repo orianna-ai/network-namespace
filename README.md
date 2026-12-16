@@ -200,6 +200,10 @@ to 65520.
 `external_address`, except that:
 
 - Containers created inside are labelled `network-namespace.name=NAME`.
+- `exec` sets `COMPOSE_PROJECT_NAME` to the namespace's name, unless it's set, so two namespaces
+  that run Compose in directories of the same name, or with the same `name:`, each get their own
+  containers. `docker compose -p`, `container_name:` and `docker run --name` still name containers
+  for every namespace, and a name one namespace uses fails in another.
 - TCP ports they publish on a wildcard or loopback address, or with `-P`, are published on
   `external_ip` instead, and reach `localhost` inside. So two namespaces with different
   `external_ip`s can each run a container on port 5432. UDP ports are published on `external_ip`

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
@@ -88,6 +89,45 @@ func TestListeningPorts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := listeningPorts(listeners, test.dockerPort); !slices.Equal(got, test.want) {
 				t.Errorf("listeningPorts = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// TestEnvComposeProjectName checks that with a route to Docker, commands inside get a Compose
+// project of the namespace's own, unless they set one, so that two namespaces running Compose in
+// directories of the same name don't share containers.
+func TestEnvComposeProjectName(t *testing.T) {
+	tests := []struct {
+		name       string
+		env        []string
+		dockerPort uint16
+		want       string
+	}{
+		{name: "route-to-docker", dockerPort: 2375, want: "pr-1-web"},
+		{
+			name:       "set-by-the-caller",
+			env:        []string{"COMPOSE_PROJECT_NAME=mine"},
+			dockerPort: 2375,
+			want:       "mine",
+		},
+		{name: "no-route-to-docker", dockerPort: 0, want: ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			d := &Daemon{name: "PR-1.web"}
+
+			var got string
+
+			for _, kv := range d.env(test.env, test.dockerPort) {
+				if value, ok := strings.CutPrefix(kv, "COMPOSE_PROJECT_NAME="); ok {
+					got = value
+				}
+			}
+
+			if got != test.want {
+				t.Errorf("COMPOSE_PROJECT_NAME = %q, want %q", got, test.want)
 			}
 		})
 	}
