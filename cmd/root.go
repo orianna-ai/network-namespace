@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package cmd is network-namespace's command line.
 package cmd
 

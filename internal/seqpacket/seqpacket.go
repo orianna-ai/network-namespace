@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package seqpacket sends JSON messages, each with any file descriptors it carries, over Unix
 // SOCK_SEQPACKET sockets.
 package seqpacket

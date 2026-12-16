@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package client starts namespaces, calls a running namespace's API, and lists the namespaces
 // running.
 package client

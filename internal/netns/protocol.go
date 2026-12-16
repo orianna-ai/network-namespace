@@ -1,3 +1,5 @@
+//go:build linux
+
 package netns
 
 import "golang.org/x/sys/unix"
