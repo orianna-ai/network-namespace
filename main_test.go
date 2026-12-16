@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
 	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
@@ -1095,6 +1096,195 @@ func dockerRoute(t *testing.T, c cli, name string) api.ToDocker {
 	return api.ToDocker{}
 }
 
+// TestManyPreviewsOnOneHost runs the preview service's sequence for three previews of one
+// repository on one host: create each with a route from its host port and to the host's build
+// cache, boot it on the same ports as the others, find it listening, restart one under the same
+// name, and delete them all.
+func TestManyPreviewsOnOneHost(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+
+	buildCache := strconv.Itoa(listenOnHost(t, "host"))
+	ports := map[string]int{}
+
+	start := func(name string) {
+		spec := fmt.Sprintf(
+			`{"routes":[{"from_host":{"internal_port":%[1]d,"external_port":%[1]d}},`+
+				`{"to_host":{"internal_port":%[2]s}}]}`,
+			ports[name], buildCache,
+		)
+		createFrom(t, c, name, spec)
+		c.start("exec", name, "--", "python3", "-c", boot, name, strconv.Itoa(ports[name]), "9999")
+		waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", ports[name]), name)
+	}
+
+	for _, name := range []string{"preview-1", "preview-2", "preview-3"} {
+		ports[name] = freePort(t)
+		start(name)
+
+		if _, code := c.run("exec", name, "--", "python3", "-c", probe, buildCache); code != 0 {
+			t.Errorf("%s didn't reach the host's build cache", name)
+		}
+
+		waitListening(t, c, name, ports[name], 9999)
+	}
+
+	if _, code := c.run("delete", "preview-1"); code != 0 {
+		t.Fatal("delete preview-1 failed")
+	}
+
+	start("preview-1")
+
+	if _, code := c.run("delete", "preview-1", "preview-2", "preview-3"); code != 0 {
+		t.Fatal("delete failed")
+	}
+
+	for name, port := range ports {
+		if _, err := get(fmt.Sprintf("http://127.0.0.1:%d", port)); err == nil {
+			t.Errorf("%s still answers after delete", name)
+		}
+	}
+}
+
+// TestManyPreviewsOnOneHostWithCompose runs two previews of one repository whose boots run the
+// same Compose file, from directories of the same name, publishing the same port: each reaches its
+// own container on localhost, and delete removes them.
+func TestManyPreviewsOnOneHostWithCompose(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "docker", "python3")
+
+	if out, err := exec.Command("docker", "compose", "version").CombinedOutput(); err != nil {
+		t.Skipf("needs Docker Compose: %v: %s", err, out)
+	}
+
+	names := []string{"compose-1", "compose-2"}
+
+	for _, name := range names {
+		dir := composeApp(t, name)
+
+		createFrom(t, c, name, `{"routes":[{"to_docker":{}}]}`)
+
+		up := c.command("exec", name, "--", "docker", "compose", "up", "-d", "--wait")
+		up.Dir = dir
+
+		if out, err := up.CombinedOutput(); err != nil {
+			t.Fatalf("%s: compose up: %v: %s", name, err, out)
+		}
+	}
+
+	for _, name := range names {
+		out, code := c.run("exec", name, "--", "python3", "-c", fetch, "http://127.0.0.1:5432/")
+		if code != 0 || strings.TrimSpace(out) != name {
+			t.Errorf("%s: localhost:5432 answered %q, want its own container", name, out)
+		}
+	}
+
+	if _, code := c.run(append([]string{"delete"}, names...)...); code != 0 {
+		t.Fatal("delete failed")
+	}
+
+	for _, name := range names {
+		label := "label=" + dockerproxy.Label + "=" + name
+
+		out, _ := exec.Command("docker", "ps", "-aq", "--filter", label).Output()
+		if len(strings.TrimSpace(string(out))) > 0 {
+			t.Errorf("%s's containers outlived it", name)
+		}
+	}
+}
+
+// composeApp writes a Compose project to a directory called app, of its own, whose one service
+// publishes port 5432 and answers with `reply`, and returns the directory.
+func composeApp(t *testing.T, reply string) string {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), "app")
+
+	files := map[string]string{
+		"compose.yaml": "services:\n  web:\n    image: busybox:1.36\n" +
+			"    command: httpd -f -p 80 -h /www\n" +
+			"    ports: [\"5432:80\"]\n    volumes: [\"./www:/www:ro\"]\n",
+		"www/index.html": reply + "\n",
+	}
+
+	for path, content := range files {
+		path = filepath.Join(dir, path)
+
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return dir
+}
+
+// TestManyBootsInOneSandbox runs the sequence for several stacks in one sandbox, one per phone:
+// boot each on the same ports, find the ports it opened, one of them late, and expose each stack
+// on a loopback address of its own at the same port numbers, where a device host's forward reaches
+// it.
+func TestManyBootsInOneSandbox(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+
+	stackPorts := []int{3000, 8081, 9999}
+
+	for i, name := range []string{"phone-1", "phone-2", "phone-3"} {
+		c.namespace(name)
+		c.start("exec", name, "--", "python3", "-c", boot, name, "3000", "8081", "9999@1")
+
+		waitListening(t, c, name, stackPorts...)
+
+		ip := fmt.Sprintf("127.0.0.%d", 11+i)
+		for _, port := range stackPorts {
+			route := fmt.Sprintf("from-host --internal-port %d --external-port %d --external-ip %s",
+				port, port, ip)
+			if _, code := c.route(name, route); code != 0 {
+				t.Fatalf("%s: route %s failed", name, route)
+			}
+		}
+
+		for _, port := range stackPorts {
+			waitFor(t, fmt.Sprintf("http://%s:%d", ip, port), name)
+		}
+	}
+}
+
+// createFrom creates the namespace `name` from `spec`, the namespace as JSON, and deletes it when
+// the test ends.
+func createFrom(t *testing.T, c cli, name, spec string) {
+	t.Helper()
+
+	create := c.command("create", name, "-f", "-")
+	create.Stdin = strings.NewReader(spec)
+
+	if out, err := create.CombinedOutput(); err != nil {
+		t.Fatalf("create %s: %v: %s", name, err, out)
+	}
+
+	t.Cleanup(func() { _ = c.command("delete", name).Run() })
+}
+
+// waitListening waits until the namespace `name` shows each of `ports` in listening_ports.
+func waitListening(t *testing.T, c cli, name string, ports ...int) {
+	t.Helper()
+
+	listening := func() bool {
+		out, _ := c.run("get", name)
+		got := listeningPorts(t, out)
+
+		return !slices.ContainsFunc(ports, func(p int) bool { return !slices.Contains(got, p) })
+	}
+
+	if !eventually(listening, 10*time.Second) {
+		out, _ := c.run("get", name)
+		t.Fatalf("%s listens on %v, want %v", name, listeningPorts(t, out), ports)
+	}
+}
+
 // TestExecNotRunning checks that exec exits 125 when it fails itself, as when the namespace isn't
 // running.
 func TestExecNotRunning(t *testing.T) {
@@ -1429,6 +1619,31 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.end_headers(); self.wfile.write(sys.argv[1].encode())
     def log_message(self, *args): pass
 socketserver.TCPServer(("127.0.0.1", 3000), H).serve_forever()
+`
+
+// boot is a Python program that stands in for a boot: it answers every GET with its first argument
+// on each port it's given after that, on every address, a port given as PORT@SECONDS only after
+// that long.
+const boot = `
+import http.server, socketserver, sys, threading, time
+reply = sys.argv[1].encode()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(reply)
+    def log_message(self, *args): pass
+def serve(port, delay):
+    time.sleep(delay)
+    socketserver.TCPServer(("0.0.0.0", port), H).serve_forever()
+for spec in sys.argv[2:]:
+    port, _, delay = spec.partition("@")
+    threading.Thread(target=serve, args=(int(port), float(delay or 0)), daemon=True).start()
+threading.Event().wait()
+`
+
+// fetch is a Python program that prints what GET on the URL in its first argument answers.
+const fetch = `
+import sys, urllib.request
+print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())
 `
 
 // stuck is a Python program that listens on 127.0.0.1:3000 and never accepts.
