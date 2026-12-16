@@ -290,15 +290,7 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 			return nil, response{}, err
 		}
 
-		var result response
-		for _, l := range listeners {
-			result.Listeners = append(
-				result.Listeners,
-				listener{Address: l.Address.String(), Port: l.Port},
-			)
-		}
-
-		return nil, result, nil
+		return nil, response{Listeners: listeners}, nil
 
 	case opFallback:
 		return nil, response{}, h.setFallback(r.Enable)

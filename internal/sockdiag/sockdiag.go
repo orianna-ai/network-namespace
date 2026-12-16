@@ -27,13 +27,22 @@ const (
 // maxDumpAttempts is how many times a dump interrupted by a change to the sockets is tried.
 const maxDumpAttempts = 5
 
+// localhost is 127.0.0.1, where the localhost fallback sends connections inside.
+var localhost = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+
 // Listener is a listening TCP socket.
 type Listener struct {
 	// Address is the address the socket listens on.
-	Address netip.Addr
+	Address netip.Addr `json:"address"`
 
 	// Port is the port the socket listens on.
-	Port uint16
+	Port uint16 `json:"port"`
+}
+
+// AcceptsLocalhost reports whether the socket accepts connections to 127.0.0.1 on its port: it
+// listens there or on a wildcard address.
+func (l Listener) AcceptsLocalhost() bool {
+	return l.Address.IsUnspecified() || l.Address == localhost
 }
 
 // Listeners lists the listening TCP sockets in the caller's network namespace. It asks the kernel's

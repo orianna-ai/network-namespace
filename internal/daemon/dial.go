@@ -10,7 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
 
@@ -64,7 +63,6 @@ func (d *Daemon) listeningInside(port uint16) bool {
 	}
 
 	return slices.ContainsFunc(listeners, func(l sockdiag.Listener) bool {
-		return l.Port == port &&
-			(l.Address.IsUnspecified() || l.Address == api.Localhost)
+		return l.Port == port && l.AcceptsLocalhost()
 	})
 }

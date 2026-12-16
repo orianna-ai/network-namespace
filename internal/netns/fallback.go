@@ -16,7 +16,6 @@ import (
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 
-	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
 
@@ -263,7 +262,7 @@ func (f *fallback) sync() error {
 	listening := map[uint16]bool{}
 
 	for _, l := range listeners {
-		if l.Address.IsUnspecified() || l.Address == api.Localhost {
+		if l.AcceptsLocalhost() {
 			listening[l.Port] = true
 		}
 	}
