@@ -283,6 +283,36 @@ func TestRouteToHost(t *testing.T) {
 	}
 }
 
+// TestToHostWithReadOnlySysctls checks that a route to the host reaches the host's localhost
+// where /proc/sys is read-only, as it is in a Kubernetes pod.
+func TestToHostWithReadOnlySysctls(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3", "unshare")
+
+	hostPort := fmt.Sprint(listenOnHost(t, "host"))
+
+	readOnly := `mount --bind /proc/sys /proc/sys &&
+		mount -o remount,bind,ro /proc/sys &&
+		exec "$@"`
+	create := exec.Command("unshare", "--user", "--map-root-user", "--mount", "--",
+		"sh", "-c", readOnly, "sh", c.bin, "create", "pod")
+	create.Env = c.env
+
+	if out, err := create.CombinedOutput(); err != nil {
+		t.Skipf("can't make /proc/sys read-only here: %v: %s", err, out)
+	}
+
+	t.Cleanup(func() { c.run("delete", "pod") })
+
+	if _, code := c.route("pod", "to-host"); code != 0 {
+		t.Fatal("couldn't add a route to the host")
+	}
+
+	if _, code := c.run("exec", "pod", "--", "python3", "-c", probe, hostPort); code != 0 {
+		t.Error("didn't reach the host's localhost with a route to it")
+	}
+}
+
 // TestExitCodeAndCleanup checks that exec exits with its command's exit code, and processes the
 // command left behind end when the namespace is deleted.
 func TestExitCodeAndCleanup(t *testing.T) {
