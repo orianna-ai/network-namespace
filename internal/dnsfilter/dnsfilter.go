@@ -8,6 +8,9 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
+// Port is the port DNS queries go to.
+const Port = 53
+
 // Normalize is `name` as names are compared: in lower case, without a trailing dot.
 func Normalize(name string) string {
 	return strings.TrimSuffix(strings.ToLower(name), ".")
