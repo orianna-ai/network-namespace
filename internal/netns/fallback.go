@@ -253,7 +253,7 @@ func ifname(name string) []byte {
 // sync puts the ports listening inside on 127.0.0.1 or a wildcard address in the set, and takes
 // out the ones that stopped.
 func (f *fallback) sync() error {
-	listeners, err := sockdiag.Sockets()
+	listeners, err := sockdiag.Listeners()
 	if err != nil {
 		return err
 	}
