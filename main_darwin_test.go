@@ -151,7 +151,7 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 				c.create(name, "from-host", "--internal-port", "3000", "--external-port",
 					fmt.Sprint(port))
 				c.start(dir, append([]string{"exec", name, "--"}, s.command(t, dir)...)...)
-				waitFor(t, fmt.Sprintf("http://127.0.0.1:%d%s", port, s.path), name)
+				c.waitFor(fmt.Sprintf("http://127.0.0.1:%d%s", port, s.path), name)
 			}
 
 			if got, err := httpGet("http://127.0.0.1:3000" + s.path); err == nil {
@@ -256,7 +256,7 @@ func TestProtectedProgramsRunWithoutShim(t *testing.T) {
 	port := freePort(t)
 	c.create("sip", "from-host", "--internal-port", "3000", "--external-port", fmt.Sprint(port))
 	c.start(filesFor(t, "sip"), "exec", "sip", "--", "python3", "-m", "http.server", "3000")
-	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "sip")
+	c.waitFor(fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "sip")
 
 	tests := []struct {
 		name    string
@@ -379,7 +379,7 @@ func TestDeleteEndsCommands(t *testing.T) {
 	dir := filesFor(t, "end")
 	server := c.start(dir, "exec", "end", "--", "sh", "-c", "python3 -m http.server 3000")
 
-	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "end")
+	c.waitFor(fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "end")
 
 	c.mustRun("delete", "end")
 
@@ -402,7 +402,7 @@ func TestGetListeningPorts(t *testing.T) {
 	port := freePort(t)
 	c.create("ports", "from-host", "--internal-port", "3000", "--external-port", fmt.Sprint(port))
 	c.start(filesFor(t, "ports"), "exec", "ports", "--", "python3", "-m", "http.server", "3000")
-	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "ports")
+	c.waitFor(fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "ports")
 
 	out := c.mustRun("get", "ports")
 
@@ -739,9 +739,10 @@ func httpGet(url string) (string, error) {
 	return string(out), err
 }
 
-// waitFor fails the test unless `url` answers with `want` within 20 seconds.
-func waitFor(t *testing.T, url, want string) {
-	t.Helper()
+// waitFor fails the test unless `url` answers with `want` within 20 seconds, and then logs what
+// listens, and the namespaces' logs.
+func (c cli) waitFor(url, want string) {
+	c.t.Helper()
 
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); {
 		if got, _ := httpGet(url); got == want {
@@ -752,5 +753,14 @@ func waitFor(t *testing.T, url, want string) {
 	}
 
 	got, err := httpGet(url)
-	t.Fatalf("GET %s = %q, %v; want %q", url, got, err, want)
+	listening, _ := exec.Command("lsof", "-nP", "-iTCP", "-sTCP:LISTEN").CombinedOutput()
+	verbose, _ := exec.Command("curl", "-sv", "-m", "2", url).CombinedOutput()
+	logs, _ := filepath.Glob(filepath.Join(c.home, ".network-namespace", "namespace", "*", "log"))
+
+	for _, log := range logs {
+		data, _ := os.ReadFile(log)
+		c.t.Logf("%s:\n%s", log, data)
+	}
+
+	c.t.Fatalf("GET %s = %q, %v; want %q\n%s\n%s", url, got, err, want, verbose, listening)
 }

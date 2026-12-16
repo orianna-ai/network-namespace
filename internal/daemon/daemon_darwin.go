@@ -75,7 +75,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 		return nil, err
 	}
 
-	loopbackIP, lock, err := loopback.Reserve(root)
+	loopbackIP, lock, err := loopback.Reserve()
 	if err != nil {
 		return nil, err
 	}

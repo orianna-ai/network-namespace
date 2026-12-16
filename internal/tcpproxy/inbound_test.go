@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -103,18 +104,28 @@ func TestFailedSetKeepsMovedPort(t *testing.T) {
 
 	expectReaches(t, at("127.0.0.1", port), "3000")
 
-	other := listenOn(t, at("127.0.0.2", port))
-
-	if _, err := f.Set([]api.FromHost{moved}); err == nil {
-		t.Fatal("moving onto a taken port succeeded")
+	if runtime.GOOS == "linux" {
+		expectMoveRefused(t, f, moved, port)
 	}
-
-	expectReaches(t, at("127.0.0.1", port), "3000")
-
-	other.Close()
 
 	if _, err := f.Set([]api.FromHost{moved}); err != nil {
 		t.Fatalf("moving once the port is free: %v", err)
+	}
+
+	expectReaches(t, at("127.0.0.1", port), "3000")
+}
+
+// expectMoveRefused checks that `moved`, a route on every address, can't listen while another
+// address has its port, and that the route it would move keeps listening. macOS lets a listener
+// on every address share a port with one on a single address, so this holds only on Linux.
+func expectMoveRefused(t *testing.T, f *Inbound, moved api.FromHost, port uint16) {
+	t.Helper()
+
+	other := listenOn(t, at("127.0.0.2", port))
+	defer other.Close()
+
+	if _, err := f.Set([]api.FromHost{moved}); err == nil {
+		t.Fatal("moving onto a taken port succeeded")
 	}
 
 	expectReaches(t, at("127.0.0.1", port), "3000")

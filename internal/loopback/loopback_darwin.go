@@ -8,12 +8,11 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/gofrs/flock"
 	"golang.org/x/sys/unix"
-
-	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
 // localhost is the host's own loopback address, which no namespace takes.
@@ -52,16 +51,20 @@ func Aliases() ([]netip.Addr, error) {
 	return aliases, nil
 }
 
-// Reserve takes the first loopback alias no other namespace in `root` holds, and returns it with
-// the lock that holds it, which the namespace keeps until it ends.
-func Reserve(root string) (netip.Addr, *flock.Flock, error) {
+// lockDir holds a lock for each alias a namespace holds. It's the machine's, not a home folder's,
+// as every user's namespaces share lo0.
+const lockDir = "/tmp/network-namespace/loopback-ip-locks"
+
+// Reserve takes the first loopback alias no other namespace holds, and returns it with the lock
+// that holds it, which the namespace keeps until it ends.
+func Reserve() (netip.Addr, *flock.Flock, error) {
 	aliases, err := Aliases()
 	if err != nil {
 		return netip.Addr{}, nil, err
 	}
 
 	for _, ip := range aliases {
-		lock, err := tryLock(root, ip)
+		lock, err := tryLock(ip)
 		if err != nil {
 			return netip.Addr{}, nil, err
 		}
@@ -80,13 +83,13 @@ func Reserve(root string) (netip.Addr, *flock.Flock, error) {
 	)
 }
 
-// tryLock locks `ip` for a namespace in `root`, or returns nil if another holds it.
-func tryLock(root string, ip netip.Addr) (*flock.Flock, error) {
-	if err := os.MkdirAll(paths.IPDir(root, ip.String()), 0o700); err != nil {
+// tryLock locks `ip` for a namespace, or returns nil if another holds it.
+func tryLock(ip netip.Addr) (*flock.Flock, error) {
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
 		return nil, err
 	}
 
-	lock := flock.New(paths.IPLock(root, ip.String()))
+	lock := flock.New(filepath.Join(lockDir, ip.String()+".lock"))
 
 	locked, err := lock.TryLock()
 	if err != nil {
