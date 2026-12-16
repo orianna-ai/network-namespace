@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -344,4 +346,48 @@ func TestUDPFlowIdle(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestStartFailure checks that Start, failing once the stack has its NIC, returns an error and
+// leaves none of gVisor's goroutines behind: a gateway on the broadcast address can't be enabled.
+func TestStartFailure(t *testing.T) {
+	before := gvisorGoroutines()
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tap := os.NewFile(uintptr(fds[0]), "tap")
+
+	t.Cleanup(func() {
+		tap.Close()
+		unix.Close(fds[1])
+	})
+
+	options := Options{Gateway: netip.MustParsePrefix("255.255.255.255/32"), MTU: 1500}
+
+	if s, err := Start(tap, options); err == nil {
+		s.Close()
+		t.Fatal("Start succeeded with a gateway on the broadcast address")
+	}
+
+	deadline := time.Now().Add(time.Second)
+	for gvisorGoroutines() > before && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if after := gvisorGoroutines(); after > before {
+		t.Errorf("%d of gVisor's goroutines outlived Start, want 0", after-before)
+	}
+}
+
+// gvisorGoroutines counts the goroutines running gVisor's code.
+func gvisorGoroutines() int {
+	buffer := make([]byte, 1<<20)
+	goroutines := strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n")
+
+	return len(slices.DeleteFunc(goroutines, func(goroutine string) bool {
+		return !strings.Contains(goroutine, "gvisor.dev/gvisor/pkg/tcpip/")
+	}))
 }
