@@ -73,7 +73,7 @@ picked matches that port too. It's an error if no route matches.`,
 		if routeRemove {
 			namespace, err = c.RemoveRoutes(route)
 		} else {
-			namespace, err = c.Add(api.Config{Routes: []api.Route{route}})
+			namespace, err = c.Add(api.NamespaceSpec{Routes: []api.Route{route}})
 		}
 
 		if err != nil {

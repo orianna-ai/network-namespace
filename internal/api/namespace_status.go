@@ -1,7 +1,7 @@
 package api
 
-// Status is what a running namespace is.
-type Status struct {
+// NamespaceStatus is what a running namespace is.
+type NamespaceStatus struct {
 	// Pid is the namespace's pid 1, in the host's pid namespace.
 	Pid int `json:"pid"`
 
@@ -11,7 +11,7 @@ type Status struct {
 	// Gateway is the address commands inside reach the host at.
 	Gateway string `json:"gateway"`
 
-	// Routes are the config's routes as they are, with the host ports routes into the namespace
+	// Routes are the spec's routes as they are, with the host ports routes into the namespace
 	// listen on.
 	Routes []Route `json:"routes"`
 

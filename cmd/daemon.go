@@ -15,7 +15,7 @@ import (
 )
 
 // daemonCommand is the hidden command configure runs in the background: the namespace's daemon,
-// which reads its config as JSON on stdin and says on its status pipe whether it started.
+// which reads its spec as JSON on stdin and says on its status pipe whether it started.
 const daemonCommand = "__daemon"
 
 var daemonCmd = &cobra.Command{
@@ -64,15 +64,15 @@ func statusPipe() *os.File {
 	return os.NewFile(statusFD, "status")
 }
 
-// startDaemon starts the namespace `name` as the config on stdin describes, and serves its API. The
-// config comes on stdin, as it can be too long for an argument.
+// startDaemon starts the namespace `name` as the spec on stdin describes, and serves its API. The
+// spec comes on stdin, as it can be too long for an argument.
 func startDaemon(name string) (func(), *daemon.Daemon, error) {
-	var config api.Config
-	if err := api.Decode(os.Stdin, &config); err != nil {
-		return nil, nil, fmt.Errorf("read the config: %w", err)
+	var spec api.NamespaceSpec
+	if err := api.Decode(os.Stdin, &spec); err != nil {
+		return nil, nil, fmt.Errorf("read the spec: %w", err)
 	}
 
-	d, err := daemon.Start(namespacesDir, name, config)
+	d, err := daemon.Start(namespacesDir, name, spec)
 	if err != nil {
 		return nil, nil, err
 	}

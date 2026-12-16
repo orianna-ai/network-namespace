@@ -54,7 +54,7 @@ routes to it.`,
 			return err
 		}
 
-		var config api.Config
+		var spec api.NamespaceSpec
 
 		if configureFile != "" {
 			namespace, err := readNamespace(configureFile)
@@ -66,18 +66,18 @@ routes to it.`,
 				return fmt.Errorf("%s describes %s, not %s", configureFile, namespace.Name, name)
 			}
 
-			config = namespace.Config
+			spec = namespace.NamespaceSpec
 		}
 
-		config = config.WithoutDuplicates()
-		config.Subnet = cmp.Or(configureSubnet, config.Subnet)
-		config.MTU = cmp.Or(configureMTU, config.MTU)
+		spec = spec.WithoutDuplicates()
+		spec.Subnet = cmp.Or(configureSubnet, spec.Subnet)
+		spec.MTU = cmp.Or(configureMTU, spec.MTU)
 
-		if err := config.WithDefaults().Validate(); err != nil {
+		if err := spec.WithDefaults().Validate(); err != nil {
 			return err
 		}
 
-		namespace, err := updateOrStart(name, config)
+		namespace, err := updateOrStart(name, spec)
 		if err != nil {
 			return err
 		}
@@ -86,12 +86,12 @@ routes to it.`,
 	},
 }
 
-// updateOrStart changes the running namespace `name` to `config`, adding its routes or, with
+// updateOrStart changes the running namespace `name` to `spec`, adding its routes or, with
 // --overwrite, replacing them, or starts the namespace if it isn't running. It holds the
 // namespace's lock while it checks again and starts it, so when another configure is starting it,
 // this one waits, then adds to it.
-func updateOrStart(name string, config api.Config) (api.Namespace, error) {
-	namespace, err := update(name, config)
+func updateOrStart(name string, spec api.NamespaceSpec) (api.Namespace, error) {
+	namespace, err := update(name, spec)
 	if !errors.Is(err, client.ErrNotRunning) {
 		return namespace, err
 	}
@@ -102,28 +102,28 @@ func updateOrStart(name string, config api.Config) (api.Namespace, error) {
 	}
 	defer unlock()
 
-	namespace, err = update(name, config)
+	namespace, err = update(name, spec)
 	if !errors.Is(err, client.ErrNotRunning) {
 		return namespace, err
 	}
 
-	return start(name, config)
+	return start(name, spec)
 }
 
-// update adds `config`'s routes to the running namespace `name`, or, with --overwrite, replaces its
+// update adds `spec`'s routes to the running namespace `name`, or, with --overwrite, replaces its
 // routes with them.
-func update(name string, config api.Config) (api.Namespace, error) {
+func update(name string, spec api.NamespaceSpec) (api.Namespace, error) {
 	c := client.New(namespacesDir, name)
 	if configureOverwrite {
-		return c.Update(config)
+		return c.Update(spec)
 	}
 
-	return c.Add(config)
+	return c.Add(spec)
 }
 
-// start starts the namespace `name` as `config` describes, in a daemon in the background, and waits
+// start starts the namespace `name` as `spec` describes, in a daemon in the background, and waits
 // until it's serving. The caller holds the namespace's lock.
-func start(name string, config api.Config) (api.Namespace, error) {
+func start(name string, spec api.NamespaceSpec) (api.Namespace, error) {
 	logPath := api.LogPath(namespacesDir, name)
 
 	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -146,7 +146,7 @@ func start(name string, config api.Config) (api.Namespace, error) {
 		return api.Namespace{}, err
 	}
 
-	configJSON, err := json.Marshal(config)
+	specJSON, err := json.Marshal(spec)
 	if err != nil {
 		return api.Namespace{}, err
 	}
@@ -163,7 +163,7 @@ func start(name string, config api.Config) (api.Namespace, error) {
 	defer statusReader.Close()
 
 	process := exec.Command(self, daemonCommand, "--", name)
-	process.Stdin = bytes.NewReader(configJSON)
+	process.Stdin = bytes.NewReader(specJSON)
 	process.Stdout, process.Stderr = logFile, logFile
 	process.ExtraFiles = []*os.File{statusWriter}
 	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

@@ -9,8 +9,8 @@ import (
 	"slices"
 )
 
-// Config is what a namespace should be.
-type Config struct {
+// NamespaceSpec is what a namespace should be.
+type NamespaceSpec struct {
 	// Routes are the connections allowed into and out of the namespace. With none, nothing reaches
 	// commands inside, and they reach nothing outside.
 	Routes []Route `json:"routes"`
@@ -29,7 +29,7 @@ type Config struct {
 	MTU int `json:"mtu,omitempty"`
 }
 
-// Defaults and limits for a config's fixed fields.
+// Defaults and limits for a spec's fixed fields.
 const (
 	DefaultSubnet                = "192.168.127.0/24"
 	DefaultMTU                   = 65520
@@ -39,8 +39,8 @@ const (
 	DefaultDockerInternalPort    = 2375
 )
 
-// WithDefaults fills in the config's empty fields that have defaults.
-func (s Config) WithDefaults() Config {
+// WithDefaults fills in the spec's empty fields that have defaults.
+func (s NamespaceSpec) WithDefaults() NamespaceSpec {
 	if s.Subnet == "" {
 		s.Subnet = DefaultSubnet
 	}
@@ -66,8 +66,8 @@ func (s Config) WithDefaults() Config {
 	return s
 }
 
-// Validate reports what's wrong with the config, if anything.
-func (s Config) Validate() error {
+// Validate reports what's wrong with the spec, if anything.
+func (s NamespaceSpec) Validate() error {
 	var errs []error
 
 	dockers := 0
@@ -131,7 +131,7 @@ func validSubnet(s string) bool {
 }
 
 // WithoutDuplicates leaves out routes that are the same as one before them.
-func (s Config) WithoutDuplicates() Config {
+func (s NamespaceSpec) WithoutDuplicates() NamespaceSpec {
 	routes := []Route{}
 
 	for _, route := range s.Routes {
@@ -145,15 +145,15 @@ func (s Config) WithoutDuplicates() Config {
 	return s
 }
 
-// HasRoute reports whether the config has a route of the kind `kind`.
-func (s Config) HasRoute(kind string) bool {
+// HasRoute reports whether the spec has a route of the kind `kind`.
+func (s NamespaceSpec) HasRoute(kind string) bool {
 	return slices.ContainsFunc(s.Routes, func(route Route) bool { return route.Kind() == kind })
 }
 
 // AddRoute adds `route`. It replaces the route it would clash with, if any: an inbound route on
-// the same host port and address, or the route to Docker. A route the config already has is left as
+// the same host port and address, or the route to Docker. A route the spec already has is left as
 // it is.
-func (s *Config) AddRoute(route Route) {
+func (s *NamespaceSpec) AddRoute(route Route) {
 	if slices.ContainsFunc(
 		s.Routes,
 		func(existing Route) bool { return reflect.DeepEqual(existing, route) },
@@ -170,8 +170,8 @@ func (s *Config) AddRoute(route Route) {
 	s.Routes = append(s.Routes, route)
 }
 
-// Docker is the config's route to Docker, if any.
-func (s Config) Docker() *ToDocker {
+// Docker is the spec's route to Docker, if any.
+func (s NamespaceSpec) Docker() *ToDocker {
 	for _, route := range s.Routes {
 		if route.ToDocker != nil {
 			return route.ToDocker
