@@ -65,12 +65,17 @@ type internetRoute struct {
 	blocked []netip.Prefix
 }
 
+// dnsPort is the port DNS queries go to.
+const dnsPort = 53
+
 // Target is where a connection a command inside opens to `destination` goes, or why it may not.
 //
-// A route to the host reaches the host's localhost through the gateway address. A route to the
-// internet reaches any address but the host's own and those in its blocked_cidrs, which by default
-// are every range that isn't on the internet. The host's DNS resolvers are reachable on port 53
-// whichever ranges the routes block, so names resolve.
+// A route to the host reaches the host's localhost through the gateway address, and through the
+// Localhost address the localhost fallback sends connections to. A route to the internet reaches
+// any address but the host's own and those in its blocked_cidrs, which by default are every range
+// that isn't on the internet. Any route to the internet reaches the host's DNS resolvers, and the
+// DNS address that stands for a loopback one, on port 53 whatever its --external-port, whichever
+// ranges it blocks, and even if a resolver is the host's own address, so names resolve.
 func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 	address := destination.Addr()
 
@@ -86,18 +91,8 @@ func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 
 		return netip.AddrPortFrom(api.Localhost, port), nil
 
-	case address == p.DNS && p.DNS.IsValid():
-		return p.loopbackResolver(destination)
-
-	case p.isResolver(destination):
-		if !p.hasInternet() {
-			return netip.AddrPort{}, fmt.Errorf(
-				"%s is a DNS resolver, which needs a route to the internet",
-				destination,
-			)
-		}
-
-		return destination, nil
+	case address == p.DNS || p.isResolver(destination):
+		return p.resolver(destination)
 
 	default:
 		if !p.reachesInternet(destination) {
@@ -115,32 +110,33 @@ func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 	}
 }
 
-// loopbackResolver is the host's resolver on a loopback address, which DNS queries to the DNS
-// address inside go to.
-func (p *Policy) loopbackResolver(destination netip.AddrPort) (netip.AddrPort, error) {
-	i := slices.IndexFunc(p.Resolvers, netip.Addr.IsLoopback)
-	if destination.Port() != 53 || i < 0 {
-		return netip.AddrPort{}, fmt.Errorf("%s is no DNS resolver", destination)
-	}
-
+// resolver is where a DNS query to `destination`, the DNS address or a resolver, goes: to the
+// first loopback resolver for the DNS address, and to the resolver itself otherwise.
+func (p *Policy) resolver(destination netip.AddrPort) (netip.AddrPort, error) {
 	if !p.hasInternet() {
 		return netip.AddrPort{}, fmt.Errorf(
-			"%s is the host's DNS resolver, which needs a route to the internet",
+			"%s is a DNS resolver, which needs a route to the internet",
 			destination,
 		)
 	}
 
-	return netip.AddrPortFrom(p.Resolvers[i], 53), nil
+	if destination.Addr() != p.DNS {
+		return destination, nil
+	}
+
+	i := slices.IndexFunc(p.Resolvers, netip.Addr.IsLoopback)
+	if destination.Port() != dnsPort || i < 0 {
+		return netip.AddrPort{}, fmt.Errorf("%s is no DNS resolver", destination)
+	}
+
+	return netip.AddrPortFrom(p.Resolvers[i], dnsPort), nil
 }
 
 // isResolver reports whether `destination` is port 53 of one of the host's DNS resolvers. They're
 // exempt from blocked_cidrs, as they're often in a blocked range, such as GCE's on 169.254.169.254
 // or a cluster's on a private address, and without them no name would resolve.
 func (p *Policy) isResolver(destination netip.AddrPort) bool {
-	address := destination.Addr()
-
-	return destination.Port() == 53 && !address.IsLoopback() &&
-		slices.Contains(p.Resolvers, address)
+	return destination.Port() == dnsPort && slices.Contains(p.Resolvers, destination.Addr())
 }
 
 // checkNotHost refuses `address` if it's the host's, or if IsHost can't tell.
