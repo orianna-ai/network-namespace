@@ -3,17 +3,11 @@
 package daemon
 
 import (
-	"cmp"
 	"fmt"
-	"net"
-	"net/netip"
-	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/netns"
 )
 
@@ -30,38 +24,21 @@ func (d *Daemon) Exec(
 	return d.ns.Exec(command, d.env(env, dockerPort), dir, stdio)
 }
 
-// env is a command's environment inside: `env`, naming the namespace, with DOCKER_HOST served
-// inside on `dockerPort` with a route to Docker, or moved from the host's loopback to the gateway
-// without, on Docker's port 2375 if it names none. With a route to Docker, COMPOSE_PROJECT_NAME is
-// the namespace's, unless `env` sets it.
+// env is a command's environment inside: `env` with NETWORK_NAMESPACE set to the namespace's
+// name, and with a route to Docker, DOCKER_HOST served inside on `dockerPort`, and
+// COMPOSE_PROJECT_NAME the namespace's, unless `env` sets it.
 func (d *Daemon) env(env []string, dockerPort uint16) []string {
 	env = setEnv(env, "NETWORK_NAMESPACE", d.name)
 
-	if dockerPort != 0 {
-		if !slices.ContainsFunc(env, isComposeProjectName) {
-			env = setEnv(env, "COMPOSE_PROJECT_NAME", composeProjectName(d.name))
-		}
-
-		return setEnv(env, "DOCKER_HOST", fmt.Sprintf("tcp://127.0.0.1:%d", dockerPort))
+	if dockerPort == 0 {
+		return env
 	}
 
-	for _, kv := range env {
-		dockerHost, ok := strings.CutPrefix(kv, "DOCKER_HOST=")
-		if !ok {
-			continue
-		}
-
-		if u, err := url.Parse(dockerHost); err == nil && u.Scheme == "tcp" {
-			if ip, err := netip.ParseAddr(u.Hostname()); (err == nil && ip.IsLoopback()) ||
-				u.Hostname() == "localhost" {
-				port := cmp.Or(u.Port(), strconv.Itoa(api.DefaultDockerInternalPort))
-				u.Host = net.JoinHostPort(d.gateway.String(), port)
-				env = setEnv(env, "DOCKER_HOST", u.String())
-			}
-		}
+	if !slices.ContainsFunc(env, isComposeProjectName) {
+		env = setEnv(env, "COMPOSE_PROJECT_NAME", composeProjectName(d.name))
 	}
 
-	return env
+	return setEnv(env, "DOCKER_HOST", fmt.Sprintf("tcp://127.0.0.1:%d", dockerPort))
 }
 
 // isComposeProjectName reports whether `kv` sets COMPOSE_PROJECT_NAME.
