@@ -4,6 +4,8 @@ package e2e
 
 import (
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -260,6 +262,64 @@ func TestMacOSListeningPorts(t *testing.T) {
 	if got := listeningPorts(t, out); len(got) != 1 || got[0] != 3000 {
 		t.Errorf("get lists %v, want [3000]", got)
 	}
+}
+
+// TestMacOSToDocker checks that a route to Docker serves the Docker API inside at DOCKER_HOST,
+// passing requests to the daemon, and names the namespace's Compose project.
+func TestMacOSToDocker(t *testing.T) {
+	needs(t, "python3")
+
+	c := newCLI(t)
+	socket := fakeDocker(t)
+	c.namespace("docker", "to-docker --docker-host unix://"+socket)
+
+	ping := `import os, urllib.request
+host = os.environ["DOCKER_HOST"].replace("tcp://", "http://")
+print(urllib.request.urlopen(host + "/_ping").read().decode(), os.environ["COMPOSE_PROJECT_NAME"])`
+
+	out, code := c.run("exec", "docker", "--", "python3", "-c", ping)
+	if got := strings.TrimSpace(out); code != 0 || got != "OK docker" {
+		t.Errorf("pinging Docker inside printed %q and exited %d, want %q", got, code,
+			"OK docker")
+	}
+}
+
+// fakeDocker serves a Docker API that answers /_ping, on a Unix socket, until the test ends, and
+// returns the socket's path.
+func fakeDocker(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("/tmp", "docker")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	socket := filepath.Join(dir, "docker.sock")
+
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/_ping") {
+				_, _ = w.Write([]byte("OK"))
+				return
+			}
+
+			http.NotFound(w, r)
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() { _ = server.Serve(listener) }()
+
+	t.Cleanup(func() { server.Close() })
+
+	return socket
 }
 
 // TestMacOSRefusesBlockedDomains checks that a route macOS can't carry, to the internet blocking

@@ -25,11 +25,7 @@ func TestCheckSupported(t *testing.T) {
 			route:   api.Route{ToInternet: &api.ToInternet{BlockedDomains: []string{"x.example"}}},
 			wantErr: true,
 		},
-		{
-			name:    "to Docker",
-			route:   api.Route{ToDocker: &api.ToDocker{}},
-			wantErr: true,
-		},
+		{name: "to Docker", route: api.Route{ToDocker: &api.ToDocker{}}},
 	}
 
 	for _, test := range tests {

@@ -165,4 +165,7 @@ Its limits:
   with it on is unverified.
 - `exec` becomes its command, so a command a signal ends is reported as signalled, not as an
   exit of 128+N.
-- `to-docker` isn't supported yet.
+- `to-docker` serves the Docker API on the namespace's own address, and containers publish their
+  ports there, so `localhost` inside reaches them. `--external-ip` can only be that address.
+  Docker Desktop answers at `unix:///var/run/docker.sock` when its default socket is allowed;
+  otherwise give `--docker-host unix://$HOME/.docker/run/docker.sock`.

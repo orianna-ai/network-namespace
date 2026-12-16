@@ -1,16 +1,12 @@
-//go:build linux
-
-package daemon
+package api
 
 import (
 	"slices"
 	"testing"
 )
 
-// TestEnv checks a command's environment inside, with and without a route to Docker.
-func TestEnv(t *testing.T) {
-	d := &Daemon{name: "web"}
-
+// TestCommandEnv checks a command's environment inside, with and without a route to Docker.
+func TestCommandEnv(t *testing.T) {
 	tests := []struct {
 		name       string
 		env        []string
@@ -51,8 +47,8 @@ func TestEnv(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := d.env(test.env, test.dockerPort); !slices.Equal(got, test.want) {
-				t.Errorf("env = %q, want %q", got, test.want)
+			if got := CommandEnv(test.env, "web", test.dockerPort); !slices.Equal(got, test.want) {
+				t.Errorf("CommandEnv = %q, want %q", got, test.want)
 			}
 		})
 	}

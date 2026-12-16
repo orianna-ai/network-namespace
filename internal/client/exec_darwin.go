@@ -52,8 +52,19 @@ func (c *Client) Exec(ctx context.Context, command []string) (int, error) {
 		LoopbackIP: ip,
 		Dir:        namespace.Status.Dir,
 	}, library)
+	env = api.CommandEnv(env, c.name, dockerPort(namespace))
 
 	return 0, syscall.Exec(self, append([]string{self, RunCommand, path}, command...), env)
+}
+
+// dockerPort is the port `namespace` serves the Docker API on inside, or 0 without a route to
+// Docker.
+func dockerPort(namespace api.Namespace) uint16 {
+	if route := namespace.ToDocker(); route != nil {
+		return route.InternalPort
+	}
+
+	return 0
 }
 
 // Run becomes the program at `path`, with `argv`. It returns only if that fails, and says why.
