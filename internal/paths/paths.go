@@ -6,11 +6,11 @@ package paths
 
 import "path/filepath"
 
-// Namespaces is the folder that holds every namespace's folder, which list reads.
-func Namespaces(root string) string { return filepath.Join(root, "namespace") }
+// NamespacesDir is the folder that holds every namespace's folder, which list reads.
+func NamespacesDir(root string) string { return filepath.Join(root, "namespace") }
 
 // NamespaceDir is the folder of the namespace `name`. Its other files are in it.
-func NamespaceDir(root, name string) string { return filepath.Join(Namespaces(root), name) }
+func NamespaceDir(root, name string) string { return filepath.Join(NamespacesDir(root), name) }
 
 // APISocket is the socket the namespace's daemon serves the API on.
 func APISocket(root, name string) string {
@@ -22,8 +22,8 @@ func ExecSocket(root, name string) string {
 	return filepath.Join(NamespaceDir(root, name), "exec.sock")
 }
 
-// Log is the daemon's log, which each start of the namespace appends to.
-func Log(root, name string) string { return filepath.Join(NamespaceDir(root, name), "log") }
+// LogFile is the daemon's log, which each start of the namespace appends to.
+func LogFile(root, name string) string { return filepath.Join(NamespaceDir(root, name), "log") }
 
 // NamespaceLock is the file create locks while it checks for the namespace and starts it.
 func NamespaceLock(root, name string) string {
@@ -37,18 +37,18 @@ func IPDir(root, ip string) string { return filepath.Join(root, "ip", ip) }
 // their ports on it.
 func IPLock(root, ip string) string { return filepath.Join(IPDir(root, ip), "lock") }
 
-// ShimRoutes is the file that holds a namespace's routes, for the shim in its commands to read,
+// ShimRoutesFile is the file that holds a namespace's routes, for the shim in its commands to read,
 // on macOS.
-func ShimRoutes(root, name string) string {
+func ShimRoutesFile(root, name string) string {
 	return filepath.Join(NamespaceDir(root, name), "shim_routes.txt")
 }
 
-// PIDs is the folder that holds a file for each process in a namespace, named for its PID, on
+// PIDsDir is the folder that holds a file for each process in a namespace, named for its PID, on
 // macOS.
-func PIDs(root, name string) string { return filepath.Join(NamespaceDir(root, name), "pids") }
+func PIDsDir(root, name string) string { return filepath.Join(NamespaceDir(root, name), "pids") }
 
-// ListeningPorts is the folder that holds a file for each port commands in a namespace listened
+// ListeningPortsDir is the folder that holds a file for each port commands in a namespace listened
 // on, named for the port, on macOS.
-func ListeningPorts(root, name string) string {
+func ListeningPortsDir(root, name string) string {
 	return filepath.Join(NamespaceDir(root, name), "listening_ports")
 }

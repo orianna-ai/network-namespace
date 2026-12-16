@@ -257,11 +257,11 @@ func newProxy(t *testing.T) (*Proxy, *fakeDocker, *fakeOutbound) {
 
 	outbound := &fakeOutbound{ports: map[uint16]tcpproxy.OutboundPort{}}
 	proxy := &Proxy{
-		Name:     "a",
-		Address:  netip.MustParseAddr("127.0.0.2"),
-		Upstream: server.Listener.Addr().String(),
-		Outbound: outbound,
-		ctx:      t.Context(),
+		Name:       "a",
+		ExternalIP: netip.MustParseAddr("127.0.0.2"),
+		DockerHost: "tcp://" + server.Listener.Addr().String(),
+		Outbound:   outbound,
+		ctx:        t.Context(),
 	}
 
 	return proxy, docker, outbound

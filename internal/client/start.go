@@ -57,7 +57,7 @@ func Create(ctx context.Context, root, name string, spec api.NamespaceSpec) (api
 // it can't, and returns the namespace. If the daemon ends without saying why, the error is what it
 // logged.
 func start(ctx context.Context, root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
-	logPath := paths.Log(root, name)
+	logPath := paths.LogFile(root, name)
 
 	log, logStart, err := openLog(logPath, name)
 	if err != nil {

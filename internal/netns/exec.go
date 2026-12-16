@@ -40,7 +40,7 @@ func dropCapabilities() error {
 // returns its pid. It releases the process, which sets its Pid to -1, as signals go to the
 // command's process group by the pid returned.
 func (h *helper) exec(r request, files []*os.File) (int, error) {
-	defer seqpacket.Close(files[:3])
+	defer seqpacket.CloseFiles(files[:3])
 
 	if len(r.Command) == 0 {
 		files[3].Close()

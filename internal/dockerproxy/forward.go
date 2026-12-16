@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
 // containerOwner is the name of the namespace that created a container, or "" if none did.
@@ -67,11 +69,11 @@ func (p *Proxy) forwardContainer(id string) {
 
 		for _, binding := range bindings {
 			n, err := strconv.ParseUint(binding.HostPort, 10, 16)
-			if err != nil || binding.HostIP != p.Address.String() {
+			if err != nil || binding.HostIP != p.ExternalIP.String() {
 				continue
 			}
 
-			target := netip.AddrPortFrom(p.Address, uint16(n))
+			target := netip.AddrPortFrom(p.ExternalIP, uint16(n))
 			if _, err := p.Outbound.Add(uint16(n), target, inspect.ID); err != nil {
 				slog.Warn(
 					"forward a container's port",
@@ -153,8 +155,12 @@ func (p *Proxy) watchEvents() {
 }
 
 // eventsRequest is a request for the daemon's start, die and destroy events of the namespace's
-// containers.
+// containers, or an error if DockerHost names no daemon the proxy can reach.
 func (p *Proxy) eventsRequest() (*http.Request, error) {
+	if _, _, err := api.ParseDockerHost(p.DockerHost); err != nil {
+		return nil, err
+	}
+
 	filters := p.filters(map[string][]string{
 		"type":  {"container"},
 		"event": {"start", "die", "destroy"},
@@ -163,7 +169,7 @@ func (p *Proxy) eventsRequest() (*http.Request, error) {
 	return http.NewRequestWithContext(
 		p.ctx,
 		http.MethodGet,
-		"http://"+p.Upstream+"/events?filters="+filters,
+		"http://"+daemonHost+"/events?filters="+filters,
 		nil,
 	)
 }
@@ -171,7 +177,7 @@ func (p *Proxy) eventsRequest() (*http.Request, error) {
 // followEvents sends `request` for the daemon's events, syncs with every running container once
 // the daemon answers, and follows the events until the connection ends.
 func (p *Proxy) followEvents(request *http.Request) {
-	response, err := http.DefaultClient.Do(request)
+	response, err := p.daemonTransport().RoundTrip(request)
 	if err != nil {
 		return
 	}

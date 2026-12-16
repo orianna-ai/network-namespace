@@ -44,7 +44,7 @@ func (c *Client) Exec(ctx context.Context, command []string) (int, error) {
 	env := shim.WithEnv(
 		os.Environ(),
 		c.name,
-		namespace.Status.Address,
+		namespace.Status.IP,
 		namespace.Status.Dir,
 		shimPath,
 	)

@@ -37,9 +37,9 @@ type Options struct {
 	// MTU is the TAP device's MTU.
 	MTU int
 
-	// Fallback is where connections to 127.0.0.1 inside go, while the fallback is on, when nothing
-	// inside listens on their port: an address on the gateway's side of the link.
-	Fallback netip.Addr
+	// LocalhostFallback is where connections to 127.0.0.1 inside go, while the fallback is on,
+	// when nothing inside listens on their port: an address on the gateway's side of the link.
+	LocalhostFallback netip.Addr
 
 	// Resolvers are the host's DNS resolvers on loopback addresses, which inside are the
 	// namespace's own.
@@ -75,7 +75,7 @@ func Start(options Options) (*Namespace, error) {
 		Gateway:   options.Gateway,
 		MTU:       options.MTU,
 		TapName:   "tap0",
-		Fallback:  options.Fallback,
+		Fallback:  options.LocalhostFallback,
 		Resolvers: options.Resolvers,
 		DNS:       options.DNS,
 	})
@@ -201,7 +201,7 @@ func (n *Namespace) Tap() (*os.File, error) {
 	}
 
 	if len(files) != 1 {
-		seqpacket.Close(files)
+		seqpacket.CloseFiles(files)
 		return nil, errors.New("no TAP device passed back")
 	}
 
@@ -279,7 +279,7 @@ func (n *Namespace) dialAddress(address netip.AddrPort) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer seqpacket.Close(files)
+	defer seqpacket.CloseFiles(files)
 
 	if len(files) != 1 {
 		return nil, errors.New("no socket passed back")
@@ -294,7 +294,7 @@ func (n *Namespace) Listen(address string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer seqpacket.Close(files)
+	defer seqpacket.CloseFiles(files)
 
 	if len(files) != 1 {
 		return nil, errors.New("no listener passed back")
@@ -304,13 +304,13 @@ func (n *Namespace) Listen(address string) (net.Listener, error) {
 }
 
 // Listeners lists the listening TCP sockets inside the namespace.
-func (n *Namespace) Listeners() ([]sockdiag.Socket, error) {
+func (n *Namespace) Listeners() ([]sockdiag.Listener, error) {
 	_, result, err := n.call(request{Op: opListeners})
 	if err != nil {
 		return nil, err
 	}
 
-	var listeners []sockdiag.Socket
+	var listeners []sockdiag.Listener
 
 	for _, l := range result.Listeners {
 		address, err := netip.ParseAddr(l.Address)
@@ -318,14 +318,14 @@ func (n *Namespace) Listeners() ([]sockdiag.Socket, error) {
 			return nil, err
 		}
 
-		listeners = append(listeners, sockdiag.Socket{Address: address, Port: l.Port})
+		listeners = append(listeners, sockdiag.Listener{Address: address, Port: l.Port})
 	}
 
 	return listeners, nil
 }
 
-// SetFallback turns the localhost fallback on or off.
-func (n *Namespace) SetFallback(enable bool) error {
+// SetLocalhostFallback turns the localhost fallback on or off.
+func (n *Namespace) SetLocalhostFallback(enable bool) error {
 	_, _, err := n.call(request{Op: opFallback, Enable: enable})
 	return err
 }
@@ -375,7 +375,7 @@ func (n *Namespace) call(r request, files ...*os.File) ([]*os.File, response, er
 	}
 
 	if result.Error != "" {
-		seqpacket.Close(passed)
+		seqpacket.CloseFiles(passed)
 		return nil, response{}, &helperError{message: result.Error, errno: result.Errno}
 	}
 

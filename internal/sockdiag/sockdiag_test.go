@@ -28,13 +28,13 @@ func TestListeners(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	listener := Socket{Address: netip.MustParseAddr("127.0.0.1"), Port: port(l.Addr())}
+	listener := Listener{Address: netip.MustParseAddr("127.0.0.1"), Port: port(l.Addr())}
 	if !slices.Contains(sockets, listener) {
 		t.Errorf("Listeners() = %v, want %v in it", sockets, listener)
 	}
 
 	client := port(conn.LocalAddr())
-	if slices.ContainsFunc(sockets, func(s Socket) bool { return s.Port == client }) {
+	if slices.ContainsFunc(sockets, func(s Listener) bool { return s.Port == client }) {
 		t.Errorf("Listeners() = %v, want the connection's port %d left out", sockets, client)
 	}
 }

@@ -20,8 +20,8 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
-// gateway is where commands inside reach the host: its own localhost.
-const gateway = "127.0.0.1"
+// gatewayIP is where commands inside reach the host: its own localhost.
+const gatewayIP = "127.0.0.1"
 
 // Daemon serves one network namespace. On macOS a namespace is a loopback address of its own,
 // which the shim moves its commands' sockets to.
@@ -90,7 +90,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	d.inbound = tcpproxy.NewInbound(d)
 	d.spec = api.NamespaceSpec{Subnet: spec.Subnet, MTU: spec.MTU}
 
-	killAll(paths.PIDs(root, name))
+	killAll(paths.PIDsDir(root, name))
 
 	if err := d.Replace(spec); err != nil {
 		d.Close()
@@ -102,11 +102,11 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 
 // makeDirs makes the namespace's folders, with no ports left from a namespace before it.
 func makeDirs(root, name string) error {
-	if err := os.RemoveAll(paths.ListeningPorts(root, name)); err != nil {
+	if err := os.RemoveAll(paths.ListeningPortsDir(root, name)); err != nil {
 		return err
 	}
 
-	for _, dir := range []string{paths.PIDs(root, name), paths.ListeningPorts(root, name)} {
+	for _, dir := range []string{paths.PIDsDir(root, name), paths.ListeningPortsDir(root, name)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
@@ -126,11 +126,11 @@ func (d *Daemon) Get() api.Namespace {
 		NamespaceSpec: spec,
 		Status: &api.NamespaceStatus{
 			PID:            os.Getpid(),
-			Address:        d.loopbackIP.String(),
-			Gateway:        gateway,
+			IP:             d.loopbackIP.String(),
+			GatewayIP:      gatewayIP,
 			Routes:         routes,
 			Dir:            paths.NamespaceDir(d.root, d.name),
-			ListeningPorts: listening(paths.ListeningPorts(d.root, d.name), d.loopbackIP),
+			ListeningPorts: listening(paths.ListeningPortsDir(d.root, d.name), d.loopbackIP),
 		},
 	}
 }
@@ -163,7 +163,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		routes[i] = route
 	}
 
-	if err := shim.WriteRoutes(paths.ShimRoutes(d.root, d.name), spec.Routes); err != nil {
+	if err := shim.WriteRoutes(paths.ShimRoutesFile(d.root, d.name), spec.Routes); err != nil {
 		return err
 	}
 
@@ -195,8 +195,8 @@ func (d *Daemon) Close() {
 		d.inbound.Close()
 		d.mu.Unlock()
 
-		killAll(paths.PIDs(d.root, d.name))
-		_ = os.Remove(paths.ShimRoutes(d.root, d.name))
+		killAll(paths.PIDsDir(d.root, d.name))
+		_ = os.Remove(paths.ShimRoutesFile(d.root, d.name))
 		_ = d.ipLock.Close()
 
 		close(d.done)

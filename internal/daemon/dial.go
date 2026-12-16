@@ -64,7 +64,7 @@ func (d *Daemon) listeningInside(port uint16) bool {
 		return false
 	}
 
-	return slices.ContainsFunc(listeners, func(l sockdiag.Socket) bool {
+	return slices.ContainsFunc(listeners, func(l sockdiag.Listener) bool {
 		return l.Port == port &&
 			(l.Address.IsUnspecified() || l.Address == api.Localhost)
 	})

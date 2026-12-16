@@ -42,8 +42,9 @@ const (
 	// MaxMTU is the largest MTU the link takes.
 	MaxMTU = 65520
 
-	// DefaultDockerExternalAddress is the Docker daemon a route to Docker reaches if it gives none.
-	DefaultDockerExternalAddress = "127.0.0.1:2375"
+	// DefaultDockerHost is the Docker daemon a route to Docker reaches if neither it nor
+	// DOCKER_HOST gives one.
+	DefaultDockerHost = "unix:///var/run/docker.sock"
 
 	// DefaultDockerInternalPort is where a route to Docker serves the API inside if it gives none.
 	DefaultDockerInternalPort = 2375
@@ -67,8 +68,24 @@ func (s NamespaceSpec) WithDefaults() NamespaceSpec {
 	for i, route := range s.Routes {
 		if route.ToDocker != nil {
 			docker := *route.ToDocker
-			docker.ExternalAddress = cmp.Or(docker.ExternalAddress, DefaultDockerExternalAddress)
+			docker.DockerHost = cmp.Or(docker.DockerHost, DefaultDockerHost)
 			docker.InternalPort = cmp.Or(docker.InternalPort, DefaultDockerInternalPort)
+			s.Routes[i].ToDocker = &docker
+		}
+	}
+
+	return s
+}
+
+// WithDockerHost gives each route to Docker that names no Docker daemon `dockerHost`, if it isn't
+// empty: the DOCKER_HOST of whoever adds the route.
+func (s NamespaceSpec) WithDockerHost(dockerHost string) NamespaceSpec {
+	s.Routes = slices.Clone(s.Routes)
+
+	for i, route := range s.Routes {
+		if route.ToDocker != nil && route.ToDocker.DockerHost == "" {
+			docker := *route.ToDocker
+			docker.DockerHost = dockerHost
 			s.Routes[i].ToDocker = &docker
 		}
 	}

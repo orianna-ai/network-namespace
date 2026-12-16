@@ -70,7 +70,7 @@ func TestChangeAfterClose(t *testing.T) {
 // those forwarded to the namespace's containers too, but not the Docker API's.
 func TestListeningPorts(t *testing.T) {
 	loopback := netip.MustParseAddr("127.0.0.1")
-	listeners := []sockdiag.Socket{
+	listeners := []sockdiag.Listener{
 		{Address: loopback, Port: 3000},
 		{Address: netip.IPv6Unspecified(), Port: 3000},
 		{Address: loopback, Port: 5432},

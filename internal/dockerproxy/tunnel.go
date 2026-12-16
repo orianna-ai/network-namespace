@@ -15,7 +15,7 @@ import (
 // and exec hang. A request the daemon doesn't upgrade gets its response, and nothing more goes to
 // the daemon on its connection, so every request is one the proxy has seen.
 func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
-	upstream, err := net.Dial("tcp", p.Upstream)
+	upstream, err := p.dial(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -96,9 +96,10 @@ func pipe(client net.Conn, clientReader io.Reader, upstream net.Conn, upstreamRe
 	<-done
 }
 
-// closeWrite closes `conn`'s writing side, if it's a TCP connection, so the other end reads EOF.
+// closeWrite half-closes `conn`, a TCP or Unix connection, so that the other side reads the end of
+// what was sent while it can still write back.
 func closeWrite(conn net.Conn) {
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		_ = tcp.CloseWrite()
+	if c, ok := conn.(interface{ CloseWrite() error }); ok {
+		_ = c.CloseWrite()
 	}
 }

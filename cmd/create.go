@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"cmp"
+	"os"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -58,6 +59,7 @@ routes to it.`,
 			}
 		}
 
+		spec = spec.WithDockerHost(os.Getenv("DOCKER_HOST"))
 		spec.Subnet = cmp.Or(createSubnet, spec.Subnet)
 		spec.MTU = cmp.Or(createMTU, spec.MTU)
 
@@ -86,6 +88,4 @@ func init() {
 	flags.IntVar(&createMTU, "mtu", 0,
 		"the `MTU` between the namespace and its gateway, from "+strconv.Itoa(api.MinMTU)+" to "+
 			strconv.Itoa(api.MaxMTU)+" (default "+strconv.Itoa(api.DefaultMTU)+")")
-
-	once(flags)
 }

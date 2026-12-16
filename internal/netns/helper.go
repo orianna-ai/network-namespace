@@ -237,7 +237,7 @@ func (h *helper) serve() error {
 		}
 
 		sendErr := seqpacket.Send(controlFD, reply, passed...)
-		seqpacket.Close(passed)
+		seqpacket.CloseFiles(passed)
 
 		if sendErr != nil {
 			return sendErr
@@ -249,7 +249,7 @@ func (h *helper) serve() error {
 // send back. Only an exec keeps the files passed.
 func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, error) {
 	if r.Op != opExec {
-		seqpacket.Close(files)
+		seqpacket.CloseFiles(files)
 	}
 
 	switch r.Op {
@@ -265,7 +265,7 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 
 	case opExec:
 		if len(files) != 4 {
-			seqpacket.Close(files)
+			seqpacket.CloseFiles(files)
 			return nil, response{}, fmt.Errorf("exec needs 4 files, got %d", len(files))
 		}
 
