@@ -3,8 +3,6 @@
 package dockerproxy
 
 import (
-	"net"
-	"net/netip"
 	"slices"
 	"testing"
 	"time"
@@ -27,18 +25,4 @@ func TestStartSyncs(t *testing.T) {
 	if !eventually(synced, 5*time.Second) {
 		t.Errorf("got forwards %v, want %v", outbound.List(), want)
 	}
-}
-
-// TestStartWithADockerHostThatIsNoURL checks that a proxy whose Docker host can't be parsed stops
-// watching events, instead of panicking.
-func TestStartWithADockerHostThatIsNoURL(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	proxy := &Proxy{Name: "a", ExternalIP: netip.MustParseAddr("127.0.0.2"), DockerHost: "a b:1"}
-	proxy.Start(listener)
-	proxy.watching.Wait()
-	proxy.Close()
 }

@@ -82,7 +82,7 @@ func (p *Proxy) checkNetwork(mode string) error {
 		return fmt.Errorf("network mode %s: %w", mode, err)
 	}
 
-	if owner != p.Name {
+	if owner != p.namespace {
 		return fmt.Errorf(
 			"network mode %s isn't supported: container %s wasn't created in this namespace",
 			mode,

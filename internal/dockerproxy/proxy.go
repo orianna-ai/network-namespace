@@ -69,18 +69,25 @@ type Outbound interface {
 // Proxy is a Docker API proxy for one namespace. It expects JSON keys in Docker's canonical case,
 // as the Docker CLI, Compose and the SDKs send them.
 type Proxy struct {
-	// Name is the namespace's name, which labels the containers it creates.
-	Name string
+	// namespace is the namespace's name, which labels the containers, volumes and networks it
+	// creates.
+	namespace string
 
-	// ExternalIP is the namespace's own address on the host, where its containers publish ports.
-	ExternalIP netip.Addr
+	// externalIP is the namespace's own address on the host, where its containers publish ports.
+	externalIP netip.Addr
 
-	// DockerHost is the Docker daemon, as DOCKER_HOST names one: unix:///PATH or tcp://HOST:PORT.
-	DockerHost string
-
-	// Outbound carries the ports of the namespace's containers to localhost inside. It outlives
+	// outbound carries the ports of the namespace's containers to localhost inside. It outlives
 	// the proxy, so a proxy that replaces this one keeps the forwards it made.
-	Outbound Outbound
+	outbound Outbound
+
+	// network is the network of the Docker daemon's address: unix or tcp.
+	network string
+
+	// address is the Docker daemon's address.
+	address string
+
+	// transport carries requests to the Docker daemon.
+	transport *http.Transport
 
 	// server serves the Docker API.
 	server *http.Server
@@ -93,21 +100,44 @@ type Proxy struct {
 
 	// watching is done when watchEvents has returned.
 	watching sync.WaitGroup
+}
 
-	// transportOnce makes transport once.
-	transportOnce sync.Once
+// New returns the Docker API proxy of the namespace `namespace`, in front of the Docker daemon
+// `dockerHost`, which DOCKER_HOST names: unix:///PATH or tcp://HOST:PORT. The namespace's
+// containers publish their ports on `externalIP`, and `outbound` carries them to localhost inside.
+func New(
+	namespace string,
+	externalIP netip.Addr,
+	dockerHost string,
+	outbound Outbound,
+) (*Proxy, error) {
+	network, address, err := api.ParseDockerHost(dockerHost)
+	if err != nil {
+		return nil, err
+	}
 
-	// transport carries requests to the Docker daemon.
-	transport *http.Transport
+	p := &Proxy{
+		namespace:  namespace,
+		externalIP: externalIP,
+		outbound:   outbound,
+		network:    network,
+		address:    address,
+	}
+	p.ctx, p.cancel = context.WithCancel(context.Background())
+	p.transport = &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return p.dial(ctx)
+		},
+	}
+
+	return p, nil
 }
 
 // Start serves the Docker API on `listener` until the proxy is closed. It forwards the ports of the
 // namespace's running containers, and keeps forwarding them as they start and stop.
 func (p *Proxy) Start(listener net.Listener) {
-	p.ctx, p.cancel = context.WithCancel(context.Background())
-
 	reverse := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: daemonHost})
-	reverse.Transport = p.daemonTransport()
+	reverse.Transport = p.transport
 	reverse.FlushInterval = -1
 	reverse.ModifyResponse = p.afterStart
 	reverse.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
@@ -207,29 +237,11 @@ const daemonHost = "docker"
 // a container's start forever.
 const daemonTimeout = 30 * time.Second
 
-// daemonTransport carries requests to the Docker daemon at DockerHost.
-func (p *Proxy) daemonTransport() *http.Transport {
-	p.transportOnce.Do(func() {
-		p.transport = &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return p.dial(ctx)
-			},
-		}
-	})
-
-	return p.transport
-}
-
-// dial connects to the Docker daemon at DockerHost.
+// dial connects to the Docker daemon.
 func (p *Proxy) dial(ctx context.Context) (net.Conn, error) {
-	network, address, err := api.ParseDockerHost(p.DockerHost)
-	if err != nil {
-		return nil, err
-	}
-
 	var dialer net.Dialer
 
-	return dialer.DialContext(ctx, network, address)
+	return dialer.DialContext(ctx, p.network, p.address)
 }
 
 // get calls the Docker daemon's GET `path`, and decodes its JSON answer into `v`.
