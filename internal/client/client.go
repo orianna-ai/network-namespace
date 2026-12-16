@@ -155,6 +155,7 @@ func (c *Client) Exec(command []string) (int, error) {
 		syscall.SIGTERM,
 		syscall.SIGHUP,
 		syscall.SIGQUIT,
+		syscall.SIGCONT,
 		syscall.SIGWINCH,
 	)
 	defer signal.Stop(signals)
