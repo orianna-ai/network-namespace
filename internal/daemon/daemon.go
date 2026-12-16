@@ -48,6 +48,12 @@ type Daemon struct {
 	// each proxy, and closes when the route to Docker is removed.
 	outbound *tcpproxy.Outbound
 
+	// dir holds the namespaces' state, and the locks on the addresses their containers publish on.
+	dir string
+
+	// dockerLock locks dockerRoute's external IP, or is nil without a route to Docker.
+	dockerLock *dockerLock
+
 	// policy decides where connections commands inside open may go.
 	policy atomic.Pointer[firewall.Policy]
 
@@ -62,8 +68,8 @@ type Daemon struct {
 	done      chan struct{}
 }
 
-// Start starts the namespace `name` as `spec` describes.
-func Start(name string, spec api.Spec) (*Daemon, error) {
+// Start starts the namespace `name` as `spec` describes, with the namespaces' state in `dir`.
+func Start(dir, name string, spec api.Spec) (*Daemon, error) {
 	spec = spec.WithDefaults()
 	if err := spec.Validate(); err != nil {
 		return nil, err
@@ -72,6 +78,7 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 	subnet := netip.MustParsePrefix(spec.Subnet).Masked()
 	d := &Daemon{
 		name:    name,
+		dir:     dir,
 		gateway: subnet.Addr().Next(),
 		spec:    api.Spec{},
 		done:    make(chan struct{}),
@@ -246,10 +253,23 @@ func (d *Daemon) apply(spec api.Spec) error {
 
 // setDocker serves the Docker API inside as `route` says, or stops serving it if `route` is nil. A
 // proxy that stays the same keeps serving. A proxy that replaces another keeps its forwards, so the
-// ports of running containers stay forwarded across a change, or a failed update's rollback.
+// ports of running containers stay forwarded across a change, or a failed update's rollback. A
+// route's external IP is locked while the namespace uses it, so another namespace can't.
 func (d *Daemon) setDocker(route *api.ToDocker) error {
 	if route != nil && d.docker != nil && *route == d.dockerRoute {
 		return nil
+	}
+
+	var lock *dockerLock
+
+	if route != nil {
+		ip := netip.MustParseAddr(route.ExternalIP)
+		if d.dockerLock == nil || d.dockerLock.ip != ip {
+			var err error
+			if lock, err = lockDockerIP(d.dir, ip, d.name); err != nil {
+				return err
+			}
+		}
 	}
 
 	if d.docker != nil {
@@ -259,12 +279,22 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	if route == nil {
 		d.outbound.Close()
+		d.setDockerLock(nil)
+
 		return nil
 	}
 
 	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.InternalPort))
 	if err != nil {
+		if lock != nil {
+			lock.unlock()
+		}
+
 		return fmt.Errorf("listen for Docker inside: %w", err)
+	}
+
+	if lock != nil {
+		d.setDockerLock(lock)
 	}
 
 	d.docker = &dockerproxy.Proxy{
@@ -277,6 +307,15 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	d.dockerRoute = *route
 
 	return nil
+}
+
+// setDockerLock replaces the lock on the Docker route's external IP with `lock`, which may be nil.
+func (d *Daemon) setDockerLock(lock *dockerLock) {
+	if d.dockerLock != nil {
+		d.dockerLock.unlock()
+	}
+
+	d.dockerLock = lock
 }
 
 // fixed reports a change to a field update can't change.
@@ -366,6 +405,8 @@ func (d *Daemon) Close() {
 		if d.outbound != nil {
 			d.outbound.Close()
 		}
+
+		d.setDockerLock(nil)
 		d.mu.Unlock()
 
 		d.ns.Close()
