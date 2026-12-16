@@ -610,6 +610,8 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 			404,
 		},
 		{"an unknown path", "GET", "/v1/nothing", ``, 404},
+		{"an unclean path", "GET", "//v1/namespace", ``, 404},
+		{"a trailing slash", "GET", "/v1/namespace/", ``, 404},
 	}
 
 	for _, test := range tests {
