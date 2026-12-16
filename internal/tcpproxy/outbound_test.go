@@ -28,11 +28,11 @@ func TestAdd(t *testing.T) {
 			defer outbound.RemoveAll()
 
 			port, target := freePort(t), netip.MustParseAddrPort("127.0.0.1:1")
-			if _, err := outbound.Add(port, target, "a"); err != nil {
+			if err := outbound.Add(port, target, "a"); err != nil {
 				t.Fatal(err)
 			}
 
-			_, err := outbound.Add(port, target, test.owner)
+			err := outbound.Add(port, target, test.owner)
 			if gotErr := err != nil; gotErr != test.wantErr {
 				t.Errorf("Add: %v, want an error: %v", err, test.wantErr)
 			}
@@ -75,7 +75,7 @@ func TestRemoveClosesConnections(t *testing.T) {
 
 			for _, owner := range []string{"a", "b"} {
 				port := freePort(t)
-				if _, err := outbound.Add(port, target.address, owner); err != nil {
+				if err := outbound.Add(port, target.address, owner); err != nil {
 					t.Fatal(err)
 				}
 

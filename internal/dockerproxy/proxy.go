@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
-	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
 // Label is the label on each container, volume and network a namespace creates, set to the
@@ -57,13 +56,13 @@ var (
 // Outbound carries ports inside the namespace to the host.
 type Outbound interface {
 	// Add carries `port` inside to `target` on the host, for the container `owner`.
-	Add(port uint16, target netip.AddrPort, owner string) (tcpproxy.OutboundPort, error)
+	Add(port uint16, target netip.AddrPort, owner string) error
 
 	// RemoveOwner closes the ports carried for the container `owner`.
 	RemoveOwner(owner string)
 
-	// List lists the ports carried.
-	List() []tcpproxy.OutboundPort
+	// Owners lists the containers whose ports are carried.
+	Owners() []string
 }
 
 // Proxy is a Docker API proxy for one namespace. It expects JSON keys in Docker's canonical case,
