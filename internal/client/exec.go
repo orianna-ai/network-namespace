@@ -30,10 +30,10 @@ func (e *StartError) Error() string { return e.Message }
 // Exec runs `command` in the namespace on the caller's stdin, stdout and stderr, passes on the
 // caller's signals, and returns its exit code. If the command doesn't start, the error is a
 // [*StartError].
-func (c *Client) Exec(command []string) (int, error) {
+func (c *Client) Exec(ctx context.Context, command []string) (int, error) {
 	socket := paths.ExecSocket(c.root, c.name)
 
-	conn, err := unixsocket.Dial(context.Background(), "unixpacket", socket)
+	conn, err := unixsocket.Dial(ctx, "unixpacket", socket)
 	if err != nil {
 		return 0, notRunning(c.name, err)
 	}

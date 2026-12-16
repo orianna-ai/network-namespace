@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -38,7 +39,7 @@ func (l Listed) MarshalJSON() ([]byte, error) {
 
 // List lists the namespaces running in `root`, by name, and removes the sockets of ones that
 // aren't. A namespace that can't be read is listed with the error.
-func List(root string) ([]Listed, error) {
+func List(ctx context.Context, root string) ([]Listed, error) {
 	entries, err := os.ReadDir(paths.Namespaces(root))
 	if errors.Is(err, os.ErrNotExist) {
 		return []Listed{}, nil
@@ -69,9 +70,9 @@ func List(root string) ([]Listed, error) {
 		}
 
 		wg.Go(func() {
-			namespace, err := New(root, name).Get()
+			namespace, err := New(root, name).Get(ctx)
 			if errors.Is(err, ErrNotRunning) {
-				removeStale(root, name)
+				removeStale(ctx, root, name)
 				return
 			}
 
@@ -91,7 +92,7 @@ func List(root string) ([]Listed, error) {
 
 // removeStale removes the sockets of a namespace that isn't running, unless create is starting
 // it.
-func removeStale(root, name string) {
+func removeStale(ctx context.Context, root, name string) {
 	lock, err := namespaceLock(root, name)
 	if err != nil {
 		return
@@ -104,7 +105,7 @@ func removeStale(root, name string) {
 		return
 	}
 
-	if _, err := New(root, name).Get(); errors.Is(err, ErrNotRunning) {
+	if _, err := New(root, name).Get(ctx); errors.Is(err, ErrNotRunning) {
 		_ = os.Remove(paths.APISocket(root, name))
 		_ = os.Remove(paths.ExecSocket(root, name))
 	}

@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,10 +31,10 @@ const startTimeout = 30 * time.Second
 // Create adds `spec`'s routes to the running namespace `name` in `root`, or starts the namespace if
 // it isn't running. It holds the namespace's lock while it checks again and starts it, so when
 // another create is starting it, this one waits, then adds to it.
-func Create(root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
+func Create(ctx context.Context, root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
 	c := New(root, name)
 
-	namespace, err := c.Add(spec)
+	namespace, err := c.Add(ctx, spec)
 	if !errors.Is(err, ErrNotRunning) {
 		return namespace, err
 	}
@@ -44,18 +45,18 @@ func Create(root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
 	}
 	defer unlock()
 
-	namespace, err = c.Add(spec)
+	namespace, err = c.Add(ctx, spec)
 	if !errors.Is(err, ErrNotRunning) {
 		return namespace, err
 	}
 
-	return start(root, name, spec)
+	return start(ctx, root, name, spec)
 }
 
 // start starts the namespace's daemon in the background, waits until it serves its API or says why
 // it can't, and returns the namespace. If the daemon ends without saying why, the error is what it
 // logged.
-func start(root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
+func start(ctx context.Context, root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
 	logPath := paths.Log(root, name)
 
 	log, logStart, err := openLog(logPath, name)
@@ -73,7 +74,7 @@ func start(root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
 		return api.Namespace{}, err
 	}
 
-	namespace, err := New(root, name).Get()
+	namespace, err := New(root, name).Get(ctx)
 	if errors.Is(err, ErrNotRunning) {
 		why := readFrom(logPath, logStart)
 		return api.Namespace{}, fmt.Errorf("%s failed to start: %s", name, why)

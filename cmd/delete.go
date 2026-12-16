@@ -33,7 +33,7 @@ deleted. A name given twice is deleted once.`,
 
 		for i, name := range args {
 			if !slices.Contains(args[:i], name) {
-				errs = append(errs, client.New(namespacesDir, name).Delete())
+				errs = append(errs, client.New(namespacesDir, name).Delete(cmd.Context()))
 			}
 		}
 
