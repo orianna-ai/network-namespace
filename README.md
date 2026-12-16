@@ -7,9 +7,21 @@ Docker Compose projects side by side on one machine.
 
 ## Install
 
+Download a release for `amd64` or `arm64`:
+
+```sh
+curl -fsSL https://github.com/orianna-ai/network-namespace/releases/latest/download/network-namespace-linux-amd64.tar.gz \
+  | sudo tar -xz -C /usr/local/bin network-namespace
+```
+
+Or build it with Go:
+
 ```sh
 go install github.com/orianna-ai/network-namespace@latest
 ```
+
+In a dev container, use the feature `ghcr.io/orianna-ai/devcontainer-features/network-namespace:1`,
+which also gives the container what namespaces need.
 
 It needs Linux with unprivileged user namespaces (on Ubuntu,
 `kernel.apparmor_restrict_unprivileged_userns=0`) and read-write access to `/dev/net/tun`.
