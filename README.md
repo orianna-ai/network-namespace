@@ -132,12 +132,28 @@ inbound routes listen on, and `status.listening_ports` the ports commands inside
 
 `to_docker` serves the Docker API on `localhost:INTERNAL_PORT` inside (2375 by default) and sets
 `DOCKER_HOST` to it for commands `exec` starts. Requests pass through to the host's daemon at
-`external_address`. Ports containers publish on the host's wildcard or loopback addresses are
-published on `external_ip` instead, and reach `localhost` inside. So two namespaces with different
-`external_ip`s can each run a container on port 5432.
+`external_address`, except that:
+
+- Containers created inside are labelled `network-namespace.name=NAME`.
+- TCP ports they publish on a wildcard or loopback address, or with `-P`, are published on
+  `external_ip` instead, and reach `localhost` inside. So two namespaces with different
+  `external_ip`s can each run a container on port 5432. UDP ports are published on `external_ip`
+  but don't reach `localhost` inside.
+- Publishing on any other address, `--network host`, the network of a container created elsewhere,
+  and swarm services are refused.
+
+`external_ip` is a loopback address other than `127.0.0.1`, such as `127.0.0.2`, and each namespace
+needs its own. The ports of the namespace's running containers stay forwarded however the
+containers start, across changes to the route to Docker, and across restarts of the daemon. A port
+that can't be forwarded, because something inside already listens on it, is logged as a warning to
+`~/.network-namespace/NAME.log`.
 
 A namespace has at most one route to Docker. The containers run in the host's daemon, so the
 namespace's routes don't limit them.
+
+**`to_docker` gives commands inside full control of the host's Docker daemon, which is equivalent
+to root on the host.** A container can mount the host's files or run privileged. The namespace keeps
+containers' ports apart, but it isn't a security boundary between namespaces with routes to Docker.
 
 ## How it works
 
