@@ -108,7 +108,7 @@ To set every route at once, give `configure -f` the namespace as JSON. On a runn
 adds those routes, and with `--overwrite` it replaces all of the namespace's routes with them:
 
 ```sh
-network-namespace get web | jq 'del(.spec.routes[] | select(.to_internet))' |
+network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
   network-namespace configure web --overwrite -f -
 ```
 
@@ -120,16 +120,14 @@ network-namespace get web | jq 'del(.spec.routes[] | select(.to_internet))' |
 ```json
 {
   "name": "web",
-  "spec": {
-    "routes": [
-      {"from_host": {"external_port": 32001, "internal_port": 3000}},
-      {"to_internet": {}},
-      {"to_host": {"internal_port": 5432, "external_port": 15432}},
-      {"to_docker": {"external_ip": "127.0.0.2"}}
-    ],
-    "subnet": "192.168.127.0/24",
-    "mtu": 65520
-  },
+  "routes": [
+    {"from_host": {"external_port": 32001, "internal_port": 3000}},
+    {"to_internet": {}},
+    {"to_host": {"internal_port": 5432, "external_port": 15432}},
+    {"to_docker": {"external_ip": "127.0.0.2"}}
+  ],
+  "subnet": "192.168.127.0/24",
+  "mtu": 65520,
   "status": {
     "pid": 4123,
     "address": "192.168.127.2",

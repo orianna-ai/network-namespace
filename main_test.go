@@ -438,8 +438,8 @@ func TestExecStartFailure(t *testing.T) {
 	}
 }
 
-// TestLargeSpec checks that a spec too big for a command line still creates a namespace.
-func TestLargeSpec(t *testing.T) {
+// TestLargeConfig checks that a config too big for a command line still creates a namespace.
+func TestLargeConfig(t *testing.T) {
 	c := newCLI(t)
 
 	var routes []string
@@ -449,8 +449,8 @@ func TestLargeSpec(t *testing.T) {
 
 	file := filepath.Join(t.TempDir(), "large.json")
 
-	spec := `{"spec": {"routes": [` + strings.Join(routes, ",") + `]}}`
-	if err := os.WriteFile(file, []byte(spec), 0o644); err != nil {
+	config := `{"routes": [` + strings.Join(routes, ",") + `]}`
+	if err := os.WriteFile(file, []byte(config), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -462,13 +462,13 @@ func TestLargeSpec(t *testing.T) {
 
 	out, _ := c.run("get", "large")
 	if n := strings.Count(out, "to_host"); n != 8000 {
-		t.Errorf("get large has %d routes to the host, want 4000 in spec and status", n)
+		t.Errorf("get large has %d routes to the host, want 4000 in config and status", n)
 	}
 }
 
-// TestAPIRefusesBadSpecs checks that the API refuses a spec it can't read without changing the
+// TestAPIRefusesBadConfigs checks that the API refuses a config it can't read without changing the
 // namespace, and answers every error in JSON.
-func TestAPIRefusesBadSpecs(t *testing.T) {
+func TestAPIRefusesBadConfigs(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("api", "to-internet")
 
@@ -485,16 +485,17 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 		method, path, body string
 		status             int
 	}{
-		{"an unknown field", "PUT", "/v1/namespace/spec", `{"routes": [], "bogus": 1}`, 400},
-		{"null", "PUT", "/v1/namespace/spec", `null`, 400},
-		{"two objects", "PUT", "/v1/namespace/spec", `{"routes": []} {}`, 400},
-		{"nothing", "PUT", "/v1/namespace/spec", ``, 400},
-		{"an empty route", "PUT", "/v1/namespace/spec", `{"routes": [{}]}`, 422},
+		{"an unknown field", "PUT", "/v1/namespace", `{"routes": [], "bogus": 1}`, 400},
+		{"null", "PUT", "/v1/namespace", `null`, 400},
+		{"two objects", "PUT", "/v1/namespace", `{"routes": []} {}`, 400},
+		{"nothing", "PUT", "/v1/namespace", ``, 400},
+		{"an empty route", "PUT", "/v1/namespace", `{"routes": [{}]}`, 422},
 		{
-			"over the size limit", "PUT", "/v1/namespace/spec",
+			"over the size limit", "PUT", "/v1/namespace",
 			`{"routes": []}` + strings.Repeat(" ", 17<<20), 413,
 		},
 		{"the wrong method", "POST", "/v1/namespace", ``, 405},
+		{"an unknown path", "PUT", "/v1/namespace/spec", `{"routes": []}`, 404},
 		{"a removal of no kind", "DELETE", "/v1/namespace/routes", `{}`, 422},
 		{
 			"a removal that matches nothing",
@@ -535,7 +536,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	}
 
 	if out, _ := c.run("get", "api"); !strings.Contains(out, "to_internet") {
-		t.Errorf("a refused spec changed the routes: %s", out)
+		t.Errorf("a refused config changed the routes: %s", out)
 	}
 }
 
@@ -859,14 +860,14 @@ func TestStartFailure(t *testing.T) {
 
 	port := l.Addr().(*net.TCPAddr).Port
 
-	spec := fmt.Sprintf(
-		`{"spec": {"routes": [{"from_host": {"external_ip": "127.0.0.1", "external_port": %d, `+
-			`"internal_port": 3000}}]}}`,
+	config := fmt.Sprintf(
+		`{"routes": [{"from_host": {"external_ip": "127.0.0.1", "external_port": %d, `+
+			`"internal_port": 3000}}]}`,
 		port,
 	)
 
 	command := c.command("configure", "taken", "-f", "-")
-	command.Stdin = strings.NewReader(spec)
+	command.Stdin = strings.NewReader(config)
 
 	var stderrBuilder strings.Builder
 
