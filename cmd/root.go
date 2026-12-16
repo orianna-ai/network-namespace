@@ -39,9 +39,10 @@ that starts with -, as in get -- -x.
 
 configure and get print the namespace as JSON on stdout. Errors go to stderr.
 
-Exit status: exec exits with its command's status, or 128+N if signal N ended it; if the command
-doesn't start, 127 if it wasn't found, 126 if it couldn't be run, and 125 otherwise. The other
-commands exit 0, or 125 on an error.`,
+Exit status: exec exits with its command's status, or 128+N if signal N ended it. If the command
+doesn't start, exec exits 127 if it wasn't found and 126 if it couldn't be run. If exec itself
+fails, as when the namespace isn't running, it exits 125. The other commands exit 0, or 125 on an
+error.`,
 	SilenceErrors: true,
 	SilenceUsage:  true,
 	Version:       version,
