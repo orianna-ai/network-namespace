@@ -12,6 +12,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/c-robinson/iplib/v2"
+	"github.com/c-robinson/iplib/v2/iana"
+
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
@@ -43,20 +46,6 @@ type Policy struct {
 
 var (
 	loopback = netip.AddrFrom4([4]byte{127, 0, 0, 1})
-
-	// special are the ranges IANA reserves that aren't on the internet, though they aren't
-	// private either.
-	special = []netip.Prefix{
-		netip.MustParsePrefix("0.0.0.0/8"),
-		netip.MustParsePrefix("100.64.0.0/10"),
-		netip.MustParsePrefix("192.0.0.0/24"),
-		netip.MustParsePrefix("192.0.2.0/24"),
-		netip.MustParsePrefix("198.18.0.0/15"),
-		netip.MustParsePrefix("198.51.100.0/24"),
-		netip.MustParsePrefix("203.0.113.0/24"),
-		netip.MustParsePrefix("240.0.0.0/4"),
-		netip.MustParsePrefix("2001:db8::/32"),
-	}
 
 	// nat64 and sixToFour are IPv6 ranges that carry an IPv4 address: in the last 32 bits, and in
 	// the 32 bits after the first 16.
@@ -134,11 +123,13 @@ func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 	}
 }
 
-// public reports whether `address` is on the internet, and not one of the host's own. An IPv6
-// address that carries an IPv4 address is public if the IPv4 address is.
+// public reports whether `address` is on the internet: a unicast address that IANA's
+// special-purpose registry doesn't mark as only reachable locally. An IPv6 address that carries an
+// IPv4 address is public if the IPv4 address is, and isn't one of the host's own.
 func (p Policy) public(address netip.Addr) bool {
-	if !address.IsGlobalUnicast() || address.IsPrivate() ||
-		slices.ContainsFunc(special, func(s netip.Prefix) bool { return s.Contains(address) }) {
+	address = address.Unmap()
+	if !address.IsGlobalUnicast() ||
+		!iana.IsGlobal(iplib.NewNet(address.AsSlice(), address.BitLen())) {
 		return false
 	}
 
