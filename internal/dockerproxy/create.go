@@ -157,31 +157,7 @@ func (p *Proxy) labelMounts(host map[string]json.RawMessage) error {
 	}
 
 	for _, mount := range mounts {
-		var kind string
-		if raw := member(mount, "Type"); raw != nil {
-			_ = json.Unmarshal(raw, &kind)
-		}
-
-		if kind != "volume" {
-			continue
-		}
-
-		optionsRaw := member(mount, "VolumeOptions")
-		options := map[string]json.RawMessage{}
-
-		if optionsRaw != nil {
-			var err error
-			if options, err = decodeObject(optionsRaw); err != nil {
-				return fmt.Errorf("VolumeOptions: %w", err)
-			}
-		}
-
-		if err := p.label(options); err != nil {
-			return err
-		}
-
-		var err error
-		if mount["VolumeOptions"], err = json.Marshal(options); err != nil {
+		if err := p.labelMount(mount); err != nil {
 			return err
 		}
 	}
@@ -189,6 +165,38 @@ func (p *Proxy) labelMounts(host map[string]json.RawMessage) error {
 	var err error
 
 	host["Mounts"], err = json.Marshal(mounts)
+
+	return err
+}
+
+// labelMount labels the volume `mount` creates with the namespace's name, through its
+// VolumeOptions, if it's a mount of type volume.
+func (p *Proxy) labelMount(mount map[string]json.RawMessage) error {
+	var kind string
+	if raw := member(mount, "Type"); raw != nil {
+		_ = json.Unmarshal(raw, &kind)
+	}
+
+	if kind != "volume" {
+		return nil
+	}
+
+	options := map[string]json.RawMessage{}
+
+	if raw := member(mount, "VolumeOptions"); raw != nil {
+		var err error
+		if options, err = decodeObject(raw); err != nil {
+			return fmt.Errorf("VolumeOptions: %w", err)
+		}
+	}
+
+	if err := p.label(options); err != nil {
+		return err
+	}
+
+	var err error
+
+	mount["VolumeOptions"], err = json.Marshal(options)
 
 	return err
 }
