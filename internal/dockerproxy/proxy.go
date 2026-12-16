@@ -28,13 +28,17 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
-// Label is the label on each container a namespace creates, set to the namespace's name.
+// Label is the label on each container, volume and network a namespace creates, set to the
+// namespace's name.
 const Label = "network-namespace.name"
 
 // The paths of the Docker API calls the proxy checks or rewrites, with or without a version.
 var (
 	// createPath creates a container.
 	createPath = regexp.MustCompile(`^(/v[0-9.]+)?/containers/create$`)
+
+	// labelPath creates a network or a volume.
+	labelPath = regexp.MustCompile(`^(/v[0-9.]+)?/(networks|volumes)/create$`)
 
 	// buildPath builds an image.
 	buildPath = regexp.MustCompile(`^(/v[0-9.]+)?/build$`)
@@ -130,6 +134,13 @@ func (p *Proxy) handler(reverse *httputil.ReverseProxy) http.Handler {
 			}
 		}
 
+		if post && labelPath.MatchString(clean) {
+			if err := rewriteRequest(r, p.labelBody); err != nil {
+				refuse(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+
 		if post && buildPath.MatchString(clean) {
 			if err := p.checkBuild(r); err != nil {
 				refuse(w, http.StatusBadRequest, err)
@@ -167,25 +178,5 @@ var upstreamClient = &http.Client{Timeout: 30 * time.Second}
 
 // get calls the Docker daemon's GET `path`, and decodes its JSON answer into `v`.
 func (p *Proxy) get(path string, v any) error {
-	request, err := http.NewRequestWithContext(
-		p.ctx,
-		http.MethodGet,
-		"http://"+p.Upstream+path,
-		nil,
-	)
-	if err != nil {
-		return err
-	}
-
-	response, err := upstreamClient.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode != http.StatusOK {
-		return errors.New(response.Status)
-	}
-
-	return json.NewDecoder(response.Body).Decode(v)
+	return p.call(p.ctx, http.MethodGet, path, nil, v)
 }
