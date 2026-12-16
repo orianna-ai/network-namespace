@@ -278,6 +278,18 @@ type Listed struct {
 	Err error
 }
 
+// MarshalJSON is the namespace as get prints it, or its name and why it couldn't be read.
+func (l Listed) MarshalJSON() ([]byte, error) {
+	if l.Err == nil {
+		return json.Marshal(l.Namespace)
+	}
+
+	return json.Marshal(struct {
+		Name  string `json:"name"`
+		Error string `json:"error"`
+	}{l.Name, l.Err.Error()})
+}
+
 // List lists the namespaces running in `root`, by name, and removes the sockets of ones that
 // aren't. A namespace that can't be read is listed with the error.
 func List(root string) ([]Listed, error) {
