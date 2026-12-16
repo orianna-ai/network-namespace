@@ -107,7 +107,7 @@ func addOrStart(name string, spec api.NamespaceSpec) (api.Namespace, error) {
 // start starts the namespace `name` as `spec` describes, in a daemon in the background, and waits
 // until it's serving. The caller holds the namespace's lock.
 func start(name string, spec api.NamespaceSpec) (api.Namespace, error) {
-	logPath := paths.Log(namespacesDir, name)
+	logPath := paths.Log(paths.Dir(namespacesDir, name))
 
 	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {

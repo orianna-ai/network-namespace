@@ -138,13 +138,15 @@ ignoring `status`:
       {"from_host": {"external_ip": "127.0.0.1", "external_port": 32001, "internal_port": 3000}},
       …
     ],
+    "dir": "/home/me/.network-namespace/9f86d081884c7d659a2feaa0c55ad015",
     "listening_ports": [3000]
   }
 }
 ```
 
 Each route sets exactly one kind. `status.routes` are the routes as they run, with the host ports
-inbound routes listen on, and `status.listening_ports` the ports commands inside listen on.
+inbound routes listen on, `status.dir` the namespace's folder, which holds its log, and
+`status.listening_ports` the ports commands inside listen on.
 
 `subnet` is a private IPv4 subnet, from /8 to /29, inside `10.0.0.0/8`, `172.16.0.0/12`,
 `192.168.0.0/16` or `100.64.0.0/10`. `mtu` is from 68 to 65520.
@@ -210,9 +212,9 @@ run `network-namespace` too.
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside on the
 daemon's behalf and passes them back over a Unix socket.
 
-Each namespace has a directory in `~/.network-namespace`, named for the first 32 hex digits of the
-SHA-256 of its name, so any name fits and its sockets' paths depend only on `$HOME`. It holds the
-name in `name`, serves the API on `api.sock` and exec on `exec.sock`, and logs to `log`, which each
+Each namespace has a directory in `~/.network-namespace`, which `status.dir` shows. It's named for
+the first 32 hex digits of the SHA-256 of its name, so any name fits and its sockets' paths depend
+only on `$HOME`. It holds the name in `name`, serves the API on `api.sock` and exec on `exec.sock`, and logs to `log`, which each
 start of the namespace appends to. `create` locks `lock` while it checks whether the namespace
 runs and starts it, so concurrent creates start it once. Sockets left behind by a namespace that
 stopped are removed the next time `list` finds them. The API times out after 30 seconds, and

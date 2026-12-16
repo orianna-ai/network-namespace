@@ -23,6 +23,7 @@ var getCmd = &cobra.Command{
       "gateway": "192.168.127.1",
       "routes": [{"from_host": {"external_ip": "127.0.0.1", "external_port": 32001,
                                 "internal_port": 3000}}, {"to_internet": {}}],
+      "dir": "/home/me/.network-namespace/9f86d081884c7d659a2feaa0c55ad015",
       "listening_ports": [3000]
     }
   }
@@ -30,7 +31,8 @@ var getCmd = &cobra.Command{
 routes, subnet and mtu are what the namespace was given, and create -f and route -f take them
 back. An external_port of 0 asks for a free port. status is what's running: its pid 1 on the
 host, its address, the gateway address that reaches the host, its routes with the host ports
-from-host routes picked, and listening_ports, the ports commands inside listen on.`,
+from-host routes picked, dir, the folder with its sockets, lock and log, and listening_ports, the
+ports commands inside listen on.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace get web
   network-namespace get web | jq '.status.routes[].from_host.external_port // empty'`,

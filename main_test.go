@@ -86,6 +86,24 @@ func TestFromHostDefaultIP(t *testing.T) {
 	}
 }
 
+// TestStatusDir checks that status.dir is the namespace's folder, which holds its log.
+func TestStatusDir(t *testing.T) {
+	c := newCLI(t)
+
+	var namespace api.Namespace
+	if err := json.Unmarshal([]byte(c.namespace("dir")), &namespace); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := paths.Dir(c.dir(), "dir"); namespace.Status.Dir != want {
+		t.Errorf("status.dir = %q, want %q", namespace.Status.Dir, want)
+	}
+
+	if _, err := os.Stat(paths.Log(namespace.Status.Dir)); err != nil {
+		t.Errorf("no log in status.dir: %v", err)
+	}
+}
+
 // TestRouteFromHost checks that adding a route the namespace has changes nothing, and that a
 // route from the host added while a command runs reaches it too, while the first keeps its host
 // port.
@@ -489,7 +507,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("api", "to-internet")
 
-	socket := paths.APISocket(c.dir(), "api")
+	socket := paths.APISocket(paths.Dir(c.dir(), "api"))
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
@@ -563,15 +581,16 @@ func TestListBrokenNamespace(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fine")
 
-	if err := os.MkdirAll(paths.Dir(c.dir(), "broken"), 0o700); err != nil {
+	broken := paths.Dir(c.dir(), "broken")
+	if err := os.MkdirAll(broken, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(paths.NameFile(c.dir(), "broken"), []byte("broken"), 0o600); err != nil {
+	if err := os.WriteFile(paths.NameFile(broken), []byte("broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	l, err := net.Listen("unix", paths.APISocket(c.dir(), "broken"))
+	l, err := net.Listen("unix", paths.APISocket(broken))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,7 +668,7 @@ func TestLogAppends(t *testing.T) {
 	c.run("delete", "logged")
 	c.namespace("logged")
 
-	log, err := os.ReadFile(paths.Log(c.dir(), "logged"))
+	log, err := os.ReadFile(paths.Log(paths.Dir(c.dir(), "logged")))
 	if err != nil {
 		t.Fatal(err)
 	}
