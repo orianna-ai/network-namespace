@@ -23,7 +23,7 @@ var getCmd = &cobra.Command{
       "gateway": "192.168.127.1",
       "routes": [{"from_host": {"external_ip": "127.0.0.1", "external_port": 32001,
                                 "internal_port": 3000}}, {"to_internet": {}}],
-      "dir": "/home/me/.network-namespace/web",
+      "dir": "/home/me/.network-namespace/namespace/web",
       "listening_ports": [3000]
     }
   }

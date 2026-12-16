@@ -27,7 +27,7 @@ const maxBody = 16 << 20
 // Serve serves `d`'s API for the namespace `name` in `root` until the returned function is called.
 // create holds the namespace's lock while the daemon starts, so nothing else serves it at once.
 func Serve(root, name string, d *daemon.Daemon) (func(), error) {
-	if err := os.MkdirAll(paths.Dir(root, name), 0o700); err != nil {
+	if err := os.MkdirAll(paths.NamespaceDir(root, name), 0o700); err != nil {
 		return nil, err
 	}
 

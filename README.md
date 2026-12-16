@@ -138,7 +138,7 @@ ignoring `status`:
       {"from_host": {"external_ip": "127.0.0.1", "external_port": 32001, "internal_port": 3000}},
       …
     ],
-    "dir": "/home/me/.network-namespace/web",
+    "dir": "/home/me/.network-namespace/namespace/web",
     "listening_ports": [3000]
   }
 }
@@ -170,7 +170,7 @@ inbound routes listen on, `status.dir` the namespace's folder, which holds its l
   and swarm services are refused.
 
 `external_ip` is a loopback address other than `127.0.0.1`, such as `127.0.0.2`, and each namespace
-needs its own: a namespace locks it while it uses it, with a file in `~/.network-namespace`. The
+needs its own: a namespace locks it while it uses it, with `~/.network-namespace/ip/IP/lock`. The
 ports of the namespace's running containers stay forwarded however the containers start, across
 changes to the route to Docker, and across restarts of the daemon. A port that can't be forwarded,
 because something inside already listens on it, is logged as a warning to the namespace's `log`
@@ -212,13 +212,13 @@ run `network-namespace` too.
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside on the
 daemon's behalf and passes them back over a Unix socket.
 
-Each namespace has a directory named for it in `~/.network-namespace`, which `status.dir` shows.
+Each namespace has a directory, `~/.network-namespace/namespace/NAME`, which `status.dir` shows.
 It serves the API on `api.sock` and exec on `exec.sock`, and logs to `log`, which each start of
 the namespace appends to. Sockets are bound and dialled through `/proc/self/fd`, so a long `$HOME`
 doesn't hit Linux's 107-byte limit on socket paths. `create` locks `lock` while it checks whether
-the namespace runs and starts it, so concurrent creates start it once. Sockets left behind by a namespace that
-stopped are removed the next time `list` finds them. The API times out after 30 seconds, and
-`list` shows a namespace that doesn't answer as `?`.
+the namespace runs and starts it, so concurrent creates start it once. Sockets left behind by a
+namespace that stopped are removed the next time `list` finds them. The API times out after 30
+seconds, and `list` shows a namespace that doesn't answer as `?`.
 
 ## Requirements
 
