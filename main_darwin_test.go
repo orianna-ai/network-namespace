@@ -83,19 +83,20 @@ type server struct {
 	path string
 }
 
-// The Python servers bind 127.0.0.1: on a wildcard address, http.server looks up the machine's
-// own name, which can take a minute where mDNS doesn't answer for it, as on CI's Macs. Node and Go
-// bind wildcards.
-
-// pythonServer serves the files in the current folder on port 3000.
-var pythonServer = []string{"python3", "-m", "http.server", "3000", "--bind", "127.0.0.1"}
+// pythonServer serves the files in the current folder on port 3000, on every address, with
+// http.server's handler. It isn't python3 -m http.server, whose server looks up the address it
+// binds by name, which takes over a minute where mDNS doesn't answer, as on CI's Macs.
+var pythonServer = []string{"python3", "-c", `import http.server, socketserver
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+handler = http.server.SimpleHTTPRequestHandler
+socketserver.ThreadingTCPServer(("", 3000), handler).serve_forever()`}
 
 // TestSamePortInTwoNamespaces checks that a server on port 3000 runs in each of two namespaces, is
 // reached from the host on each namespace's own port, and is what localhost:3000 reaches inside.
 func TestSamePortInTwoNamespaces(t *testing.T) {
 	servers := []server{
 		{
-			name:  "python http.server",
+			name:  "python http.server handler",
 			needs: []string{"python3"},
 			command: func(*testing.T, string) []string {
 				return pythonServer
@@ -106,7 +107,7 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 			name:  "python through sh -c",
 			needs: []string{"python3"},
 			command: func(*testing.T, string) []string {
-				return []string{"sh", "-c", "exec " + strings.Join(pythonServer, " ")}
+				return []string{"sh", "-c", `exec python3 -c "$0"`, pythonServer[2]}
 			},
 			path: "/name.txt",
 		},
@@ -385,7 +386,7 @@ func TestDeleteEndsCommands(t *testing.T) {
 	c.create("end", "from-host", "--internal-port", "3000", "--external-port", strconv.Itoa(port))
 
 	dir := filesFor(t, "end")
-	server := c.start(dir, "exec", "end", "--", "sh", "-c", strings.Join(pythonServer, " "))
+	server := c.start(dir, "exec", "end", "--", "sh", "-c", `python3 -c "$0"`, pythonServer[2])
 
 	c.waitFor(fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "end")
 
