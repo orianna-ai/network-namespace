@@ -875,14 +875,14 @@ import socket, sys
 def udp():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(2)
-    s.sendto(b"query", ("127.0.0.53", 53))
+    s.sendto(b"query", ("127.0.0.153", 53))
     try:
         return s.recvfrom(100)[0].decode()
     except Exception as e:
         return "error: %s" % type(e).__name__
 def tcp():
     try:
-        s = socket.create_connection(("127.0.0.53", 53), timeout=3)
+        s = socket.create_connection(("127.0.0.153", 53), timeout=3)
         s.sendall(b"query")
         return s.recv(100).decode()
     except Exception as e:
@@ -897,13 +897,13 @@ func TestLoopbackResolver(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3")
 
-	udp, err := net.ListenPacket("udp", "127.0.0.53:53")
+	udp, err := net.ListenPacket("udp", "127.0.0.153:53")
 	if err != nil {
 		t.Skipf("can't serve DNS on the host's loopback: %v", err)
 	}
 	defer udp.Close()
 
-	tcp, err := net.Listen("tcp", "127.0.0.53:53")
+	tcp, err := net.Listen("tcp", "127.0.0.153:53")
 	if err != nil {
 		t.Skipf("can't serve DNS on the host's loopback: %v", err)
 	}
@@ -937,7 +937,7 @@ func TestLoopbackResolver(t *testing.T) {
 	}()
 
 	resolvConf := filepath.Join(t.TempDir(), "resolv.conf")
-	if err := os.WriteFile(resolvConf, []byte("nameserver 127.0.0.53\n"), 0o600); err != nil {
+	if err := os.WriteFile(resolvConf, []byte("nameserver 127.0.0.153\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

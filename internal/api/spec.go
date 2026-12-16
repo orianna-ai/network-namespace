@@ -17,8 +17,9 @@ type Spec struct {
 
 	// Subnet is the IPv4 subnet of the link between the namespace and its gateway, 192.168.127.0/24
 	// if empty. It's private, from /8 to /29, inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or
-	// 100.64.0.0/10. The gateway takes its first host address, the namespace the second, and the
-	// localhost fallback the third.
+	// 100.64.0.0/10. The gateway takes its first host address, the namespace the second, the
+	// localhost fallback the third, and the address DNS queries to a loopback resolver go to the
+	// fourth.
 	Subnet string `json:"subnet,omitempty"`
 
 	// MTU is the largest packet, in bytes, the link between the namespace and its gateway carries,
