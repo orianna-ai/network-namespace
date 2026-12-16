@@ -116,10 +116,6 @@ func (e *StartError) Error() string { return e.Message }
 // caller's signals, and returns its exit code. If the command doesn't start, the error is a
 // [*StartError].
 func (c *Client) Exec(command []string) (int, error) {
-	if err := paths.CheckSocketLengths(c.dir); err != nil {
-		return 0, err
-	}
-
 	conn, err := net.DialUnix(
 		"unixpacket",
 		nil,
@@ -187,10 +183,6 @@ func (c *Client) Exec(command []string) (int, error) {
 // call sends `body` as JSON with `method` to `path` on the namespace's API, and decodes the reply
 // into `result`, or returns the error the API gave.
 func (c *Client) call(method, path string, body, result any) error {
-	if err := paths.CheckSocketLengths(c.dir); err != nil {
-		return err
-	}
-
 	var data []byte
 
 	if body != nil {

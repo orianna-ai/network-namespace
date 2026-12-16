@@ -6,12 +6,8 @@ package paths
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"path/filepath"
 )
-
-// maxSocketPath is the longest path a Unix socket can have on Linux, without its trailing NUL.
-const maxSocketPath = 107
 
 // Dir is the folder of the namespace `name` in `root`, the namespaces' folder. The other paths
 // are in it.
@@ -38,21 +34,3 @@ func Lock(dir string) string { return filepath.Join(dir, "lock") }
 // DockerIPLock is the file in `root` that locks `ip` for the one namespace whose Docker containers
 // publish their ports on it.
 func DockerIPLock(root, ip string) string { return filepath.Join(root, ip+".lock") }
-
-// CheckSocketLengths reports whether the socket paths in the namespace's folder `dir` are too long
-// for Unix sockets. They're as long for every name, so only the namespaces' folder makes them too
-// long.
-func CheckSocketLengths(dir string) error {
-	for _, path := range []string{APISocket(dir), ExecSocket(dir)} {
-		if len(path) > maxSocketPath {
-			return fmt.Errorf(
-				"%s is %d bytes, and a Unix socket's path can be at most %d: use a shorter HOME",
-				path,
-				len(path),
-				maxSocketPath,
-			)
-		}
-	}
-
-	return nil
-}
