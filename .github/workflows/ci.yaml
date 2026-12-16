@@ -22,16 +22,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # The integration tests create user namespaces as an unprivileged user, which Ubuntu's AppArmor
-      # forbids by default.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: sudo chmod 666 /dev/net/tun
-      # TestLoopbackResolver serves DNS on port 53 of a loopback address as the runner's user.
       - run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
       - run: go build ./...
-      # Every file that needs Linux says so, so other systems build a binary that says it needs Linux.
       - run: GOOS=darwin go build ./...
-      # Each benchmark runs once, to check it still works: a shared runner is too noisy to time them.
       - run: go test -race -v -bench . -benchtime 1x ./...
   pre-commit:
     permissions:
