@@ -81,15 +81,24 @@ func (c *Client) RemoveRoutes(filter api.Route) (api.Namespace, error) {
 	return namespace, c.call(http.MethodDelete, "/v1/namespace/routes", filter, &namespace)
 }
 
-// Delete ends the namespace, and waits until it has.
+// Delete ends the namespace, and waits until it has: until the API socket it called is gone.
+// A create of the same name can start a new namespace meanwhile, with a new socket at the same
+// path, which doesn't count.
 func (c *Client) Delete() error {
+	path := paths.APISocket(c.root, c.name)
+
+	socket, err := os.Stat(path)
+	if err != nil {
+		return notRunning(c.name, err)
+	}
+
 	if err := c.call(http.MethodDelete, "/v1/namespace", nil, nil); err != nil {
 		return err
 	}
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(paths.APISocket(c.root, c.name)); errors.Is(err, os.ErrNotExist) {
+		if !sameSocket(path, socket) {
 			return nil
 		}
 
@@ -97,6 +106,14 @@ func (c *Client) Delete() error {
 	}
 
 	return fmt.Errorf("%s didn't end within 10s", c.name)
+}
+
+// sameSocket reports whether the file at `path` is still `socket`. A new socket can reuse the old
+// one's inode once it's removed, so its modification time must match too.
+func sameSocket(path string, socket os.FileInfo) bool {
+	current, err := os.Stat(path)
+
+	return err == nil && os.SameFile(current, socket) && current.ModTime().Equal(socket.ModTime())
 }
 
 // StartError is why a command exec was given didn't start.
