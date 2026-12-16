@@ -72,8 +72,7 @@ A few things worth knowing:
 - With `to-docker`, containers' published ports appear on `localhost` inside, so two namespaces can
   each run Postgres on 5432. Container, network and volume names are the namespace's own, so both
   can run a container called `db`, and each lists and removes only its own. Docker stores them as
-  `db.NAMESPACE`. `exec` sets `COMPOSE_PROJECT_NAME` to the namespace's name, and `delete` removes
-  the containers, volumes and networks the namespace created.
+  `db.NAMESPACE`. `delete` removes the containers, volumes and networks the namespace created.
 
 ## How it works
 
