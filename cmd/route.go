@@ -217,7 +217,7 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 		return api.Namespace{}, errors.New("give -f or a KIND, not both, and -f without --remove")
 	}
 
-	spec, err := api.ReadSpec(routeFile, args[0], cmd.InOrStdin())
+	spec, err := readSpec(routeFile, args[0], cmd.InOrStdin())
 	if err != nil {
 		return api.Namespace{}, err
 	}

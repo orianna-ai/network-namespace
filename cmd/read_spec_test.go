@@ -1,4 +1,4 @@
-package api
+package cmd
 
 import (
 	"os"
@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestReadSpec checks that ReadSpec reads a file or stdin, keeps routes given twice once, and
+// TestReadSpec checks that readSpec reads a file or stdin, keeps routes given twice once, and
 // says which it read when it fails.
 func TestReadSpec(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "web.json")
@@ -23,17 +23,26 @@ func TestReadSpec(t *testing.T) {
 		stdin string
 		want  string
 	}{
-		{"a file", file, "", ""},
-		{"stdin", "-", `{"routes": [{"to_internet": {}}, {"to_internet": {}}]}`, ""},
-		{"stdin with no JSON", "-", " ", "stdin is empty"},
-		{"another namespace", "-", `{"name": "db", "routes": []}`, "describes db, not web"},
-		{"invalid JSON", "-", `{"routes": [}`, "stdin: "},
-		{"no such file", filepath.Join(t.TempDir(), "none.json"), "", "no such file"},
+		{name: "a file", path: file},
+		{
+			name:  "stdin",
+			path:  "-",
+			stdin: `{"routes": [{"to_internet": {}}, {"to_internet": {}}]}`,
+		},
+		{name: "stdin with no JSON", path: "-", stdin: " ", want: "stdin is empty"},
+		{
+			name:  "another namespace",
+			path:  "-",
+			stdin: `{"name": "db", "routes": []}`,
+			want:  "describes db, not web",
+		},
+		{name: "invalid JSON", path: "-", stdin: `{"routes": [}`, want: "stdin: "},
+		{name: "no such file", path: filepath.Join(t.TempDir(), "none.json"), want: "no such file"},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			spec, err := ReadSpec(test.path, "web", strings.NewReader(test.stdin))
+			spec, err := readSpec(test.path, "web", strings.NewReader(test.stdin))
 
 			switch {
 			case test.want == "" && err != nil:

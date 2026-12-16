@@ -1,24 +1,26 @@
-package api
+package cmd
 
 import (
 	"errors"
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-// ReadSpec reads the spec of the namespace `name` from a namespace as JSON in the file at `path`,
+// readSpec reads the spec of the namespace `name` from a namespace as JSON in the file at `path`,
 // or in `stdin` if `path` is -. The JSON's name, if it has one, must be `name`, its status is
 // ignored, and routes given twice are kept once.
-func ReadSpec(path, name string, stdin io.Reader) (NamespaceSpec, error) {
+func readSpec(path, name string, stdin io.Reader) (api.NamespaceSpec, error) {
 	namespace, err := readNamespace(path, stdin)
 	if err != nil {
-		return NamespaceSpec{}, err
+		return api.NamespaceSpec{}, err
 	}
 
 	if namespace.Name != "" && namespace.Name != name {
-		return NamespaceSpec{}, fmt.Errorf("%s describes %s, not %s", source(path), namespace.Name,
-			name)
+		return api.NamespaceSpec{}, fmt.Errorf("%s describes %s, not %s", source(path),
+			namespace.Name, name)
 	}
 
 	return namespace.WithoutDuplicates(), nil
@@ -34,28 +36,28 @@ func source(path string) string {
 }
 
 // readNamespace reads a namespace as JSON from the file at `path`, or from `stdin` if `path` is -.
-func readNamespace(path string, stdin io.Reader) (Namespace, error) {
+func readNamespace(path string, stdin io.Reader) (api.Namespace, error) {
 	r := stdin
 
 	if path != "-" {
 		file, err := os.Open(path)
 		if err != nil {
-			return Namespace{}, err
+			return api.Namespace{}, err
 		}
 		defer file.Close()
 
 		r = file
 	}
 
-	var namespace Namespace
+	var namespace api.Namespace
 
-	err := Decode(r, &namespace)
-	if errors.Is(err, ErrEmpty) {
-		return Namespace{}, fmt.Errorf("%s is empty", source(path))
+	err := api.Decode(r, &namespace)
+	if errors.Is(err, api.ErrEmpty) {
+		return api.Namespace{}, fmt.Errorf("%s is empty", source(path))
 	}
 
 	if err != nil {
-		return Namespace{}, fmt.Errorf("%s: %w", source(path), err)
+		return api.Namespace{}, fmt.Errorf("%s: %w", source(path), err)
 	}
 
 	return namespace, nil
