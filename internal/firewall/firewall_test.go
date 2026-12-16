@@ -1,6 +1,7 @@
 package firewall
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"slices"
@@ -90,6 +91,7 @@ func TestTarget(t *testing.T) {
 			"",
 		},
 		{"host address", []string{"to-internet"}, false, "198.51.99.2:9998", ""},
+		{"maybe the host", []string{"to-internet"}, false, "198.51.99.9:443", ""},
 		{"host IPv6 address", []string{"to-internet"}, false, "[2600::2]:443", ""},
 		{"host address in 6to4", []string{"to-internet"}, false, "[2002:c633:6302::1]:443", ""},
 		{"host address in NAT64", []string{"to-internet"}, false, "[64:ff9b::c633:6302]:443", ""},
@@ -161,6 +163,28 @@ func TestTarget(t *testing.T) {
 	}
 }
 
+// TestIsHost checks that the kernel's own addresses count as the host's, including those of a
+// local route that no interface has, such as 127.0.0.2.
+func TestIsHost(t *testing.T) {
+	tests := []struct {
+		name    string
+		address string
+		want    bool
+	}{
+		{"an interface's address", "127.0.0.1", true},
+		{"a local route's address", "127.0.0.2", true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := IsHost(netip.MustParseAddr(test.address))
+			if err != nil || got != test.want {
+				t.Errorf("IsHost(%s) = %v, %v; want %v", test.address, got, err, test.want)
+			}
+		})
+	}
+}
+
 func TestResolvers(t *testing.T) {
 	path := t.TempDir() + "/resolv.conf"
 
@@ -177,8 +201,9 @@ func TestResolvers(t *testing.T) {
 }
 
 // policy is the policy of a namespace on 192.168.127.0/24 with `routes` out of it, whose host has
-// the addresses 127.0.0.1, 198.51.99.2, 2600::2 and ::1, and the resolvers 169.254.20.10 and
-// either 203.0.113.53 or, with `loopbackResolver`, 127.0.0.53.
+// the addresses 127.0.0.1, 198.51.99.2, 2600::2 and ::1, can't tell whether 198.51.99.9 is its,
+// and has the resolvers 169.254.20.10 and either 203.0.113.53 or, with `loopbackResolver`,
+// 127.0.0.53.
 func policy(t *testing.T, routes []string, loopbackResolver bool) Policy {
 	t.Helper()
 
@@ -187,12 +212,20 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) Policy {
 		resolvers = addresses("127.0.0.53", "169.254.20.10")
 	}
 
+	host := addresses("127.0.0.1", "198.51.99.2", "2600::2", "::1")
+
 	p := Policy{
-		Gateway:       netip.MustParseAddr("192.168.127.1"),
-		Localhost:     netip.MustParseAddr("192.168.127.3"),
-		DNS:           netip.MustParseAddr("192.168.127.4"),
-		Resolvers:     resolvers,
-		HostAddresses: addresses("127.0.0.1", "198.51.99.2", "2600::2", "::1"),
+		Gateway:   netip.MustParseAddr("192.168.127.1"),
+		Localhost: netip.MustParseAddr("192.168.127.3"),
+		DNS:       netip.MustParseAddr("192.168.127.4"),
+		Resolvers: resolvers,
+		IsHost: func(address netip.Addr) (bool, error) {
+			if address == netip.MustParseAddr("198.51.99.9") {
+				return false, errors.New("no route")
+			}
+
+			return slices.Contains(host, address), nil
+		},
 	}
 
 	for _, s := range routes {

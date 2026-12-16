@@ -5,8 +5,8 @@ package firewall
 import (
 	"bufio"
 	"cmp"
+	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"os"
 	"slices"
@@ -14,6 +14,8 @@ import (
 
 	"github.com/c-robinson/iplib/v2"
 	"github.com/c-robinson/iplib/v2/iana"
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
@@ -39,9 +41,9 @@ type Policy struct {
 	// Resolvers are the host's DNS resolvers, which may be on a private network or loopback.
 	Resolvers []netip.Addr
 
-	// HostAddresses are the addresses on the host's interfaces, which a route to the internet
-	// doesn't reach.
-	HostAddresses []netip.Addr
+	// IsHost reports whether an address is the host's, which a route to the internet doesn't
+	// reach. It's asked on each connection, so it sees addresses the host gains later.
+	IsHost func(address netip.Addr) (bool, error)
 }
 
 var (
@@ -101,13 +103,11 @@ func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 
 		return destination, nil
 
-	case slices.Contains(p.HostAddresses, address):
-		return netip.AddrPort{}, fmt.Errorf(
-			"%s is the host's own address, which only a route to the host reaches",
-			destination,
-		)
+	case public(address):
+		if err := p.checkNotHost(address); err != nil {
+			return netip.AddrPort{}, fmt.Errorf("%s %w", destination, err)
+		}
 
-	case p.public(address):
 		if !p.internetPort(destination.Port()) {
 			return netip.AddrPort{}, fmt.Errorf(
 				"%s is on the internet, on a port no route reaches",
@@ -127,28 +127,51 @@ func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 
 // public reports whether `address` is on the internet: a unicast address that IANA's
 // special-purpose registry doesn't mark as only reachable locally. An IPv6 address that carries an
-// IPv4 address is public if the IPv4 address is, and isn't one of the host's own.
-func (p Policy) public(address netip.Addr) bool {
+// IPv4 address is public if the IPv4 address is.
+func public(address netip.Addr) bool {
 	address = address.Unmap()
 	if !address.IsGlobalUnicast() ||
 		!iana.IsGlobal(iplib.NewNet(address.AsSlice(), address.BitLen())) {
 		return false
 	}
 
-	var embedded []byte
+	ipv4, ok := embedded(address)
 
+	return !ok || public(ipv4)
+}
+
+// embedded is the IPv4 address a NAT64 or 6to4 address carries, if `address` is one.
+func embedded(address netip.Addr) (netip.Addr, bool) {
 	switch bytes := address.As16(); {
 	case nat64.Contains(address):
-		embedded = bytes[12:16]
+		return netip.AddrFrom4([4]byte(bytes[12:16])), true
 	case sixToFour.Contains(address):
-		embedded = bytes[2:6]
+		return netip.AddrFrom4([4]byte(bytes[2:6])), true
 	default:
-		return true
+		return netip.Addr{}, false
+	}
+}
+
+// checkNotHost refuses `address` if it, or the IPv4 address it carries, is the host's, or if
+// IsHost can't tell.
+func (p Policy) checkNotHost(address netip.Addr) error {
+	candidates := []netip.Addr{address}
+	if ipv4, ok := embedded(address); ok {
+		candidates = append(candidates, ipv4)
 	}
 
-	ipv4 := netip.AddrFrom4([4]byte(embedded))
+	for _, candidate := range candidates {
+		host, err := p.IsHost(candidate)
+		if err != nil {
+			return fmt.Errorf("may be the host's own address: %w", err)
+		}
 
-	return !slices.Contains(p.HostAddresses, ipv4) && p.public(ipv4)
+		if host {
+			return errors.New("is the host's own address, which only a route to the host reaches")
+		}
+	}
+
+	return nil
 }
 
 // externalPort is the host port a route to the host carries `port` inside to, if one does.
@@ -205,20 +228,16 @@ func Resolvers(path string) []netip.Addr {
 	return resolvers
 }
 
-// HostAddresses lists the addresses on the host's interfaces.
-func HostAddresses() ([]netip.Addr, error) {
-	addresses, err := net.InterfaceAddrs()
+// IsHost reports whether the host's kernel delivers packets for `address` to the host itself, as
+// it does for the host's own addresses and for local routes that have no address.
+func IsHost(address netip.Addr) (bool, error) {
+	routes, err := netlink.RouteGet(address.AsSlice())
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 
-	var result []netip.Addr
-
-	for _, address := range addresses {
-		if prefix, err := netip.ParsePrefix(address.String()); err == nil {
-			result = append(result, prefix.Addr().Unmap())
-		}
-	}
-
-	return result, nil
+	return slices.ContainsFunc(
+		routes,
+		func(route netlink.Route) bool { return route.Type == unix.RTN_LOCAL },
+	), nil
 }
