@@ -48,9 +48,24 @@ jobs:
             echo "$program: ${path:-missing}"
             if [ -n "$path" ]; then codesign -dv "$(realpath "$path")" 2>&1 | grep -E '^(Format|CodeDirectory)' || true; fi
           done
-      - run: cc -dynamiclib -Wall -Wextra -arch arm64 -arch x86_64 -o "$RUNNER_TEMP/shim.dylib" internal/shim/csource/shim.c
+      - run: cc -dynamiclib -Wall -Wextra -arch arm64 -arch arm64e -arch x86_64 -o "$RUNNER_TEMP/shim.dylib" internal/shim/csource/shim.c
+      - run: csrutil status
       - run: go build ./...
       - run: go vet ./...
+      - name: Diagnose a Python server in a namespace
+        run: |
+          go build -o "$RUNNER_TEMP/nn" .
+          nn="$RUNNER_TEMP/nn"
+          "$nn" create diag
+          "$nn" route diag from-host --internal-port 3000 --external-port 32001
+          cd "$RUNNER_TEMP"
+          "$nn" exec diag -- python3 -u -X faulthandler -c 'import faulthandler, runpy, sys; faulthandler.dump_traceback_later(8); sys.argv = ["http.server", "3000"]; runpy.run_module("http.server", run_name="__main__")' > diag.log 2>&1 &
+          sleep 4
+          curl -sv -m 3 http://127.0.0.1:32001/ -o /dev/null || true
+          lsof -nP -iTCP:3000 || true
+          sleep 6
+          cat diag.log
+          "$nn" delete diag
       - run: go test -v ./...
   pre-commit:
     permissions:

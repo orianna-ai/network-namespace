@@ -69,7 +69,7 @@ func build(dir, path string) error {
 	defer os.Remove(temp)
 
 	cc := exec.Command(
-		"cc", "-dynamiclib", "-O2", "-Wall", "-arch", "arm64", "-arch", "x86_64",
+		"cc", "-dynamiclib", "-O2", "-Wall", "-arch", "arm64", "-arch", "arm64e", "-arch", "x86_64",
 		"-o", temp, src.Name(),
 	)
 

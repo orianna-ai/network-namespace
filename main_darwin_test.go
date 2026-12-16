@@ -224,7 +224,10 @@ func TestShimStaysThroughShells(t *testing.T) {
 		{name: "sh -c", command: []string{"sh", "-c", "python3 -c '" + probe + "'"}},
 		{name: "bash -lc", command: []string{"bash", "-lc", "python3 -c '" + probe + "'"}},
 		{name: "zsh -c", command: []string{"zsh", "-c", "python3 -c '" + probe + "'"}},
-		{name: "nested sh -c", command: []string{"sh", "-c", `sh -c "python3 -c '` + probe + `'"`}},
+		{
+			name:    "nested sh -c",
+			command: []string{"sh", "-c", `sh -c 'python3 -c "$0"' '` + probe + `'`},
+		},
 		{name: "env", command: []string{"/usr/bin/env", "A=1", "python3", "-c", probe}},
 	}
 
@@ -243,6 +246,10 @@ func TestShimStaysThroughShells(t *testing.T) {
 // the host's, not the namespace's.
 func TestProtectedProgramsRunWithoutShim(t *testing.T) {
 	needs(t, "python3")
+
+	if out, _ := exec.Command("csrutil", "status").Output(); !strings.Contains(string(out), "enabled") {
+		t.Skipf("System Integrity Protection is off: %s", out)
+	}
 
 	c := newCLI(t)
 	port := freePort(t)
