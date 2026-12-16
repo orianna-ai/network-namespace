@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"syscall"
 
 	"github.com/vishvananda/netlink"
@@ -25,11 +26,21 @@ const HelperCommand = "__helper"
 
 // helperConfig is what the daemon tells the helper on its command line.
 type helperConfig struct {
-	Address  netip.Prefix `json:"address"`
-	Gateway  netip.Addr   `json:"gateway"`
-	MTU      int          `json:"mtu"`
-	TapName  string       `json:"tap_name"`
-	Fallback netip.Addr   `json:"fallback"`
+	// Address is the namespace's address on its TAP device.
+	Address netip.Prefix `json:"address"`
+
+	// Gateway is the address the namespace routes through.
+	Gateway netip.Addr `json:"gateway"`
+
+	// MTU is the TAP device's MTU.
+	MTU int `json:"mtu"`
+
+	// TapName is the TAP device's name.
+	TapName string `json:"tap_name"`
+
+	// Fallback is where connections to 127.0.0.1 go, while the fallback is on, when nothing
+	// inside listens on their port.
+	Fallback netip.Addr `json:"fallback"`
 }
 
 // controlFD is the helper's end of the socket pair, passed as its first extra file.
@@ -42,6 +53,9 @@ const controlFD = 3
 // so does the helper, and with it every process in the namespace.
 func RunHelper(arg string) int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)).With("process", "helper"))
+
+	// Commands inside mustn't inherit the socket the daemon talks to the helper over.
+	unix.CloseOnExec(controlFD)
 
 	var config helperConfig
 	if err := json.Unmarshal([]byte(arg), &config); err != nil {
@@ -60,26 +74,46 @@ func RunHelper(arg string) int {
 	return h.run()
 }
 
+// helper is the state of the helper process.
 type helper struct {
+	// config is what the daemon told the helper.
 	config helperConfig
-	tap    *os.File
-	execs  chan execRequest
 
-	// exits are the exit sockets of the commands running, by pid. Only run's goroutine uses them.
+	// tap is the TAP device until the daemon takes it.
+	tap *os.File
+
+	// execs are the commands to run, which run's goroutine starts.
+	execs chan execRequest
+
+	// mu guards exits.
+	mu sync.Mutex
+
+	// exits are the exit sockets of the commands running, by pid. A pid is in it from when its
+	// command starts until it's reaped, so while it's in it, it can't be reused.
 	exits map[int]*os.File
 
 	// fallback is the localhost fallback while it's on. Only the serving goroutine uses it.
 	fallback *fallback
 }
 
+// execRequest is a command for run's goroutine to start.
 type execRequest struct {
+	// request is the exec request.
 	request request
-	files   []*os.File
-	reply   chan execReply
+
+	// files are the command's stdin, stdout and stderr, and its exit socket.
+	files []*os.File
+
+	// reply is where the command's pid, or why it didn't start, goes.
+	reply chan execReply
 }
 
+// execReply is how starting a command went.
 type execReply struct {
+	// pid is the command's pid.
 	pid int
+
+	// err is why the command didn't start.
 	err error
 }
 
@@ -155,7 +189,11 @@ func (h *helper) exec(r request, files []*os.File) (int, error) {
 
 	// Release sets process.Pid to -1, and signals go to the command's process group by its pid.
 	pid := process.Pid
+
+	h.mu.Lock()
 	h.exits[pid] = files[3]
+	h.mu.Unlock()
+
 	_ = process.Release()
 
 	return pid, nil
@@ -163,6 +201,10 @@ func (h *helper) exec(r request, files []*os.File) (int, error) {
 
 // reap collects every exited child, as pid 1 must, and reports the exits of the commands it ran.
 func (h *helper) reap() {
+	// Held while reaping, so that signal can't send to a pid reaped since it looked.
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
 	for {
 		var status unix.WaitStatus
 
@@ -243,40 +285,15 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 		return nil, response{Pid: result.pid}, result.err
 
 	case opSignal:
-		return nil, response{}, unix.Kill(-r.Pid, syscall.Signal(r.Signal))
+		return nil, response{}, h.signal(r.Pid, syscall.Signal(r.Signal))
 
-	case opDial:
-		// Marked, so that the NAT rule leaves it inside even before the fallback sees the port.
-		dialer := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
-			var markErr error
-
-			err := c.Control(func(fd uintptr) {
-				markErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, insideMark)
-			})
-
-			return errors.Join(err, markErr)
-		}}
-
-		conn, err := dialer.Dial(
-			"tcp",
-			netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), r.Port).String(),
-		)
-		if err != nil {
-			conn, err = dialer.Dial(
-				"tcp",
-				netip.AddrPortFrom(netip.IPv6Loopback(), r.Port).String(),
-			)
-		}
-
+	case opSocket:
+		file, err := openSocket(r.IPv6)
 		if err != nil {
 			return nil, response{}, err
 		}
 
-		defer conn.Close()
-
-		file, err := conn.(*net.TCPConn).File()
-
-		return []*os.File{file}, response{}, err
+		return []*os.File{file}, response{}, nil
 
 	case opListen:
 		l, err := net.Listen("tcp", r.Address)
@@ -310,6 +327,41 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 	}
 
 	return nil, response{}, fmt.Errorf("unknown request %q", r.Op)
+}
+
+// signal sends `sig` to the process group of `pid`, a command the helper ran, unless the command
+// has exited and its pid may have been reused.
+func (h *helper) signal(pid int, sig syscall.Signal) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if _, ok := h.exits[pid]; !ok {
+		return fmt.Errorf("process %d has exited", pid)
+	}
+
+	return unix.Kill(-pid, sig)
+}
+
+// openSocket opens an unconnected TCP socket, IPv6 if `ipv6` is set, for the daemon to connect
+// from inside. It's marked, so that the NAT rule leaves it inside even before the fallback sees
+// the port.
+func openSocket(ipv6 bool) (*os.File, error) {
+	family := unix.AF_INET
+	if ipv6 {
+		family = unix.AF_INET6
+	}
+
+	fd, err := unix.Socket(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_MARK, insideMark); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+
+	return os.NewFile(uintptr(fd), "socket"), nil
 }
 
 // setFallback turns the localhost fallback on or off.

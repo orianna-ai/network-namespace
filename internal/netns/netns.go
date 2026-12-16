@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -24,23 +25,36 @@ import (
 
 // Options configure a namespace.
 type Options struct {
-	// Address is the namespace's address on its TAP device, Gateway the address it routes
-	// through, and MTU the device's MTU.
+	// Address is the namespace's address on its TAP device.
 	Address netip.Prefix
+
+	// Gateway is the address the namespace routes through.
 	Gateway netip.Addr
-	MTU     int
+
+	// MTU is the TAP device's MTU.
+	MTU int
 
 	// Fallback is where connections to 127.0.0.1 inside go, while the fallback is on, when nothing
 	// inside listens on their port: an address on the gateway's side of the link.
 	Fallback netip.Addr
 }
 
+// dialTimeout is how long Dial waits for a connection inside.
+const dialTimeout = 5 * time.Second
+
 // Namespace is a running namespace.
 type Namespace struct {
+	// helper is the helper process, pid 1 of the namespace.
 	helper *exec.Cmd
-	conn   *os.File
-	mu     sync.Mutex
-	done   chan struct{}
+
+	// conn is the daemon's end of the socket pair it talks to the helper over.
+	conn *os.File
+
+	// mu serializes calls to the helper, and guards conn.
+	mu sync.Mutex
+
+	// done is closed when the helper has exited.
+	done chan struct{}
 }
 
 // Start starts the helper in new namespaces.
@@ -106,8 +120,12 @@ func Start(options Options) (*Namespace, error) {
 
 		_ = helper.Wait()
 
-		conn.Close()
+		// No call starts once done is closed, and none is in progress while mu is held, so none
+		// uses conn's file descriptor after it's closed and reused.
 		close(n.done)
+		n.mu.Lock()
+		conn.Close()
+		n.mu.Unlock()
 
 		select {}
 	}()
@@ -145,7 +163,10 @@ type Process struct {
 	// Pid is the command's pid inside the namespace.
 	Pid int
 
-	n      *Namespace
+	// n is the namespace the command runs in.
+	n *Namespace
+
+	// status is the socket the helper writes the command's exit to.
 	status *os.File
 }
 
@@ -191,19 +212,30 @@ func (p *Process) Signal(sig syscall.Signal) error {
 	return err
 }
 
-// Dial connects to 127.0.0.1:port inside the namespace, or to [::1]:port if nothing listens there.
+// Dial connects to 127.0.0.1:port inside the namespace, or to [::1]:port if that fails. The helper
+// only opens the socket, so a port that's slow to accept holds up no other call.
 func (n *Namespace) Dial(port uint16) (net.Conn, error) {
-	files, _, err := n.call(request{Op: opDial, Port: port})
+	conn, err := n.dial(netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), port))
+	if err != nil {
+		conn, err = n.dial(netip.AddrPortFrom(netip.IPv6Loopback(), port))
+	}
+
+	return conn, err
+}
+
+// dial connects to `address` inside the namespace, on a socket the helper opens there.
+func (n *Namespace) dial(address netip.AddrPort) (net.Conn, error) {
+	files, _, err := n.call(request{Op: opSocket, IPv6: address.Addr().Is6()})
 	if err != nil {
 		return nil, err
 	}
 	defer seqpacket.Close(files)
 
 	if len(files) != 1 {
-		return nil, errors.New("no connection passed back")
+		return nil, errors.New("no socket passed back")
 	}
 
-	return net.FileConn(files[0])
+	return connect(files[0], address, dialTimeout)
 }
 
 // Listen listens on address inside the namespace.
@@ -286,4 +318,81 @@ func (n *Namespace) call(r request, files ...*os.File) ([]*os.File, response, er
 	}
 
 	return passed, result, nil
+}
+
+// connect connects a copy of `socket`, an unconnected TCP socket, to `address`, waiting up to
+// `timeout`.
+func connect(socket *os.File, address netip.AddrPort, timeout time.Duration) (net.Conn, error) {
+	fd, err := unix.FcntlInt(socket.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := unix.SetNonblock(fd, true); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+
+	// Non-blocking, so that the runtime's poller waits for it.
+	file := os.NewFile(uintptr(fd), "socket")
+	defer file.Close()
+
+	var sockaddr unix.Sockaddr = &unix.SockaddrInet4{
+		Port: int(address.Port()),
+		Addr: address.Addr().As4(),
+	}
+	if address.Addr().Is6() {
+		sockaddr = &unix.SockaddrInet6{Port: int(address.Port()), Addr: address.Addr().As16()}
+	}
+
+	if err := file.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
+
+	raw, err := file.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		started    bool
+		connectErr error
+	)
+
+	// Write calls this until it returns true, waiting for the socket to be writable in between.
+	// It connects on the first call, as Write forgets what was writable before it starts.
+	err = raw.Write(func(fd uintptr) bool {
+		if !started {
+			started = true
+			connectErr = unix.Connect(int(fd), sockaddr)
+
+			return !errors.Is(connectErr, unix.EINPROGRESS)
+		}
+
+		connectErr = nil
+
+		code, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_ERROR)
+		if err != nil {
+			connectErr = err
+			return true
+		}
+
+		if code != 0 {
+			connectErr = unix.Errno(code)
+			return true
+		}
+
+		_, err = unix.Getpeername(int(fd))
+
+		return !errors.Is(err, unix.ENOTCONN)
+	})
+	if err == nil {
+		err = connectErr
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("dial %s: %w", address, err)
+	}
+
+	return net.FileConn(file)
 }
