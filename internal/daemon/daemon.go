@@ -182,8 +182,8 @@ func (d *Daemon) Get() api.Namespace {
 		NamespaceSpec: spec,
 		Status: &api.NamespaceStatus{
 			PID:            d.ns.PID(),
-			Address:        d.address.String(),
-			Gateway:        d.gateway.String(),
+			IP:             d.address.String(),
+			GatewayIP:      d.gateway.String(),
 			Routes:         routes,
 			Dir:            paths.NamespaceDir(d.root, d.name),
 			ListeningPorts: d.listening(),
