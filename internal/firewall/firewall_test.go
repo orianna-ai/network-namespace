@@ -191,6 +191,41 @@ func TestTarget(t *testing.T) {
 	}
 }
 
+// TestTargetRefused checks that a policy without IsHost, such as the zero Policy the daemon starts
+// with, refuses connections rather than panicking, and that a connection no route to the internet
+// reaches is refused without asking IsHost, which costs a netlink round trip.
+func TestTargetRefused(t *testing.T) {
+	unasked := func(netip.Addr) (bool, error) {
+		t.Error("IsHost was asked about a connection no route reaches")
+		return false, nil
+	}
+
+	tests := []struct {
+		name   string
+		routes []api.Route
+		isHost func(netip.Addr) (bool, error)
+	}{
+		{name: "the zero policy", routes: nil, isHost: nil},
+		{name: "no IsHost", routes: []api.Route{{ToInternet: &api.ToInternet{}}}, isHost: nil},
+		{
+			name:   "port no route reaches",
+			routes: []api.Route{{ToInternet: &api.ToInternet{ExternalPort: 80}}},
+			isHost: unasked,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p := &Policy{Routes: test.routes, IsHost: test.isHost}
+
+			destination := netip.MustParseAddrPort("8.8.8.8:443")
+			if got, err := p.Target(destination); err == nil {
+				t.Errorf("Target(%s) = %v, want an error", destination, got)
+			}
+		})
+	}
+}
+
 // TestIsHost checks that the kernel's own addresses count as the host's, including those of a
 // local route that no interface has, such as 127.0.0.2.
 func TestIsHost(t *testing.T) {

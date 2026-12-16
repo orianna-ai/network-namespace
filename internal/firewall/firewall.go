@@ -43,7 +43,9 @@ type Policy struct {
 	Resolvers []netip.Addr
 
 	// IsHost reports whether an address is the host's, which a route to the internet doesn't
-	// reach. It's asked on each connection, so it sees addresses the host gains later.
+	// reach. It's asked on each connection a route to the internet would otherwise carry, so it
+	// sees addresses the host gains later. If it's nil, no address can be shown not to be the
+	// host's, so a route to the internet reaches nothing.
 	IsHost func(address netip.Addr) (bool, error)
 
 	// parseOnce parses the routes to the internet into internet, the first time they're needed.
@@ -104,15 +106,15 @@ func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 		return destination, nil
 
 	default:
-		if err := p.checkNotHost(address); err != nil {
-			return netip.AddrPort{}, fmt.Errorf("%s %w", destination, err)
-		}
-
 		if !p.reachesInternet(destination) {
 			return netip.AddrPort{}, fmt.Errorf(
 				"%s is on a port no route to the internet reaches, or in a range it blocks",
 				destination,
 			)
+		}
+
+		if err := p.checkNotHost(address); err != nil {
+			return netip.AddrPort{}, fmt.Errorf("%s %w", destination, err)
 		}
 
 		return destination, nil
@@ -162,6 +164,10 @@ func embedded(address netip.Addr) (netip.Addr, bool) {
 // checkNotHost refuses `address` if it, or the IPv4 address it carries, is the host's, or if
 // IsHost can't tell.
 func (p *Policy) checkNotHost(address netip.Addr) error {
+	if p.IsHost == nil {
+		return errors.New("may be the host's own address: nothing can tell")
+	}
+
 	candidates := []netip.Addr{address}
 	if ipv4, ok := embedded(address); ok {
 		candidates = append(candidates, ipv4)
