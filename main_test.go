@@ -412,6 +412,32 @@ func TestOwnProc(t *testing.T) {
 	_ = c.command("delete", "nested").Run()
 }
 
+// TestOwnProcWhereProcIsCovered checks that commands see their own pids in /proc where the host
+// covers part of it, as Kubernetes does, which leaves a namespace unable to mount a /proc of its
+// own.
+func TestOwnProcWhereProcIsCovered(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "unshare")
+
+	cover := `mount --bind /dev/null /proc/uptime && exec "$@"`
+	create := exec.Command("unshare", "--user", "--map-root-user", "--mount", "--",
+		"sh", "-c", cover, "sh", c.bin, "create", "covered")
+	create.Env = c.env
+
+	if out, err := create.CombinedOutput(); err != nil {
+		t.Skipf("can't cover /proc/uptime here: %v: %s", err, out)
+	}
+
+	t.Cleanup(func() { c.run("delete", "covered") })
+
+	script := `echo $$; exec cut -d" " -f1 /proc/self/stat`
+
+	out, code := c.run("exec", "covered", "--", "sh", "-c", script)
+	if lines := strings.Fields(out); code != 0 || len(lines) != 2 || lines[0] != lines[1] {
+		t.Errorf("exec: %d, %q; want the shell's pid twice", code, out)
+	}
+}
+
 // TestExecHasNoCapabilities checks that commands inside have no capabilities, nor any they could
 // gain from a file's inheritable capabilities.
 func TestExecHasNoCapabilities(t *testing.T) {

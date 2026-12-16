@@ -229,10 +229,15 @@ host's `localhost`, and bypass the proxy's rules.
 ## How it works
 
 `create` starts a daemon in the background, which runs until `delete`. The daemon starts a helper
-as pid 1 of new user, mount, network, pid, IPC and UTS namespaces. The user namespace maps only the
-caller's uid, so this needs no privileges, setuid helpers or subordinate ids. The helper brings up
-loopback and a TAP device, mounts a `/proc` of the namespace's own pids, and starts commands without
-any capabilities. When the daemon ends, the helper and every process in the namespace end with it.
+in new user, network, IPC and UTS namespaces. The user namespace maps only the caller's uid, so this
+needs no privileges, setuid helpers or subordinate ids. The helper brings up loopback and a TAP
+device, and starts commands without any capabilities. It's their subreaper, so every process started
+inside stays its descendant, also one that daemonizes or starts a session of its own. When the
+daemon ends, or is killed, the helper kills each of them, and exits.
+
+Commands share the host's pids, so `$$`, `/proc`, `ps`, `pkill` and `lsof` work inside as they do
+outside. A pid namespace would need a `/proc` of its own, which hosts that cover part of theirs,
+as Kubernetes pods do, don't let an unprivileged namespace mount.
 
 - **Outbound.** gVisor's TCP/IP stack serves the TAP device in the daemon. It terminates each TCP
   connection and UDP flow a command opens, checks it against the routes, and carries it on over an
@@ -247,8 +252,8 @@ any capabilities. When the daemon ends, the helper and every process in the name
 - **Exec** passes the caller's stdin, stdout and stderr to the helper, which starts the command on
   them and passes back its exit status.
 
-Only the network and pids are private. Commands inside see the host's filesystem, except `/proc`,
-as the same user, so Unix sockets and other filesystem IPC aren't isolated. They reach the host's
+Only the network is private. Commands inside see the host's filesystem and processes, as the same
+user, so Unix sockets and other filesystem IPC aren't isolated. They reach the host's
 Docker socket if the user is in the docker group, the systemd user bus, ssh-agent, and this tool's
 own API sockets, so they can run `network-namespace` too, and create namespaces of their own.
 
