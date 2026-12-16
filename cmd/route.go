@@ -76,7 +76,19 @@ from-host route on a host port something else uses is an error, and changes noth
 --remove with no fields removes every route of the kind. A from-host route whose host port was
 picked matches that port too. It's an error if no route matches.
 
-Ports are from 1 to 65535: leave a port's flag out for any port, or a free one.`,
+Ports are from 1 to 65535: leave a port's flag out for any port, or a free one.
+
+Inbound routes that stay keep their host ports and connections, and removed ones close theirs.
+Outbound changes apply to new connections; UDP flows last up to 10 minutes. Refused connections
+fail at once, and are logged to the namespace's log once a minute for each destination.
+
+The route to Docker passes requests to the host's daemon, except that: containers, volumes and
+networks created inside are labelled network-namespace.name=NAME, and delete removes them; TCP
+ports containers publish on a wildcard or loopback address, or with -P, are published on
+--external-ip instead and reach localhost inside; publishing on another address, --network host,
+another container's network and swarm services are refused. A namespace has at most one route to
+Docker, and locks its --external-ip while it uses it. Ports of its running containers stay
+forwarded across restarts of the containers and of the daemon.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web to-internet
