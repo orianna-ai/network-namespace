@@ -192,19 +192,22 @@ func (s NamespaceSpec) HasRoute(kind string) bool {
 	return false
 }
 
-// AddRoute adds `route` as `name`, in place of the route of that name, if there is one, and of
-// one it would clash with: a from_host route on the same host port and address. A route to the
-// internet that names no blocked_cidrs blocks DefaultBlockedCIDRs.
-func (s *NamespaceSpec) AddRoute(name string, route Route) {
+// AddRoute adds `route` as `name`, in place of the route of that name if there is one. It's an
+// error, which adds nothing, if it clashes with a route of another name: a from_host route on the
+// same host port and address. A route to the internet that names no blocked_cidrs blocks
+// DefaultBlockedCIDRs.
+func (s *NamespaceSpec) AddRoute(name string, route Route) error {
+	if err := CheckClash(s.Routes, name, route); err != nil {
+		return err
+	}
+
 	if s.Routes == nil {
 		s.Routes = map[string]Route{}
 	}
 
-	maps.DeleteFunc(s.Routes, func(_ string, existing Route) bool {
-		return existing.Clashes(route)
-	})
-
 	s.Routes[name] = route.withDefaultBlocks()
+
+	return nil
 }
 
 // WithDefaultBlocks gives each route to the internet that names no blocked_cidrs

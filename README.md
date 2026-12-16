@@ -64,9 +64,11 @@ describes each command in full, including the JSON, the exit codes and the files
 | `to-docker [--docker-host DOCKER_HOST] [--external-ip IP] [--internal-port PORT]` | commands inside use a Docker daemon |
 
 Each route has a name, unique in its namespace. `--name` gives it one; without it, a route is
-named after its kind and port inside: `to-internet`, `to-docker`, `from-host-3000`, `to-host-5432`,
-or `to-host` for every port. Adding a route of a name the namespace has replaces that route
-whole, and `--remove ROUTE` removes one. In JSON, `routes` is an object of routes by name:
+named after its kind and the port it's for: `from-host-3000` and `to-host-5432` for the port
+inside, `to-internet-443` for the port outside, and `to-internet`, `to-host` and `to-docker` for a
+route without one. Adding a route of a name the namespace has replaces that route whole, adding
+one on a host port a route of another name listens on is an error that names that route, and
+`--remove ROUTE` removes one. In JSON, `routes` is an object of routes by name:
 
 ```json
 {
@@ -90,8 +92,8 @@ Namespaces reach the internet over IPv4 only. IPv6 loopback (`::1`) works inside
 ```sh
 network-namespace route web to-internet --blocked-cidr 34.118.224.0/20   # the defaults and one more
 network-namespace route web to-internet --blocked-domain example.com     # NXDOMAIN
-network-namespace route web to-internet --name api --external-port 443   # a second, named route
-network-namespace route web --remove api                                 # remove it
+network-namespace route web to-internet --external-port 443              # to-internet-443
+network-namespace route web --remove to-internet-443                     # remove it
 network-namespace get web | jq '.routes["to-internet"].to_internet.blocked_cidrs -= ["10.0.0.0/8"]' |
   network-namespace route web -f -                                       # reach 10.x
 ```

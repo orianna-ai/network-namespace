@@ -330,7 +330,9 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) *Policy {
 	var spec api.NamespaceSpec
 
 	for i, s := range routes {
-		spec.AddRoute(fmt.Sprintf("route-%d", i), parseRoute(t, s))
+		if err := spec.AddRoute(fmt.Sprintf("route-%d", i), parseRoute(t, s)); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	for _, name := range spec.RouteNames() {
@@ -381,7 +383,10 @@ func TestDefaultBlockedCIDRs(t *testing.T) {
 
 	var spec api.NamespaceSpec
 
-	spec.AddRoute("to-internet", api.Route{ToInternet: &api.ToInternet{}})
+	if err := spec.AddRoute("to-internet", api.Route{ToInternet: &api.ToInternet{}}); err != nil {
+		t.Fatal(err)
+	}
+
 	defaults := spec.Routes["to-internet"]
 	withoutTen := internet(slices.DeleteFunc(
 		slices.Clone(defaults.ToInternet.BlockedCIDRs),

@@ -446,9 +446,9 @@ func TestRouteNotRunning(t *testing.T) {
 	}
 }
 
-// TestRouteReplacesPickedPort checks that a route from the host on the host port a picked port
-// listens on replaces that route.
-func TestRouteReplacesPickedPort(t *testing.T) {
+// TestRouteOnPickedPort checks that a route from the host on the host port a route of another
+// name picked is refused, naming that route, and that a route of the same name on it replaces it.
+func TestRouteOnPickedPort(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")
 
@@ -463,9 +463,17 @@ func TestRouteReplacesPickedPort(t *testing.T) {
 	c.start("exec", "picked", "--", "python3", "-c",
 		strings.Replace(serve, "3000", "4000", 1), "four")
 
-	out, code := c.route("picked", fromHost(ports[0], 4000))
+	_, stderr, code := c.runWithStderr(append([]string{"route", "picked"},
+		strings.Fields(fromHost(ports[0], 4000))...)...)
+	want := fmt.Sprintf("host port %d is taken by route from-host-3000", ports[0])
+
+	if code != 125 || !strings.Contains(stderr, want) {
+		t.Errorf("route on another route's picked port exited %d: %q, want %q", code, stderr, want)
+	}
+
+	out, code := c.route("picked", fromHost(ports[0], 4000)+" --name from-host-3000")
 	if code != 0 {
-		t.Fatalf("route on the picked port exited %d", code)
+		t.Fatalf("route of the same name on the picked port exited %d", code)
 	}
 
 	if got := inboundPorts(t, out); !slices.Equal(got, ports) {

@@ -82,7 +82,12 @@ func TestDefaultName(t *testing.T) {
 			route: "from-host --external-port 8080 --internal-port 3000",
 			want:  "from-host-3000",
 		},
-		{name: "to the internet", route: "to-internet --external-port 443", want: "to-internet"},
+		{name: "to the internet", route: "to-internet", want: "to-internet"},
+		{
+			name:  "to an internet port",
+			route: "to-internet --external-port 443",
+			want:  "to-internet-443",
+		},
 		{name: "to a host port", route: "to-host --internal-port 5432", want: "to-host-5432"},
 		{name: "to every host port", route: "to-host", want: "to-host"},
 		{name: "to Docker", route: "to-docker", want: "to-docker"},

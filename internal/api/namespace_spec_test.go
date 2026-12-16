@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -136,8 +137,9 @@ func TestWithDockerHost(t *testing.T) {
 	}
 }
 
-// TestAddRoute checks that adding a route replaces the route of its name whole, and a from_host
-// route on its host port, and that a route of another name is added.
+// TestAddRoute checks that adding a route replaces the route of its name whole, that a route of
+// another name is added, and that one on a host port a route of another name has is refused, with
+// that route's name.
 func TestAddRoute(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -145,6 +147,7 @@ func TestAddRoute(t *testing.T) {
 		addName string
 		add     string
 		want    map[string]string
+		wantErr string
 	}{
 		{
 			name:    "a route of its name is replaced whole",
@@ -163,7 +166,7 @@ func TestAddRoute(t *testing.T) {
 			want:    map[string]string{"to-docker": "to-docker --external-ip 127.0.0.3"},
 		},
 		{
-			name: "from-host on a host port another has replaces it",
+			name: "from-host on a host port a route of another name has",
 			routes: map[string]string{
 				"a": "from-host --external-port 32001 --internal-port 3000",
 				"h": "to-host",
@@ -171,9 +174,17 @@ func TestAddRoute(t *testing.T) {
 			addName: "b",
 			add:     "from-host --external-port 32001 --internal-port 4000",
 			want: map[string]string{
-				"b": "from-host --external-port 32001 --internal-port 4000",
+				"a": "from-host --external-port 32001 --internal-port 3000",
 				"h": "to-host",
 			},
+			wantErr: "host port 32001 is taken by route a",
+		},
+		{
+			name:    "from-host on its own host port",
+			routes:  map[string]string{"a": "from-host --external-port 32001 --internal-port 3000"},
+			addName: "a",
+			add:     "from-host --external-port 32001 --internal-port 4000",
+			want:    map[string]string{"a": "from-host --external-port 32001 --internal-port 4000"},
 		},
 		{
 			name:    "a route of another name is added",
@@ -199,7 +210,12 @@ func TestAddRoute(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			spec := spec(t, test.routes)
-			spec.AddRoute(test.addName, route(t, test.add))
+
+			err := spec.AddRoute(test.addName, route(t, test.add))
+			if got := fmt.Sprint(err); test.wantErr != "" && got != test.wantErr ||
+				test.wantErr == "" && err != nil {
+				t.Errorf("adding %s: %v, want error %q", test.add, err, test.wantErr)
+			}
 
 			if got := routeStrings(spec.Routes); !maps.Equal(got, test.want) {
 				t.Errorf("adding %s: routes = %q, want %q", test.add, got, test.want)
@@ -289,7 +305,9 @@ func TestDefaultBlocks(t *testing.T) {
 			created := NamespaceSpec{Routes: map[string]Route{"r": test.route}}.WithDefaultBlocks()
 
 			var added NamespaceSpec
-			added.AddRoute("r", test.route)
+			if err := added.AddRoute("r", test.route); err != nil {
+				t.Fatal(err)
+			}
 
 			for _, spec := range []NamespaceSpec{created, added} {
 				if got := spec.Routes["r"].String(); got != test.want {

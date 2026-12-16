@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -382,18 +383,40 @@ func (r Route) validate() error {
 	}
 }
 
-// DefaultName is the name a route added without one gets, from its kind and, for from_host and
-// to_host, the port inside: to-internet, to-docker, from-host-3000 or to-host-5432, and to-host for
-// a route to the host on every port.
+// DefaultName is the name a route added without one gets: its kind, and the port it's for if it
+// has one. That's from-host-3000 for the port inside, to-host-5432 for the port inside, or to-host
+// for every port, to-internet-443 for the port outside, or to-internet for every port, and
+// to-docker, as a namespace has one.
 func (r Route) DefaultName() string {
+	var port uint16
+
 	switch {
 	case r.FromHost != nil:
-		return fmt.Sprintf("%s-%d", commandKind(KindFromHost), r.FromHost.InternalPort)
-	case r.ToHost != nil && r.ToHost.InternalPort != 0:
-		return fmt.Sprintf("%s-%d", commandKind(KindToHost), r.ToHost.InternalPort)
-	default:
+		port = r.FromHost.InternalPort
+	case r.ToHost != nil:
+		port = r.ToHost.InternalPort
+	case r.ToInternet != nil:
+		port = r.ToInternet.ExternalPort
+	}
+
+	if port == 0 {
 		return commandKind(r.Kind())
 	}
+
+	return fmt.Sprintf("%s-%d", commandKind(r.Kind()), port)
+}
+
+// CheckClash refuses `route` as `name` if it would clash with one of `routes` of another name,
+// and names that route, the first by name if several would.
+func CheckClash(routes map[string]Route, name string, route Route) error {
+	for _, other := range slices.Sorted(maps.Keys(routes)) {
+		if other != name && routes[other].Clashes(route) {
+			port := route.FromHost.ExternalPort
+			return fmt.Errorf("host port %d is taken by route %s", port, other)
+		}
+	}
+
+	return nil
 }
 
 // Clashes reports whether `r` and `other` are two from_host routes listening on the same host port

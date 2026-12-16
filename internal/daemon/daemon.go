@@ -228,7 +228,9 @@ func (d *Daemon) AddRoutes(spec api.NamespaceSpec) error {
 	updated.Routes = maps.Clone(d.spec.Routes)
 
 	for _, name := range spec.RouteNames() {
-		d.addRoute(&updated, name, spec.Routes[name])
+		if err := d.addRoute(&updated, name, spec.Routes[name]); err != nil {
+			return err
+		}
 	}
 
 	return d.change(updated)
@@ -305,16 +307,14 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 }
 
 // addRoute adds `route` as `name` to `spec`, a copy of the namespace's spec, as
-// [api.NamespaceSpec.AddRoute] does, except that it also replaces an inbound route on the host
-// port that route listens on, even if the spec left the port to be picked.
-func (d *Daemon) addRoute(spec *api.NamespaceSpec, name string, route api.Route) {
-	for runningName, running := range d.routes {
-		if running.Clashes(route) {
-			delete(spec.Routes, runningName)
-		}
+// [api.NamespaceSpec.AddRoute] does. It also refuses a host port a route of another name listens
+// on that the spec left to be picked.
+func (d *Daemon) addRoute(spec *api.NamespaceSpec, name string, route api.Route) error {
+	if err := api.CheckClash(d.routes, name, route); err != nil {
+		return err
 	}
 
-	spec.AddRoute(name, route)
+	return spec.AddRoute(name, route)
 }
 
 // apply makes the namespace's routes `spec`'s. The firewall and the status change only once

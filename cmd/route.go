@@ -73,9 +73,10 @@ Commands running in it keep running. Each route has a name, unique in its namesp
 
   route NAMESPACE KIND [--name ROUTE] [--FIELD VALUE]...
       Add a route of the kind KIND named ROUTE, in place of the route of that name if there is
-      one: the new route replaces it whole. Without --name, the route is named after its kind
-      and port: to-internet, to-docker, from-host-INTERNAL_PORT, to-host-INTERNAL_PORT, or
-      to-host for a route to the host on every port.
+      one: the new route replaces it whole. A route on a host port a route of another name
+      listens on is an error that names that route. Without --name, the route is named after its
+      kind and the port it's for: from-host-INTERNAL_PORT, to-host-INTERNAL_PORT, or to-host for
+      every port, to-internet-EXTERNAL_PORT, or to-internet for every port, and to-docker.
   route NAMESPACE --remove ROUTE [--remove ROUTE]...
       Remove the routes named ROUTE. A name the namespace has no route of is an error, and
       removes nothing.
@@ -91,8 +92,7 @@ Kinds and their fields:
   from-host --internal-port PORT [--external-port PORT] [--external-ip IP]
       Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
       every address), and carry each connection to --internal-port inside. Without
-      --external-port, it takes a free port, which get shows. A from-host route on a host port
-      another route listens on replaces that route.
+      --external-port, it takes a free port, which get shows.
   to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--blocked-domain NAME]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
       resolvers, but not the host's own addresses, nor the ranges that aren't on the internet
