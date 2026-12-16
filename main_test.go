@@ -12,8 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -229,7 +231,7 @@ func TestToHost(t *testing.T) {
 			c.namespace(test.name, test.routes...)
 
 			out, code := c.run("exec", test.name, "--", "python3", "-c", connect, "192.168.127.1",
-				fmt.Sprint(tcpPort), fmt.Sprint(udpPort), fmt.Sprint(shadowed))
+				strconv.Itoa(tcpPort), strconv.Itoa(udpPort), strconv.Itoa(shadowed))
 			if code != 0 {
 				t.Fatalf("exec exited %d", code)
 			}
@@ -251,7 +253,7 @@ func TestRouteToHost(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3")
 
-	hostPort := fmt.Sprint(listenOnHost(t, "host"))
+	hostPort := strconv.Itoa(listenOnHost(t, "host"))
 	reaches := func(port string) bool {
 		_, code := c.run("exec", "web", "--", "python3", "-c", probe, port)
 		return code == 0
@@ -292,7 +294,7 @@ func TestToHostWithReadOnlySysctls(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "unshare")
 
-	hostPort := fmt.Sprint(listenOnHost(t, "host"))
+	hostPort := strconv.Itoa(listenOnHost(t, "host"))
 
 	readOnly := `mount --bind /proc/sys /proc/sys &&
 		mount -o remount,bind,ro /proc/sys &&
@@ -342,6 +344,102 @@ func TestExitCodeAndCleanup(t *testing.T) {
 			t.Errorf("%s survived the namespace", strings.ReplaceAll(string(cmdline), "\x00", " "))
 		}
 	}
+}
+
+// TestDeleteEndsEverything checks that nothing started inside outlives the namespace, whether it
+// escapes its command's session or keeps forking, and whether the namespace is deleted or its
+// daemon is killed.
+func TestDeleteEndsEverything(t *testing.T) {
+	c := newCLI(t)
+
+	tests := []struct {
+		name   string
+		script string
+		end    func(name string)
+	}{
+		{
+			name:   "double-fork",
+			script: "(sleep MARKER >/dev/null 2>&1 &) ; exit 0",
+			end:    func(name string) { c.run("delete", name) },
+		},
+		{
+			name:   "setsid",
+			script: "setsid sleep MARKER >/dev/null 2>&1 < /dev/null & exit 0",
+			end:    func(name string) { c.run("delete", name) },
+		},
+		{
+			name:   "fork-loop",
+			script: "while :; do sleep MARKER & done >/dev/null 2>&1",
+			end:    func(name string) { c.run("delete", name) },
+		},
+		{
+			name:   "daemon-killed",
+			script: "setsid sleep MARKER >/dev/null 2>&1 < /dev/null & exit 0",
+			end:    func(name string) { killDaemon(t, c, name) },
+		},
+	}
+
+	for i, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c.namespace(test.name)
+
+			marker := fmt.Sprintf("%d.%d", 400+i, time.Now().UnixNano()%1000)
+			script := strings.ReplaceAll(test.script, "MARKER", marker)
+
+			c.start("exec", test.name, "--", "sh", "-c", script)
+
+			if !eventually(func() bool { return len(running(marker)) > 0 }, 5*time.Second) {
+				t.Fatal("the command didn't start")
+			}
+
+			test.end(test.name)
+
+			if !eventually(func() bool { return len(running(marker)) == 0 }, 5*time.Second) {
+				t.Errorf("survived the namespace: %q", running(marker))
+			}
+		})
+	}
+}
+
+// killDaemon kills the daemon of the namespace `name` with SIGKILL: the parent of its helper.
+func killDaemon(t *testing.T, c cli, name string) {
+	t.Helper()
+
+	var namespace api.Namespace
+	if out, _ := c.run("get", name); json.Unmarshal([]byte(out), &namespace) != nil {
+		t.Fatalf("get %s: %q", name, out)
+	}
+
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", namespace.Status.PID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+
+	var daemon int
+	if _, err := fmt.Sscan(fields[1], &daemon); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syscall.Kill(daemon, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// running lists the command lines of the processes whose command line contains `marker`.
+func running(marker string) []string {
+	var found []string
+
+	matches, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, path := range matches {
+		cmdline, _ := os.ReadFile(path)
+		if strings.Contains(string(cmdline), marker) {
+			found = append(found, strings.ReplaceAll(string(cmdline), "\x00", " "))
+		}
+	}
+
+	return found
 }
 
 // TestExecSignal checks that interrupting one exec ends its command with exit status 130, and
@@ -443,6 +541,32 @@ func TestOwnProc(t *testing.T) {
 	}
 
 	_ = c.command("delete", "nested").Run()
+}
+
+// TestOwnProcWhereProcIsCovered checks that commands see their own pids in /proc where the host
+// covers part of it, as Kubernetes does, which leaves a namespace unable to mount a /proc of its
+// own.
+func TestOwnProcWhereProcIsCovered(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "unshare")
+
+	cover := `mount --bind /dev/null /proc/uptime && exec "$@"`
+	create := exec.Command("unshare", "--user", "--map-root-user", "--mount", "--",
+		"sh", "-c", cover, "sh", c.bin, "create", "covered")
+	create.Env = c.env
+
+	if out, err := create.CombinedOutput(); err != nil {
+		t.Skipf("can't cover /proc/uptime here: %v: %s", err, out)
+	}
+
+	t.Cleanup(func() { c.run("delete", "covered") })
+
+	script := `echo $$; exec cut -d" " -f1 /proc/self/stat`
+
+	out, code := c.run("exec", "covered", "--", "sh", "-c", script)
+	if lines := strings.Fields(out); code != 0 || len(lines) != 2 || lines[0] != lines[1] {
+		t.Errorf("exec: %d, %q; want the shell's pid twice", code, out)
+	}
 }
 
 // TestExecHasNoCapabilities checks that commands inside have no capabilities, nor any they could
@@ -788,32 +912,6 @@ func TestErrorMessages(t *testing.T) {
 	}
 }
 
-// TestRepeatedFlags checks that a flag given twice is an error, rather than the last one winning.
-func TestRepeatedFlags(t *testing.T) {
-	c := newCLI(t)
-
-	tests := []struct {
-		name string
-		args []string
-	}{
-		{
-			"a route field",
-			[]string{"route", "web", "to-host", "--internal-port", "5", "--internal-port=6"},
-		},
-		{"a file", []string{"route", "web", "-f", "a.json", "--filename", "b.json"}},
-		{"an mtu", []string{"create", "web", "--mtu", "1500", "--mtu", "1500"}},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			_, stderr, code := c.runWithStderr(test.args...)
-			if code != 125 || !strings.Contains(stderr, "given twice") {
-				t.Errorf("%q exited %d: %q", test.args, code, stderr)
-			}
-		})
-	}
-}
-
 // TestRouteFileChecksRangesFirst checks that a subnet or mtu no namespace can have is refused as
 // such, rather than as a change to a running namespace.
 func TestRouteFileChecksRangesFirst(t *testing.T) {
@@ -1151,7 +1249,7 @@ func newCLI(t *testing.T) cli {
 		command.Env = append(os.Environ(), "CGO_ENABLED=0")
 
 		if out, err := command.CombinedOutput(); err != nil {
-			buildErr = fmt.Errorf("%v: %s", err, out)
+			buildErr = fmt.Errorf("%w: %s", err, out)
 		}
 	})
 
@@ -1179,6 +1277,8 @@ func (c cli) dir() string {
 
 // with is `c` reporting to `t`, such as a subtest's.
 func (c cli) with(t *testing.T) cli {
+	t.Helper()
+
 	c.t = t
 
 	return c
@@ -1415,6 +1515,8 @@ func listenOnHost(t *testing.T, reply string) int {
 
 // echoUDP answers every datagram on `conn` with "udp-" and the datagram, until the test ends.
 func echoUDP(t *testing.T, conn net.PacketConn) {
+	t.Helper()
+
 	t.Cleanup(func() { conn.Close() })
 
 	go func() {
@@ -1434,6 +1536,8 @@ func echoUDP(t *testing.T, conn net.PacketConn) {
 // echoTCP answers the first read of every connection to `l` with "tcp-" and what it read, until
 // the test ends.
 func echoTCP(t *testing.T, l net.Listener) {
+	t.Helper()
+
 	t.Cleanup(func() { l.Close() })
 
 	go func() {

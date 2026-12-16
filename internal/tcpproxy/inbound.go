@@ -72,44 +72,81 @@ func (p *Inbound) Set(routes []api.FromHost) ([]api.FromHost, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	listening := make([]api.FromHost, len(routes))
-	kept := map[netip.AddrPort]bool{}
-	retarget := map[netip.AddrPort]uint16{}
+	plan := p.plan(routes)
 
-	var added []int
+	opened, err := p.listenAll(plan)
+	if err != nil {
+		return nil, err
+	}
+
+	p.commit(plan, opened)
+
+	return plan.listening, nil
+}
+
+// inboundPlan is how Set changes the ports: the routes as they'll listen, and which ports are new,
+// stay or go.
+type inboundPlan struct {
+	// listening are the routes as they'll listen, in Set's order.
+	listening []api.FromHost
+
+	// added are the indexes in listening of the routes that need a port of their own.
+	added []int
+
+	// retarget maps each port that stays to the port inside it reaches from now on.
+	retarget map[netip.AddrPort]uint16
+
+	// removed are the ports that go, by address and port.
+	removed map[netip.AddrPort]*inboundPort
+}
+
+// plan matches `routes` with the ports listening: a route keeps a port that already carries it,
+// and the ports no route keeps are removed.
+func (p *Inbound) plan(routes []api.FromHost) *inboundPlan {
+	plan := &inboundPlan{
+		listening: make([]api.FromHost, len(routes)),
+		retarget:  map[netip.AddrPort]uint16{},
+		removed:   map[netip.AddrPort]*inboundPort{},
+	}
+
+	kept := map[netip.AddrPort]bool{}
 
 	for i, route := range routes {
 		route.ExternalIP = cmp.Or(route.ExternalIP, api.DefaultExternalIP)
 
 		existing := p.match(route, kept)
 		if existing == nil {
-			listening[i] = route
-			added = append(added, i)
+			plan.listening[i] = route
+			plan.added = append(plan.added, i)
 
 			continue
 		}
 
 		key := hostAddress(existing.route)
 		kept[key] = true
-		retarget[key] = route.InternalPort
-		listening[i] = existing.route
-		listening[i].InternalPort = route.InternalPort
+		plan.retarget[key] = route.InternalPort
+		plan.listening[i] = existing.route
+		plan.listening[i].InternalPort = route.InternalPort
 	}
-
-	removed := map[netip.AddrPort]*inboundPort{}
 
 	for key, existing := range p.ports {
 		if !kept[key] {
-			removed[key] = existing
+			plan.removed[key] = existing
 		}
 	}
 
-	// A new route on the port of one being removed, at another address, may not be able to listen
-	// until that one closes, so it listens last.
+	return plan
+}
+
+// listenAll opens the ports `plan` adds, and returns them. A new route on the port of one being
+// removed, at another address, may not be able to listen until that one closes, so those listen
+// last, each once the ports it replaces have closed. If one can't listen, it closes the ports it
+// opened, reopens those it closed, and returns why.
+func (p *Inbound) listenAll(plan *inboundPlan) ([]*inboundPort, error) {
 	var now, moves []int
 
-	for _, i := range added {
-		if onPort(removed, listening[i].ExternalPort) {
+	for _, i := range plan.added {
+		if onPort(plan.removed, plan.listening[i].ExternalPort) {
 			moves = append(moves, i)
 		} else {
 			now = append(now, i)
@@ -125,45 +162,50 @@ func (p *Inbound) Set(routes []api.FromHost) ([]api.FromHost, error) {
 	}
 
 	for _, i := range now {
-		o, err := listen(listening[i])
+		o, err := listen(plan.listening[i])
 		if err != nil {
 			closeOpened()
 			return nil, err
 		}
 
-		listening[i] = o.route
+		plan.listening[i] = o.route
 		opened = append(opened, o)
 	}
 
 	var moved []netip.AddrPort
 
 	for _, i := range moves {
-		for key, existing := range removed {
-			if key.Port() == listening[i].ExternalPort && !slices.Contains(moved, key) {
+		for key, existing := range plan.removed {
+			if key.Port() == plan.listening[i].ExternalPort && !slices.Contains(moved, key) {
 				_ = existing.listener.Close()
 
 				moved = append(moved, key)
 			}
 		}
 
-		o, err := listen(listening[i])
+		o, err := listen(plan.listening[i])
 		if err != nil {
 			closeOpened()
 
-			return nil, errors.Join(err, p.reopen(moved, removed))
+			return nil, errors.Join(err, p.reopen(moved, plan.removed))
 		}
 
-		listening[i] = o.route
+		plan.listening[i] = o.route
 		opened = append(opened, o)
 	}
 
-	for key, existing := range removed {
+	return opened, nil
+}
+
+// commit closes the ports `plan` removes, retargets those that stay, and serves `opened`.
+func (p *Inbound) commit(plan *inboundPlan, opened []*inboundPort) {
+	for key, existing := range plan.removed {
 		existing.close()
 
 		delete(p.ports, key)
 	}
 
-	for key, port := range retarget {
+	for key, port := range plan.retarget {
 		p.ports[key].route.InternalPort = port
 	}
 
@@ -173,8 +215,6 @@ func (p *Inbound) Set(routes []api.FromHost) ([]api.FromHost, error) {
 
 		go serve(o.listener, o.handler(p.dialer(key)))
 	}
-
-	return listening, nil
 }
 
 // reopen listens again on the host ports `keys` of `removed`, which a failed Set closed, and
