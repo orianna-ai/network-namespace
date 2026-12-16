@@ -64,7 +64,8 @@ type Outbound interface {
 	List() []tcpproxy.OutboundPort
 }
 
-// Proxy is a Docker API proxy for one namespace.
+// Proxy is a Docker API proxy for one namespace. It expects JSON keys in Docker's canonical case,
+// as the Docker CLI, Compose and the SDKs send them.
 type Proxy struct {
 	// Name is the namespace's name, which labels the containers it creates.
 	Name string
