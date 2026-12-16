@@ -220,7 +220,7 @@ func (s *NamespaceSpec) AddRoute(route Route) {
 		return
 	}
 
-	route = route.withDefaultBlocks(false)
+	route = route.withDefaultBlocks()
 
 	clashes := func(existing Route) bool { return existing.Clashes(route) }
 	if i := slices.IndexFunc(s.Routes, clashes); i >= 0 {
@@ -231,13 +231,12 @@ func (s *NamespaceSpec) AddRoute(route Route) {
 	s.Routes = append(s.Routes, route)
 }
 
-// WithDefaultBlocks gives each route to the internet that's given no blocked_cidrs
-// DefaultBlockedCIDRs, and leaves the others as they are, as a spec that's created or replaces
-// another takes them.
+// WithDefaultBlocks gives each route to the internet that names no blocked_cidrs
+// DefaultBlockedCIDRs, and leaves the others as they are.
 func (s NamespaceSpec) WithDefaultBlocks() NamespaceSpec {
 	s.Routes = slices.Clone(s.Routes)
 	for i, route := range s.Routes {
-		s.Routes[i] = route.withDefaultBlocks(true)
+		s.Routes[i] = route.withDefaultBlocks()
 	}
 
 	return s

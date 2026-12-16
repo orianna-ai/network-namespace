@@ -75,9 +75,10 @@ Kinds and their fields:
       --external-port, it takes a free port, which get shows.
   to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--blocked-domain NAME]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
-      resolvers, but not the host's own addresses, nor the --blocked-cidr ranges. A new route
-      blocks the ranges that aren't on the internet too (private, link-local, special-purpose),
-      unless JSON gives it "blocked_cidrs": []; --remove one to reach it.
+      resolvers, but not the host's own addresses, nor the ranges that aren't on the internet
+      (private, link-local, special-purpose), nor the --blocked-cidr ranges; --remove one to
+      reach it. In JSON, blocked_cidrs is the whole list: [] blocks none, and leaving it out
+      blocks the ranges that aren't on the internet.
       DNS queries over UDP for a --blocked-domain, or a name under it, get NXDOMAIN; a command
       that uses an IP, its own resolver, DNS over TCP or HTTPS gets past that, so pair it with
       --blocked-cidr where that matters.
@@ -199,7 +200,7 @@ func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
 		return c.RemoveRoutes(cmd.Context(), route)
 	}
 
-	spec := api.NamespaceSpec{Routes: []api.Route{route}}
+	spec := api.NamespaceSpec{Routes: []api.Route{route.AlsoBlockingDefaults()}}
 
 	return c.Add(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
 }

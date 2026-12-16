@@ -72,9 +72,8 @@ type ToInternet struct {
 	// ExternalPort is the only port they may reach, or every port if 0.
 	ExternalPort uint16 `json:"external_port,omitempty"`
 
-	// BlockedCIDRs are address ranges they may not reach, a bare IP being a range of one address.
-	// A new route blocks DefaultBlockedCIDRs too, unless it's given an empty list, and a range can
-	// be removed to reach it.
+	// BlockedCIDRs are address ranges they may not reach, a bare IP being a range of one address:
+	// exactly these, or DefaultBlockedCIDRs if a new route names none. An empty list blocks none.
 	BlockedCIDRs []string `json:"blocked_cidrs"`
 
 	// BlockedDomains are DNS names they may not resolve, each with every name under it: the
@@ -147,11 +146,25 @@ var DefaultBlockedCIDRs = []string{
 }
 
 // withDefaultBlocks is `r`, a route to the internet that's new to a namespace, blocking
-// DefaultBlockedCIDRs as well as the ranges it's given, or blocking only those if `given` is set,
-// or none if it's given an empty list.
-func (r Route) withDefaultBlocks(given bool) Route {
-	if r.ToInternet == nil || r.ToInternet.BlockedCIDRs != nil && (given ||
-		len(r.ToInternet.BlockedCIDRs) == 0) {
+// DefaultBlockedCIDRs if it names no ranges. A route that names some, or an empty list, blocks
+// exactly those.
+func (r Route) withDefaultBlocks() Route {
+	if r.ToInternet == nil || r.ToInternet.BlockedCIDRs != nil {
+		return r
+	}
+
+	to := *r.ToInternet
+	to.BlockedCIDRs = union(DefaultBlockedCIDRs, nil)
+	r.ToInternet = &to
+
+	return r
+}
+
+// AlsoBlockingDefaults is `r`, if it's a route to the internet that names ranges, blocking
+// DefaultBlockedCIDRs as well, as route's --blocked-cidr flags add to them. JSON's blocked_cidrs
+// is the whole list.
+func (r Route) AlsoBlockingDefaults() Route {
+	if r.ToInternet == nil || len(r.ToInternet.BlockedCIDRs) == 0 {
 		return r
 	}
 

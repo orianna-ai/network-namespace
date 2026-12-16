@@ -340,41 +340,42 @@ func TestWithoutDuplicatesMerges(t *testing.T) {
 	}
 }
 
-// TestDefaultBlocks checks where a route to the internet gets DefaultBlockedCIDRs: a spec that's
-// created or replaces another gives them to a route that names no ranges, and adding a new route
-// adds them to the ranges it names. An empty list blocks none.
+// TestDefaultBlocks checks where a route to the internet gets DefaultBlockedCIDRs: a new route that
+// names no ranges gets them, one that names some blocks exactly those, and an empty list blocks
+// none, whether the spec is created or the route added. AlsoBlockingDefaults, as route's flags
+// use, adds the ranges a route names to the defaults.
 func TestDefaultBlocks(t *testing.T) {
 	none := Route{ToInternet: &ToInternet{BlockedCIDRs: []string{}}}
+	some := route(t, "to-internet --blocked-cidr 1.1.1.1")
+	defaultsAndSome := "to-internet" + strings.Replace(defaultBlockFlags(),
+		" --blocked-cidr 10.0.0.0/8", " --blocked-cidr 1.1.1.1/32 --blocked-cidr 10.0.0.0/8", 1)
 
 	tests := []struct {
 		name  string
-		added bool
 		route Route
 		want  string
 	}{
-		{"a spec's route naming no ranges", false, route(t, "to-internet"),
-			"to-internet" + defaultBlockFlags()},
-		{"a spec's route naming some", false, route(t, "to-internet --blocked-cidr 1.1.1.1"),
-			"to-internet --blocked-cidr 1.1.1.1/32"},
-		{"a spec's route with an empty list", false, none, "to-internet"},
-		{"an added route naming no ranges", true, route(t, "to-internet"),
-			"to-internet" + defaultBlockFlags()},
-		{"an added route naming some", true, route(t, "to-internet --blocked-cidr 1.1.1.1"),
-			"to-internet" + strings.Replace(defaultBlockFlags(), " --blocked-cidr 10.0.0.0/8",
-				" --blocked-cidr 1.1.1.1/32 --blocked-cidr 10.0.0.0/8", 1)},
-		{"an added route with an empty list", true, none, "to-internet"},
+		{name: "naming no ranges", route: route(t, "to-internet"),
+			want: "to-internet" + defaultBlockFlags()},
+		{name: "naming some", route: some, want: "to-internet --blocked-cidr 1.1.1.1/32"},
+		{name: "with an empty list", route: none, want: "to-internet"},
+		{name: "naming some, from flags", route: some.AlsoBlockingDefaults(),
+			want: defaultsAndSome},
+		{name: "with an empty list, from flags", route: none.AlsoBlockingDefaults(),
+			want: "to-internet"},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			spec := NamespaceSpec{Routes: []Route{test.route}}.WithDefaultBlocks()
-			if test.added {
-				spec = NamespaceSpec{}
-				spec.AddRoute(test.route)
-			}
+			created := NamespaceSpec{Routes: []Route{test.route}}.WithDefaultBlocks()
 
-			if got := spec.Routes[0].String(); got != test.want {
-				t.Errorf("route = %q, want %q", got, test.want)
+			var added NamespaceSpec
+			added.AddRoute(test.route)
+
+			for _, spec := range []NamespaceSpec{created, added} {
+				if got := spec.Routes[0].String(); got != test.want {
+					t.Errorf("route = %q, want %q", got, test.want)
+				}
 			}
 		})
 	}
