@@ -91,6 +91,8 @@ CLI talks to the daemon over a Unix socket in `~/.network-namespace`.
   rules don't apply to it.
 - BuildKit builds aren't checked, so `docker build --network host` runs on the host's network. Set
   `"builder": {"entitlements": {"network-host": false}}` in Docker's `daemon.json` to refuse it.
+- A network the host made, such as Compose's `external: true`, is shared: containers from two
+  namespaces on it both answer to their service names there, as two Compose projects would.
 - `--blocked-domain` works in DNS only. A command that uses an IP address or its own resolver gets
   past it.
 

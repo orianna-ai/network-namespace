@@ -5,6 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -173,6 +174,60 @@ func TestDockerHexNames(t *testing.T) {
 	}
 
 	if _, code := c.run("delete", "hex"); code != 0 {
+		t.Fatal("delete failed")
+	}
+}
+
+// TestDockerOtherNamespacesObjects checks that a namespace finds no container, network or volume
+// another namespace created, even by the name Docker stores it under, and still finds the host's.
+func TestDockerOtherNamespacesObjects(t *testing.T) {
+	c := newCLI(t)
+	needsCompose(t)
+	c.namespace("own", "to-docker")
+	c.namespace("other", "to-docker")
+
+	host := "host-" + filepath.Base(filepath.Dir(t.TempDir()))
+	if out, err := exec.Command("docker", "volume", "create", host).CombinedOutput(); err != nil {
+		t.Fatalf("docker volume create %s: %v: %s", host, err, out)
+	}
+
+	t.Cleanup(func() { _ = exec.Command("docker", "volume", "rm", host).Run() })
+
+	for _, step := range [][]string{
+		{"docker", "run", "-d", "--name", "db", "busybox:1.36", "sleep", "60"},
+		{"docker", "network", "create", "net"},
+		{"docker", "volume", "create", "data"},
+	} {
+		if out, code := c.run(append([]string{"exec", "other", "--"}, step...)...); code != 0 {
+			t.Fatalf("other: %s: exited %d: %s", strings.Join(step, " "), code, out)
+		}
+	}
+
+	checks := []struct {
+		args []string
+		want int
+	}{
+		{args: []string{"docker", "inspect", "db.other"}, want: 1},
+		{args: []string{"docker", "exec", "db.other", "true"}, want: 1},
+		{args: []string{"docker", "rm", "-f", "db.other"}, want: 0},
+		{args: []string{"docker", "network", "inspect", "net.other"}, want: 1},
+		{args: []string{"docker", "volume", "rm", "data.other"}, want: 1},
+		{args: []string{"docker", "volume", "inspect", host}, want: 0},
+	}
+
+	for _, check := range checks {
+		out, code := c.run(append([]string{"exec", "own", "--"}, check.args...)...)
+		if code != check.want {
+			t.Errorf("own: %s exited %d, want %d: %s", strings.Join(check.args, " "), code,
+				check.want, out)
+		}
+	}
+
+	if out, code := c.run("exec", "other", "--", "docker", "inspect", "db"); code != 0 {
+		t.Errorf("own removed other's db: %s", out)
+	}
+
+	if _, code := c.run("delete", "own", "other"); code != 0 {
 		t.Fatal("delete failed")
 	}
 }
