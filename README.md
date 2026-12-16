@@ -213,9 +213,10 @@ A multithreaded Go process can't enter a user namespace, so the helper opens soc
 daemon's behalf and passes them back over a Unix socket.
 
 Each namespace has a directory in `~/.network-namespace`, which `status.dir` shows. It's named for
-the first 32 hex digits of the SHA-256 of its name, so any name fits and its sockets' paths depend
-only on `$HOME`. It holds the name in `name`, serves the API on `api.sock` and exec on `exec.sock`, and logs to `log`, which each
-start of the namespace appends to. `create` locks `lock` while it checks whether the namespace
+the first 32 hex digits of the SHA-256 of its name, so any name fits. It holds the name in `name`,
+serves the API on `api.sock` and exec on `exec.sock`, and logs to `log`, which each start of the
+namespace appends to. Sockets are bound and dialled through `/proc/self/fd`, so a long `$HOME`
+doesn't hit Linux's 107-byte limit on socket paths. `create` locks `lock` while it checks whether the namespace
 runs and starts it, so concurrent creates start it once. Sockets left behind by a namespace that
 stopped are removed the next time `list` finds them. The API times out after 30 seconds, and
 `list` shows a namespace that doesn't answer as `?`.

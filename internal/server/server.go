@@ -4,6 +4,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/netns"
 	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
+	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
 
 // maxBody is the largest request body the API reads.
@@ -62,7 +64,7 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 // removeStale removes the sockets at `path` and `execPath` that a namespace that stopped left
 // behind, or reports that the namespace `name` is running.
 func removeStale(name, path, execPath string) error {
-	if conn, err := net.Dial("unix", path); err == nil {
+	if conn, err := unixsocket.Dial(context.Background(), "unix", path); err == nil {
 		conn.Close()
 		return fmt.Errorf("a namespace called %s is already running", name)
 	}
@@ -78,12 +80,10 @@ func removeStale(name, path, execPath string) error {
 // made, so that a namespace started under the same name once they're gone keeps its own. exec.sock
 // goes before api.sock, as create starts a new daemon only once api.sock is gone.
 func listen(network, path string) (*net.UnixListener, os.FileInfo, error) {
-	listener, err := net.ListenUnix(network, &net.UnixAddr{Name: path, Net: network})
+	listener, err := unixsocket.Listen(network, path)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	listener.SetUnlinkOnClose(false)
 
 	info, err := os.Stat(path)
 	if err != nil {

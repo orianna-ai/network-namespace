@@ -20,6 +20,7 @@ import (
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/paths"
+	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
 
 // These tests run the real binary, so they need what it needs from the kernel: unprivileged user
@@ -510,8 +511,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	socket := paths.APISocket(paths.Dir(c.dir(), "api"))
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var dialer net.Dialer
-			return dialer.DialContext(ctx, "unix", socket)
+			return unixsocket.Dial(ctx, "unix", socket)
 		},
 	}}
 
@@ -590,7 +590,7 @@ func TestListBrokenNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	l, err := net.Listen("unix", paths.APISocket(broken))
+	l, err := unixsocket.Listen("unix", paths.APISocket(broken))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,9 +615,9 @@ func TestListBrokenNamespace(t *testing.T) {
 	}
 }
 
-// TestBadNamesAndPaths checks that empty names and names with control characters, and socket paths
-// too long for Unix sockets, are refused before anything is dialled.
-func TestBadNamesAndPaths(t *testing.T) {
+// TestBadNames checks that empty names and names with control characters are refused before
+// anything is dialled.
+func TestBadNames(t *testing.T) {
 	c := newCLI(t)
 
 	for _, name := range []string{"", "a\nb", "a\tb"} {
@@ -630,13 +630,22 @@ func TestBadNamesAndPaths(t *testing.T) {
 			}
 		}
 	}
+}
 
-	long := cli{t: t, bin: c.bin, env: append(os.Environ(),
-		"HOME="+filepath.Join(c.home, strings.Repeat("d", 100)))}
+// TestLongHome checks that namespaces work when HOME is too long for their sockets' full paths.
+func TestLongHome(t *testing.T) {
+	c := newCLI(t)
 
-	if _, stderr, code := long.runWithStderr("create", "web"); code != 125 ||
-		!strings.Contains(stderr, "Unix socket") {
-		t.Errorf("create with a long HOME exited %d: %q", code, stderr)
+	home := filepath.Join(c.home, strings.Repeat("d", 100))
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	long := cli{t: t, bin: c.bin, home: home, env: append(os.Environ(), "HOME="+home)}
+	long.namespace("web")
+
+	if out, code := long.run("exec", "web", "--", "echo", "hi"); code != 0 || out != "hi\n" {
+		t.Errorf("exec with a long HOME exited %d: %q", code, out)
 	}
 }
 
@@ -1008,7 +1017,7 @@ func newCLI(t *testing.T) cli {
 		t.Fatal(buildErr)
 	}
 
-	home := shortTempDir(t)
+	home := t.TempDir()
 	c := cli{t: t, bin: binary, home: home, env: append(os.Environ(), "HOME="+home)}
 
 	probe := c.command("create", "probe")
@@ -1024,22 +1033,6 @@ func newCLI(t *testing.T) cli {
 // dir is where the binary keeps namespaces.
 func (c cli) dir() string {
 	return filepath.Join(c.home, ".network-namespace")
-}
-
-// shortTempDir makes a directory with a short path, removed when the test ends. It's not
-// t.TempDir, whose path has the test's name in it, because a namespace's socket paths must fit in
-// 107 bytes.
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-
-	dir, err := os.MkdirTemp("", "nn")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-
-	return dir
 }
 
 // command is the binary run with `args` in the test's home directory.
