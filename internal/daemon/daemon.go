@@ -33,13 +33,20 @@ type Daemon struct {
 	localhost netip.Addr
 	dns       netip.Addr
 
-	ns          *netns.Namespace
-	stack       *netstack.Stack
-	inbound     *tcpproxy.Inbound
-	routes      []api.Route
-	docker      *dockerproxy.Proxy
+	ns      *netns.Namespace
+	stack   *netstack.Stack
+	inbound *tcpproxy.Inbound
+	routes  []api.Route
+
+	// docker serves the Docker API inside, or is nil without a route to Docker.
+	docker *dockerproxy.Proxy
+
+	// dockerRoute is the route docker serves.
 	dockerRoute api.ToDocker
-	outbound    *tcpproxy.Outbound
+
+	// outbound forwards the ports of the namespace's containers to localhost inside. It outlives
+	// each proxy, and closes when the route to Docker is removed.
+	outbound *tcpproxy.Outbound
 
 	// policy decides where connections commands inside open may go.
 	policy atomic.Pointer[firewall.Policy]
