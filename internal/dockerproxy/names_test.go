@@ -3,12 +3,12 @@
 package dockerproxy
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -17,22 +17,45 @@ import (
 const fullID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 // fakeNames are the names of the namespace a, on a daemon that has the objects `existing`, as
-// their inspect paths, and whose container db.a is named /db.a.
+// their inspect paths, and whose container db.a is named /db.a. An object another namespace
+// created is its path, "=", and that namespace's name.
 func fakeNames(existing ...string) *names {
+	owners := map[string]string{}
+
+	for _, entry := range existing {
+		path, owner, _ := strings.Cut(entry, "=")
+		owners[path] = owner
+	}
+
 	return &names{
 		namespace: "a",
 		get: func(path string, v any) error {
-			if !slices.Contains(existing, path) {
+			owner, ok := owners[path]
+			if !ok {
 				return errors.New("404 Not Found")
 			}
 
-			if inspect, ok := v.(*struct{ Name string }); ok {
-				inspect.Name = "/db.a"
+			if v == nil {
+				return nil
 			}
 
-			return nil
+			labels := map[string]string{Label: owner}
+
+			return remarshal(map[string]any{
+				"Name": "/db.a", "Labels": labels, "Config": map[string]any{"Labels": labels},
+			}, v)
 		},
 	}
+}
+
+// remarshal decodes `from`, encoded as JSON, into `to`.
+func remarshal(from, to any) error {
+	encoded, err := json.Marshal(from)
+	if err != nil {
+		return err
+	}
+
+	return json.Unmarshal(encoded, to)
 }
 
 func TestScopeRequest(t *testing.T) {
@@ -77,6 +100,27 @@ func TestScopeRequest(t *testing.T) {
 			method:   http.MethodPost,
 			target:   "/containers/" + fullID + "/start",
 			existing: []string{"/containers/" + fullID + "/json"},
+			wantPath: "/containers/" + fullID + "/start",
+		},
+		{
+			name:     "another namespace's container",
+			method:   http.MethodDelete,
+			target:   "/containers/db.b",
+			existing: []string{"/containers/db.b/json=b"},
+			wantPath: "/containers/db.b.a",
+		},
+		{
+			name:     "another namespace's network",
+			method:   http.MethodGet,
+			target:   "/networks/app.b",
+			existing: []string{"/networks/app.b=b"},
+			wantPath: "/networks/app.b.a",
+		},
+		{
+			name:     "the namespace's own container, by an ID",
+			method:   http.MethodPost,
+			target:   "/containers/" + fullID + "/start",
+			existing: []string{"/containers/" + fullID + "/json=a"},
 			wantPath: "/containers/" + fullID + "/start",
 		},
 		{
@@ -144,6 +188,15 @@ func TestScopeRequest(t *testing.T) {
 			existing: []string{"/volumes/shared"},
 			wantPath: "/containers/create",
 			wantBody: `{"HostConfig":{"Mounts":[{"Source":"shared","Type":"volume"}]}}`,
+		},
+		{
+			name:     "a container create mounting another namespace's volume",
+			method:   http.MethodPost,
+			target:   "/containers/create",
+			body:     `{"HostConfig":{"Binds":["data.b:/d"],"VolumesFrom":["db.b"]}}`,
+			existing: []string{"/volumes/data.b=b", "/containers/db.b/json=b"},
+			wantPath: "/containers/create",
+			wantBody: `{"HostConfig":{"Binds":["data.b.a:/d"],"VolumesFrom":["db.b.a"]}}`,
 		},
 		{
 			name:     "a container create on another container's network",
