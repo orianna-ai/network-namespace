@@ -30,8 +30,8 @@ const Timeout = 30 * time.Second
 
 // Client calls a running namespace's API.
 type Client struct {
-	// dir is the namespace's folder.
-	dir string
+	// root is the folder that holds every namespace.
+	root string
 
 	// name names the namespace.
 	name string
@@ -40,12 +40,11 @@ type Client struct {
 	http *http.Client
 }
 
-// New returns a client for the namespace `name` in `dir`.
-func New(dir, name string) *Client {
-	dir = paths.Dir(dir, name)
-	socket := paths.APISocket(dir)
+// New returns a client for the namespace `name` in `root`.
+func New(root, name string) *Client {
+	socket := paths.APISocket(root, name)
 
-	return &Client{dir: dir, name: name, http: &http.Client{
+	return &Client{root: root, name: name, http: &http.Client{
 		Timeout: Timeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -89,7 +88,7 @@ func (c *Client) Delete() error {
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(paths.APISocket(c.dir)); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(paths.APISocket(c.root, c.name)); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 
@@ -115,7 +114,9 @@ func (e *StartError) Error() string { return e.Message }
 // caller's signals, and returns its exit code. If the command doesn't start, the error is a
 // [*StartError].
 func (c *Client) Exec(command []string) (int, error) {
-	conn, err := unixsocket.Dial(context.Background(), "unixpacket", paths.ExecSocket(c.dir))
+	socket := paths.ExecSocket(c.root, c.name)
+
+	conn, err := unixsocket.Dial(context.Background(), "unixpacket", socket)
 	if err != nil {
 		return 0, notRunning(c.name, err)
 	}
@@ -200,7 +201,7 @@ func (c *Client) call(method, path string, body, result any) error {
 				"%s didn't answer within %s; see %s",
 				c.name,
 				Timeout,
-				paths.Log(c.dir),
+				paths.Log(c.root, c.name),
 			)
 		}
 
@@ -243,8 +244,8 @@ func notRunning(name string, err error) error {
 
 // Lock takes the namespace's lock, waiting for it if it's taken, and returns the function that
 // lets it go. create holds it while it checks whether the namespace is running and starts it.
-func Lock(dir, name string) (func(), error) {
-	lock, err := namespaceLock(dir, name)
+func Lock(root, name string) (func(), error) {
+	lock, err := namespaceLock(root, name)
 	if err != nil {
 		return nil, err
 	}
@@ -257,13 +258,12 @@ func Lock(dir, name string) (func(), error) {
 }
 
 // namespaceLock is the namespace's lock file, in its folder.
-func namespaceLock(dir, name string) (*flock.Flock, error) {
-	folder := paths.Dir(dir, name)
-	if err := os.MkdirAll(folder, 0o700); err != nil {
+func namespaceLock(root, name string) (*flock.Flock, error) {
+	if err := os.MkdirAll(paths.Dir(root, name), 0o700); err != nil {
 		return nil, err
 	}
 
-	return flock.New(paths.Lock(folder)), nil
+	return flock.New(paths.Lock(root, name)), nil
 }
 
 // Listed is a namespace List found: the namespace, or why it couldn't be read.
@@ -278,10 +278,10 @@ type Listed struct {
 	Err error
 }
 
-// List lists the namespaces running in `dir`, by name, and removes the sockets of ones that aren't.
-// A namespace that can't be read is listed with the error.
-func List(dir string) ([]Listed, error) {
-	entries, err := os.ReadDir(dir)
+// List lists the namespaces running in `root`, by name, and removes the sockets of ones that
+// aren't. A namespace that can't be read is listed with the error.
+func List(root string) ([]Listed, error) {
+	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return []Listed{}, nil
 	}
@@ -306,15 +306,14 @@ func List(dir string) ([]Listed, error) {
 			continue
 		}
 
-		socket := paths.APISocket(paths.Dir(dir, name))
-		if _, err := os.Lstat(socket); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(paths.APISocket(root, name)); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 
 		wg.Go(func() {
-			namespace, err := New(dir, name).Get()
+			namespace, err := New(root, name).Get()
 			if errors.Is(err, ErrNotRunning) {
-				removeStale(dir, name)
+				removeStale(root, name)
 				return
 			}
 
@@ -334,8 +333,8 @@ func List(dir string) ([]Listed, error) {
 
 // removeStale removes the sockets of a namespace that isn't running, unless create is starting
 // it.
-func removeStale(dir, name string) {
-	lock, err := namespaceLock(dir, name)
+func removeStale(root, name string) {
+	lock, err := namespaceLock(root, name)
 	if err != nil {
 		return
 	}
@@ -347,9 +346,8 @@ func removeStale(dir, name string) {
 		return
 	}
 
-	if _, err := New(dir, name).Get(); errors.Is(err, ErrNotRunning) {
-		folder := paths.Dir(dir, name)
-		_ = os.Remove(paths.APISocket(folder))
-		_ = os.Remove(paths.ExecSocket(folder))
+	if _, err := New(root, name).Get(); errors.Is(err, ErrNotRunning) {
+		_ = os.Remove(paths.APISocket(root, name))
+		_ = os.Remove(paths.ExecSocket(root, name))
 	}
 }

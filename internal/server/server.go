@@ -24,14 +24,14 @@ import (
 // maxBody is the largest request body the API reads.
 const maxBody = 16 << 20
 
-// Serve serves `d`'s API for the namespace `name` in `dir` until the returned function is called.
+// Serve serves `d`'s API for the namespace `name` in `root` until the returned function is called.
 // create holds the namespace's lock while the daemon starts, so nothing else serves it at once.
-func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+func Serve(root, name string, d *daemon.Daemon) (func(), error) {
+	if err := os.MkdirAll(paths.Dir(root, name), 0o700); err != nil {
 		return nil, err
 	}
 
-	path, execPath := paths.APISocket(dir), paths.ExecSocket(dir)
+	path, execPath := paths.APISocket(root, name), paths.ExecSocket(root, name)
 	if err := removeStale(name, path, execPath); err != nil {
 		return nil, err
 	}
