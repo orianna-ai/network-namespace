@@ -26,6 +26,27 @@ func TestSubnet(t *testing.T) {
 	}
 }
 
+func TestSubnetHostBits(t *testing.T) {
+	tests := []struct {
+		name   string
+		subnet string
+		want   string
+	}{
+		{"a /24", "10.0.0.5/24", "use 10.0.0.0/24"},
+		{"the default's gateway", "192.168.127.1/24", "use 192.168.127.0/24"},
+		{"a /29", "172.31.255.249/29", "use 172.31.255.248/29"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := (NamespaceSpec{Subnet: test.subnet}).Validate()
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("subnet %s: %v, want an error with %q", test.subnet, err, test.want)
+			}
+		})
+	}
+}
+
 func TestMTU(t *testing.T) {
 	for mtu, valid := range map[int]bool{68: true, 65520: true, 67: false, 65521: false} {
 		if err := (NamespaceSpec{MTU: mtu}).Validate(); (err == nil) != valid {

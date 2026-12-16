@@ -30,8 +30,8 @@ leaves the namespace running and adds -f's routes to it.
 are used, and its name, if given, must be NAME. status is ignored.
 
 --subnet is a private IPv4 subnet, from /8 to /29, inside 10.0.0.0/8, 172.16.0.0/12,
-192.168.0.0/16 or 100.64.0.0/10. --mtu is from 68 to 65520. Neither can change on a running
-namespace: delete it first.
+192.168.0.0/16 or 100.64.0.0/10, with no host bits set, as 10.8.0.0/24. --mtu is from 68 to
+65520. Neither can change on a running namespace: delete it first.
 
 Concurrent creates of one name are safe: one creates the namespace, and the others add their
 routes to it.`,
