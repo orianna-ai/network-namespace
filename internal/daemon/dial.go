@@ -17,19 +17,18 @@ import (
 
 // dial opens a connection a command inside opened out of the namespace, as the firewall allows.
 // A TCP connection to the localhost fallback comes here when the helper hadn't seen anything
-// listen on its port inside; if something has started to since, the connection goes to it.
+// listen on its port inside; if something has started to since, the connection goes to it,
+// whatever the routes to the host allow, as it never leaves the namespace.
 func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, error) {
-	policy := d.policy.Load()
-
-	target, err := policy.Target(destination)
-	if err != nil {
-		d.logRefused(destination, err)
-		return nil, err
-	}
-
 	if network == "tcp" && destination.Addr() == d.localhost &&
 		d.listeningInside(destination.Port()) {
 		return d.ns.Dial(destination.Port())
+	}
+
+	target, err := d.policy.Load().Target(destination)
+	if err != nil {
+		d.logRefused(destination, err)
+		return nil, err
 	}
 
 	return net.DialTimeout(network, target.String(), 10*time.Second)
