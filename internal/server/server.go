@@ -307,7 +307,7 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 	}
 
 	if err := seqpacket.SendUnix(conn, api.ExecStatus{Started: true}); err != nil {
-		_ = process.Signal(syscall.SIGHUP)
+		_ = process.Signal(syscall.SIGKILL)
 	}
 
 	exited := make(chan struct{})
@@ -340,8 +340,9 @@ func receiveExecRequest(conn *net.UnixConn, request *api.ExecRequest) ([]*os.Fil
 	return files, nil
 }
 
-// forwardSignals passes the client's signals on to `process`, and hangs up on it if the client goes
-// away before `exited` closes.
+// forwardSignals passes the client's signals on to `process`'s process group, as a terminal does,
+// and kills the group with SIGKILL if the client goes away before `exited` closes: a client killed
+// with SIGKILL can't pass that on, and a SIGHUP would leave processes that ignore it running.
 func forwardSignals(conn *net.UnixConn, process *netns.Process, exited <-chan struct{}) {
 	for {
 		var message api.ExecSignal
@@ -349,7 +350,7 @@ func forwardSignals(conn *net.UnixConn, process *netns.Process, exited <-chan st
 			select {
 			case <-exited:
 			default:
-				_ = process.Signal(syscall.SIGHUP)
+				_ = process.Signal(syscall.SIGKILL)
 			}
 
 			return
