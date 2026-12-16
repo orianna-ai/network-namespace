@@ -124,12 +124,12 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	d.policy.Store(&firewall.Policy{})
 
 	ns, err := netns.Start(netns.Options{
-		Address:   netip.PrefixFrom(d.address, subnet.Bits()),
-		Gateway:   d.gateway,
-		MTU:       spec.MTU,
-		Fallback:  d.localhost,
-		Resolvers: loopbackResolvers(firewall.Resolvers(resolvConf())),
-		DNS:       d.dns,
+		Address:           netip.PrefixFrom(d.address, subnet.Bits()),
+		Gateway:           d.gateway,
+		MTU:               spec.MTU,
+		LocalhostFallback: d.localhost,
+		Resolvers:         loopbackResolvers(firewall.Resolvers(resolvConf())),
+		DNS:               d.dns,
 	})
 	if err != nil {
 		return nil, err
@@ -341,7 +341,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 	}
 
 	if host := spec.HasRoute(api.KindToHost); host != d.fallback {
-		if err := d.ns.SetFallback(host); err != nil {
+		if err := d.ns.SetLocalhostFallback(host); err != nil {
 			return fmt.Errorf("turn the localhost fallback %s: %w", onOff(host), err)
 		}
 
@@ -439,10 +439,10 @@ func (d *Daemon) listening() []uint16 {
 }
 
 // listeningPorts are the ports of `listeners`, but for `dockerPort`, the Docker API's.
-func listeningPorts(listeners []sockdiag.Socket, dockerPort uint16) []uint16 {
+func listeningPorts(listeners []sockdiag.Listener, dockerPort uint16) []uint16 {
 	listeners = slices.DeleteFunc(
 		slices.Clone(listeners),
-		func(l sockdiag.Socket) bool { return dockerPort != 0 && l.Port == dockerPort },
+		func(l sockdiag.Listener) bool { return dockerPort != 0 && l.Port == dockerPort },
 	)
 
 	ports := sockdiag.Ports(listeners)
