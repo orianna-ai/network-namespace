@@ -502,7 +502,8 @@ func (p *Proxy) label(create map[string]json.RawMessage) error {
 	return err
 }
 
-// decodeBindings decodes HostConfig.PortBindings, which is null if `raw` is nil.
+// decodeBindings decodes HostConfig.PortBindings, which is null if `raw` is nil. Each binding's
+// keys are first checked to be distinct, so that it then decodes as Docker decodes it.
 func decodeBindings(raw json.RawMessage) (map[string][]*binding, error) {
 	bindings := map[string][]*binding{}
 	if raw == nil {
@@ -527,7 +528,6 @@ func decodeBindings(raw json.RawMessage) (map[string][]*binding, error) {
 				continue
 			}
 
-			// Once its keys are known to be distinct, a binding decodes as Docker decodes it.
 			if _, err := decodeObject(raw); err != nil {
 				return nil, fmt.Errorf("port %s: %w", port, err)
 			}
@@ -704,7 +704,8 @@ func (p *Proxy) filters(more map[string][]string) string {
 }
 
 // sync forwards the ports of every running container of the namespace's, and closes the forwards
-// of containers that stopped.
+// of containers that stopped. A container missing from the list that runs all the same started
+// since, and has forwarded its own ports, so its forwards stay.
 func (p *Proxy) sync() {
 	var containers []struct {
 		ID string `json:"Id"`
@@ -732,7 +733,6 @@ func (p *Proxy) sync() {
 			State struct{ Running bool }
 		}
 
-		// A container that started since the list has its own forwards, so it stays.
 		if p.get("/containers/"+url.PathEscape(port.Owner)+"/json", &inspect) != nil ||
 			!inspect.State.Running {
 			p.Outbound.RemoveOwner(port.Owner)
