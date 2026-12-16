@@ -10,16 +10,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/client"
 	"github.com/orianna-ai/network-namespace/internal/daemon"
 	"github.com/orianna-ai/network-namespace/internal/server"
 )
 
-// daemonCommand is the hidden command create runs in the background: the namespace's daemon,
-// which reads its spec as JSON on stdin and says on its status pipe whether it started.
-const daemonCommand = "__daemon"
-
 var daemonCmd = &cobra.Command{
-	Use:    daemonCommand + " NAME",
+	Use:    client.DaemonCommand + " NAME",
 	Hidden: true,
 	Args:   cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -53,15 +50,11 @@ func init() {
 	rootCmd.AddCommand(daemonCmd)
 }
 
-// statusFD is the daemon's end of the status pipe: create passes it as the first extra file.
-// The daemon writes why it failed to start, or closes it once it serves its API.
-const statusFD = 3
-
 // statusPipe is the daemon's end of the status pipe. Nothing the daemon starts inherits it, or
 // create wouldn't see it close.
 func statusPipe() *os.File {
-	syscall.CloseOnExec(statusFD)
-	return os.NewFile(statusFD, "status")
+	syscall.CloseOnExec(client.StatusFD)
+	return os.NewFile(client.StatusFD, "status")
 }
 
 // startDaemon starts the namespace `name` as the spec on stdin describes, and serves its API. The
