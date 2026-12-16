@@ -110,28 +110,34 @@ func TestRewriteBodyRefuses(t *testing.T) {
 		body string
 	}{
 		{
-			"a non-local address",
-			`{"HostConfig":{"PortBindings":{
+			name: "a non-local address",
+			body: `{"HostConfig":{"PortBindings":{
 			"80/tcp":[{"HostIp":"10.0.0.5","HostPort":"80"}]}}}`,
 		},
 		{
-			"a non-local IPv6 address",
-			`{"HostConfig":{"PortBindings":{
+			name: "a non-local IPv6 address",
+			body: `{"HostConfig":{"PortBindings":{
 			"80/tcp":[{"HostIp":"2001:db8::1","HostPort":"80"}]}}}`,
 		},
 		{
-			"an address that doesn't parse",
-			`{"HostConfig":{"PortBindings":{
+			name: "an address that doesn't parse",
+			body: `{"HostConfig":{"PortBindings":{
 			"80/tcp":[{"HostIp":"localhost","HostPort":"80"}]}}}`,
 		},
-		{"the host's network", `{"HostConfig":{"NetworkMode":"host"}}`},
+		{name: "the host's network", body: `{"HostConfig":{"NetworkMode":"host"}}`},
 		{
-			"another namespace's container's network",
-			`{"HostConfig":{"NetworkMode":"container:theirs"}}`,
+			name: "another namespace's container's network",
+			body: `{"HostConfig":{"NetworkMode":"container:theirs"}}`,
 		},
-		{"the host's container's network", `{"HostConfig":{"NetworkMode":"container:hosts"}}`},
-		{"a missing container's network", `{"HostConfig":{"NetworkMode":"container:gone"}}`},
-		{"not an object", `[]`},
+		{
+			name: "the host's container's network",
+			body: `{"HostConfig":{"NetworkMode":"container:hosts"}}`,
+		},
+		{
+			name: "a missing container's network",
+			body: `{"HostConfig":{"NetworkMode":"container:gone"}}`,
+		},
+		{name: "not an object", body: `[]`},
 	}
 
 	for _, test := range tests {

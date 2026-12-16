@@ -25,15 +25,44 @@ func TestBuildNetworkMode(t *testing.T) {
 		body        string
 		refused     bool
 	}{
-		{"the host's network", "networkmode=host", tar, "tar", true},
-		{"the host's network, second", "networkmode=default&networkmode=host", "", "", true},
-		{"the host's network, in a form body", "remote=git", form, "networkmode=host", true},
-		{"another namespace's container's network", "networkmode=container:theirs", "", "", true},
-		{"a missing container's network", "networkmode=container:gone", "", "", true},
-		{"the default network", "networkmode=default", tar, "tar", false},
-		{"no network mode", "", tar, "tar", false},
-		{"its own container's network", "networkmode=container:mine", "", "", false},
-		{"a form body without a network mode", "", form, "remote=git", false},
+		{
+			name:        "the host's network",
+			query:       "networkmode=host",
+			contentType: tar,
+			body:        "tar",
+			refused:     true,
+		},
+		{
+			name:    "the host's network, second",
+			query:   "networkmode=default&networkmode=host",
+			refused: true,
+		},
+		{
+			name:        "the host's network, in a form body",
+			query:       "remote=git",
+			contentType: form,
+			body:        "networkmode=host",
+			refused:     true,
+		},
+		{
+			name:    "another namespace's container's network",
+			query:   "networkmode=container:theirs",
+			refused: true,
+		},
+		{
+			name:    "a missing container's network",
+			query:   "networkmode=container:gone",
+			refused: true,
+		},
+		{
+			name:        "the default network",
+			query:       "networkmode=default",
+			contentType: tar,
+			body:        "tar",
+		},
+		{name: "no network mode", contentType: tar, body: "tar"},
+		{name: "its own container's network", query: "networkmode=container:mine"},
+		{name: "a form body without a network mode", contentType: form, body: "remote=git"},
 	}
 
 	for _, test := range tests {
