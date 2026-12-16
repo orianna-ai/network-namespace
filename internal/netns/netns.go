@@ -338,6 +338,8 @@ func (n *Namespace) Done() <-chan struct{} {
 	return n.done
 }
 
+// call sends the helper the request `r` with `files`, and returns the files and response it sends
+// back, or the helper's error.
 func (n *Namespace) call(r request, files ...*os.File) ([]*os.File, response, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -450,8 +452,10 @@ type helperError struct {
 	errno syscall.Errno
 }
 
+// Error is the helper's error message.
 func (e *helperError) Error() string { return e.message }
 
+// Unwrap is the errno behind the error, if there is one.
 func (e *helperError) Unwrap() error {
 	if e.errno == 0 {
 		return nil

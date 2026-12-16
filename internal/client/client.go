@@ -126,6 +126,7 @@ type StartError struct {
 	Message string
 }
 
+// Error says why the command didn't start.
 func (e *StartError) Error() string { return e.Message }
 
 // Exec runs `command` in the namespace on the caller's stdin, stdout and stderr, passes on the

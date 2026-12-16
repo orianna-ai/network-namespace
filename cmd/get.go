@@ -7,6 +7,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
+// getCmd is the get command.
 var getCmd = &cobra.Command{
 	Use:   "get NAME",
 	Short: "Print a network namespace as JSON",

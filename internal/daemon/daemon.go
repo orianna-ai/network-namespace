@@ -639,6 +639,7 @@ func loopbackResolvers(resolvers []netip.Addr) []netip.Addr {
 	})
 }
 
+// onOff writes `on` as "on" or "off", for the log.
 func onOff(on bool) string {
 	if on {
 		return "on"

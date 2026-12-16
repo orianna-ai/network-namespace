@@ -66,12 +66,26 @@ type exit struct {
 	Code int `json:"code"`
 }
 
+// The requests the daemon sends the helper, by their Op.
 const (
-	opTap       = "tap"
-	opExec      = "exec"
-	opSignal    = "signal"
-	opSocket    = "socket"
-	opListen    = "listen"
+	// opTap asks for the TAP device.
+	opTap = "tap"
+
+	// opExec starts a command.
+	opExec = "exec"
+
+	// opSignal signals a command's process group.
+	opSignal = "signal"
+
+	// opSocket asks for an unconnected TCP socket inside.
+	opSocket = "socket"
+
+	// opListen asks for a socket listening on an address inside.
+	opListen = "listen"
+
+	// opListeners lists the listening sockets inside.
 	opListeners = "listeners"
-	opFallback  = "fallback"
+
+	// opFallback turns the localhost fallback on or off.
+	opFallback = "fallback"
 )

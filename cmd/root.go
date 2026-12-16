@@ -23,8 +23,10 @@ var namespacesDir = func() string {
 	return filepath.Join(home, ".network-namespace")
 }()
 
+// version is the version --version prints, which a release build sets.
 var version = "dev"
 
+// rootCmd is the network-namespace command, which the others are under.
 var rootCmd = &cobra.Command{
 	Use:   "network-namespace",
 	Short: "Run commands in network namespaces of their own, with routes in and out",
@@ -69,6 +71,7 @@ type exitError struct {
 	err error
 }
 
+// Error is the exit status, as an error message.
 func (e *exitError) Error() string {
 	return fmt.Sprintf("exit status %d", e.code)
 }

@@ -18,11 +18,17 @@ var routeFields = map[string]string{
 }
 
 var (
-	routeRemove    bool
-	routeFile      string
+	// routeRemove is route's --remove.
+	routeRemove bool
+
+	// routeFile is route's -f: a file of the namespace as JSON, or - for stdin.
+	routeFile string
+
+	// routeOverwrite is route's --overwrite.
 	routeOverwrite bool
 )
 
+// routeCmd is the route command.
 var routeCmd = &cobra.Command{
 	Use:   "route NAME (KIND [--FIELD VALUE]... [--remove] | -f FILE [--overwrite])",
 	Short: "Add routes to a running network namespace, or remove routes from it",
