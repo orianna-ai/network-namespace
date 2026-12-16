@@ -21,7 +21,8 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-// Policy is where a namespace's command may connect.
+// Policy is where a namespace's command may connect. The namespace has only IPv4, so every
+// destination is an IPv4 address.
 type Policy struct {
 	// Routes are the namespace's routes; those to the internet and the host decide where commands
 	// may connect.
@@ -64,13 +65,6 @@ type internetRoute struct {
 	blocked []netip.Prefix
 }
 
-var (
-	// nat64 and sixToFour are IPv6 ranges that carry an IPv4 address: in the last 32 bits, and in
-	// the 32 bits after the first 16.
-	nat64     = netip.MustParsePrefix("64:ff9b::/96")
-	sixToFour = netip.MustParsePrefix("2002::/16")
-)
-
 // Target is where a connection a command inside opens to `destination` goes, or why it may not.
 //
 // A route to the host reaches the host's localhost through the gateway address. A route to the
@@ -78,7 +72,7 @@ var (
 // are every range that isn't on the internet. The host's DNS resolvers are reachable on port 53
 // whichever ranges the routes block, so names resolve.
 func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
-	address := destination.Addr().Unmap()
+	address := destination.Addr()
 
 	switch {
 	case address == p.Gateway || address == p.Localhost:
@@ -143,45 +137,25 @@ func (p *Policy) loopbackResolver(destination netip.AddrPort) (netip.AddrPort, e
 // exempt from blocked_cidrs, as they're often in a blocked range, such as GCE's on 169.254.169.254
 // or a cluster's on a private address, and without them no name would resolve.
 func (p *Policy) isResolver(destination netip.AddrPort) bool {
-	address := destination.Addr().Unmap()
+	address := destination.Addr()
 
 	return destination.Port() == 53 && !address.IsLoopback() &&
 		slices.Contains(p.Resolvers, address)
 }
 
-// embedded is the IPv4 address a NAT64 or 6to4 address carries, if `address` is one.
-func embedded(address netip.Addr) (netip.Addr, bool) {
-	switch bytes := address.As16(); {
-	case nat64.Contains(address):
-		return netip.AddrFrom4([4]byte(bytes[12:16])), true
-	case sixToFour.Contains(address):
-		return netip.AddrFrom4([4]byte(bytes[2:6])), true
-	default:
-		return netip.Addr{}, false
-	}
-}
-
-// checkNotHost refuses `address` if it, or the IPv4 address it carries, is the host's, or if
-// IsHost can't tell.
+// checkNotHost refuses `address` if it's the host's, or if IsHost can't tell.
 func (p *Policy) checkNotHost(address netip.Addr) error {
 	if p.IsHost == nil {
 		return errors.New("may be the host's own address: nothing can tell")
 	}
 
-	candidates := []netip.Addr{address}
-	if ipv4, ok := embedded(address); ok {
-		candidates = append(candidates, ipv4)
+	host, err := p.IsHost(address)
+	if err != nil {
+		return fmt.Errorf("may be the host's own address: %w", err)
 	}
 
-	for _, candidate := range candidates {
-		host, err := p.IsHost(candidate)
-		if err != nil {
-			return fmt.Errorf("may be the host's own address: %w", err)
-		}
-
-		if host {
-			return errors.New("is the host's own address, which only a route to the host reaches")
-		}
+	if host {
+		return errors.New("is the host's own address, which only a route to the host reaches")
 	}
 
 	return nil
@@ -211,18 +185,13 @@ func (p *Policy) hasInternet() bool {
 }
 
 // reachesInternet reports whether a route to the internet reaches `destination`: on its port, and
-// with neither its address nor the IPv4 address it carries in a range the route blocks.
+// with its address in no range the route blocks.
 func (p *Policy) reachesInternet(destination netip.AddrPort) bool {
 	p.parseOnce.Do(p.parseInternet)
 
-	addresses := []netip.Addr{destination.Addr().Unmap()}
-	if ipv4, ok := embedded(addresses[0]); ok {
-		addresses = append(addresses, ipv4)
-	}
-
 	return slices.ContainsFunc(p.internet, func(route internetRoute) bool {
 		return (route.port == 0 || route.port == destination.Port()) &&
-			!slices.ContainsFunc(addresses, route.blocks)
+			!route.blocks(destination.Addr())
 	})
 }
 
