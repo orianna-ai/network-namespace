@@ -5,6 +5,7 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 
@@ -38,14 +39,17 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 		return err
 	}
 
+	proxy, err := dockerproxy.New(d.name, held.ip, route.DockerHost, d.outbound)
+	if err != nil {
+		d.releaseIfNew(held)
+		return err
+	}
+
 	d.closeDocker()
 
 	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.InternalPort))
 	if err != nil {
-		if held != d.heldIP {
-			_ = held.lock.Close()
-		}
-
+		d.releaseIfNew(held)
 		return fmt.Errorf("listen for Docker inside: %w", err)
 	}
 
@@ -54,16 +58,18 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	running := *route
 	running.ExternalIP = held.ip.String()
 
-	d.docker = &dockerproxy.Proxy{
-		Name:       d.name,
-		ExternalIP: held.ip,
-		DockerHost: route.DockerHost,
-		Outbound:   d.outbound,
-	}
+	d.docker = proxy
 	d.docker.Start(listener)
 	d.dockerRoute = running
 
 	return nil
+}
+
+// releaseIfNew releases `held`, unless it's the IP the namespace holds.
+func (d *Daemon) releaseIfNew(held *heldIP) {
+	if held != d.heldIP {
+		_ = held.lock.Close()
+	}
 }
 
 // removeDocker removes the namespace's containers, volumes and networks from the Docker daemon of
@@ -75,7 +81,12 @@ func (d *Daemon) removeDocker(before, after *api.ToDocker) {
 		return
 	}
 
-	(&dockerproxy.Proxy{Name: d.name, DockerHost: before.DockerHost}).Remove()
+	proxy, err := dockerproxy.New(d.name, netip.Addr{}, before.DockerHost, d.outbound)
+	if err != nil {
+		slog.Error("remove the namespace's Docker objects", "err", err)
+	} else {
+		proxy.Remove()
+	}
 
 	if after == nil {
 		d.setIPLock(nil)

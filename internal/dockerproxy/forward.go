@@ -15,8 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
 // containerOwner is the name of the namespace that created a container, or "" if none did.
@@ -60,7 +58,7 @@ func (p *Proxy) forwardContainer(id string) {
 		return
 	}
 
-	if inspect.Config.Labels[Label] != p.Name || p.ctx.Err() != nil {
+	if inspect.Config.Labels[Label] != p.namespace || p.ctx.Err() != nil {
 		return
 	}
 
@@ -71,12 +69,12 @@ func (p *Proxy) forwardContainer(id string) {
 
 		for _, binding := range bindings {
 			n, err := strconv.ParseUint(binding.HostPort, 10, 16)
-			if err != nil || binding.HostIP != p.ExternalIP.String() {
+			if err != nil || binding.HostIP != p.externalIP.String() {
 				continue
 			}
 
-			target := netip.AddrPortFrom(p.ExternalIP, uint16(n))
-			if _, err := p.Outbound.Add(uint16(n), target, inspect.ID); err != nil {
+			target := netip.AddrPortFrom(p.externalIP, uint16(n))
+			if _, err := p.outbound.Add(uint16(n), target, inspect.ID); err != nil {
 				slog.Warn(
 					"forward a container's port",
 					"container", inspect.ID,
@@ -90,7 +88,7 @@ func (p *Proxy) forwardContainer(id string) {
 
 // filters is the Docker API filter for the namespace's containers, with `more` filters.
 func (p *Proxy) filters(more map[string][]string) string {
-	filters := map[string][]string{"label": {Label + "=" + p.Name}}
+	filters := map[string][]string{"label": {Label + "=" + p.namespace}}
 	maps.Copy(filters, more)
 
 	encoded, _ := json.Marshal(filters)
@@ -117,7 +115,7 @@ func (p *Proxy) sync() {
 		p.forwardContainer(container.ID)
 	}
 
-	for _, port := range p.Outbound.List() {
+	for _, port := range p.outbound.List() {
 		if checked[port.Owner] {
 			continue
 		}
@@ -130,7 +128,7 @@ func (p *Proxy) sync() {
 
 		if p.get("/containers/"+url.PathEscape(port.Owner)+"/json", &inspect) != nil ||
 			!inspect.State.Running {
-			p.Outbound.RemoveOwner(port.Owner)
+			p.outbound.RemoveOwner(port.Owner)
 		}
 	}
 }
@@ -157,12 +155,8 @@ func (p *Proxy) watchEvents() {
 }
 
 // eventsRequest is a request for the daemon's start, die and destroy events of the namespace's
-// containers, or an error if DockerHost names no daemon the proxy can reach.
+// containers.
 func (p *Proxy) eventsRequest() (*http.Request, error) {
-	if _, _, err := api.ParseDockerHost(p.DockerHost); err != nil {
-		return nil, err
-	}
-
 	filters := p.filters(map[string][]string{
 		"type":  {"container"},
 		"event": {"start", "die", "destroy"},
@@ -179,7 +173,7 @@ func (p *Proxy) eventsRequest() (*http.Request, error) {
 // followEvents sends `request` for the daemon's events, syncs with every running container once
 // the daemon answers, and follows the events until the connection ends.
 func (p *Proxy) followEvents(request *http.Request) {
-	response, err := p.daemonTransport().RoundTrip(request)
+	response, err := p.transport.RoundTrip(request)
 	if err != nil {
 		return
 	}
@@ -210,7 +204,7 @@ func (p *Proxy) readEvents(events io.Reader) {
 		if event.Action == "start" {
 			p.forwardContainer(event.Actor.ID)
 		} else {
-			p.Outbound.RemoveOwner(event.Actor.ID)
+			p.outbound.RemoveOwner(event.Actor.ID)
 		}
 	}
 }

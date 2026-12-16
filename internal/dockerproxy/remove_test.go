@@ -5,6 +5,7 @@ package dockerproxy
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -74,7 +75,11 @@ func TestRemove(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(docker))
 			t.Cleanup(server.Close)
 
-			proxy := &Proxy{Name: "a", DockerHost: "tcp://" + server.Listener.Addr().String()}
+			proxy, err := New("a", netip.Addr{}, "tcp://"+server.Listener.Addr().String(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
 			proxy.Remove()
 
 			if !slices.Equal(removed, test.want) {

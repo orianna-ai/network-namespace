@@ -91,7 +91,7 @@ func (p *Proxy) listIDs(ctx context.Context, path string) ([]string, error) {
 
 // createVolume creates the volume `name`, labelled with the namespace's name, unless it exists.
 func (p *Proxy) createVolume(name string) error {
-	labels := map[string]string{Label: p.Name}
+	labels := map[string]string{Label: p.namespace}
 
 	body, err := json.Marshal(map[string]any{"Name": name, "Labels": labels})
 	if err != nil {
@@ -116,7 +116,7 @@ func (p *Proxy) call(ctx context.Context, method, path string, body io.Reader, v
 		request.Header.Set("Content-Type", "application/json")
 	}
 
-	response, err := p.daemonTransport().RoundTrip(request)
+	response, err := p.transport.RoundTrip(request)
 	if err != nil {
 		return err
 	}

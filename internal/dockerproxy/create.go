@@ -298,16 +298,16 @@ func (p *Proxy) rewriteBindings(list []*binding) ([]*binding, error) {
 			}
 
 			ip = ip.Unmap()
-			if !ip.IsLoopback() && !ip.IsUnspecified() && ip != p.ExternalIP {
+			if !ip.IsLoopback() && !ip.IsUnspecified() && ip != p.externalIP {
 				return nil, fmt.Errorf(
 					"can't publish on %s: publish on %s, a loopback address or every address",
 					b.HostIP,
-					p.ExternalIP,
+					p.externalIP,
 				)
 			}
 		}
 
-		b.HostIP = p.ExternalIP.String()
+		b.HostIP = p.externalIP.String()
 		if !seen[*b] {
 			seen[*b] = true
 
@@ -333,7 +333,7 @@ func (p *Proxy) label(create map[string]json.RawMessage) error {
 		labels = map[string]string{}
 	}
 
-	labels[Label] = p.Name
+	labels[Label] = p.namespace
 
 	var err error
 
