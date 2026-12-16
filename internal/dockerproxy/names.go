@@ -124,7 +124,7 @@ func (n *names) scopeRequest(r *http.Request) error {
 	given := query.Get("name")
 
 	if listPath.MatchString(clean) {
-		if err := addLabelFilter(query, Label+"="+n.namespace); err != nil {
+		if err := n.scopeFilters(query); err != nil {
 			return err
 		}
 
@@ -433,38 +433,79 @@ func editString(o object, key string, edit func(string) string) error {
 	})
 }
 
-// addLabelFilter adds `label` to the label filters of a list, prune or events request's query.
-// Docker reads its filters as {"label": {"KEY=VALUE": true}} or, as older clients send them,
-// {"label": ["KEY=VALUE"]}.
-func addLabelFilter(query url.Values, label string) error {
-	filters := map[string]map[string]bool{}
-
-	if raw := query.Get("filters"); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &filters); err != nil {
-			var lists map[string][]string
-			if json.Unmarshal([]byte(raw), &lists) != nil {
-				return fmt.Errorf("filters: %w", err)
-			}
-
-			for key, values := range lists {
-				filters[key] = map[string]bool{}
-				for _, value := range values {
-					filters[key][value] = true
-				}
-			}
-		}
+// scopeFilters adds the namespace's label to the filters of a list, prune or events request's
+// query, and lets its name filters match the daemon's names: see scopeNamePattern.
+func (n *names) scopeFilters(query url.Values) error {
+	filters, err := decodeFilters(query.Get("filters"))
+	if err != nil {
+		return err
 	}
 
 	if filters["label"] == nil {
 		filters["label"] = map[string]bool{}
 	}
 
-	filters["label"][label] = true
+	filters["label"][Label+"="+n.namespace] = true
+
+	if patterns := filters["name"]; patterns != nil {
+		filters["name"] = make(map[string]bool, len(patterns))
+		for pattern, on := range patterns {
+			filters["name"][n.scopeNamePattern(pattern)] = on
+		}
+	}
 
 	encoded, err := json.Marshal(filters)
 	query.Set("filters", string(encoded))
 
 	return err
+}
+
+// decodeFilters decodes a request's filters. Docker reads them as {"label": {"KEY=VALUE": true}}
+// or, as older clients send them, {"label": ["KEY=VALUE"]}.
+func decodeFilters(raw string) (map[string]map[string]bool, error) {
+	filters := map[string]map[string]bool{}
+	if raw == "" {
+		return filters, nil
+	}
+
+	err := json.Unmarshal([]byte(raw), &filters)
+	if err == nil {
+		return filters, nil
+	}
+
+	var lists map[string][]string
+	if json.Unmarshal([]byte(raw), &lists) != nil {
+		return nil, fmt.Errorf("filters: %w", err)
+	}
+
+	for key, values := range lists {
+		filters[key] = map[string]bool{}
+		for _, value := range values {
+			filters[key][value] = true
+		}
+	}
+
+	return filters, nil
+}
+
+// scopeNamePattern lets a name filter, a regular expression, that ends a name with $ match the
+// daemon's name for it, which ends with the namespace's: ^db$ becomes ^db(?:\.a)?$. A command
+// that looks for its container with ^NAME$, as Testcontainers does, then finds it.
+func (n *names) scopeNamePattern(pattern string) string {
+	var scoped strings.Builder
+
+	escaped := false
+
+	for _, r := range pattern {
+		if r == '$' && !escaped {
+			scoped.WriteString("(?:" + regexp.QuoteMeta("."+n.namespace) + ")?")
+		}
+
+		escaped = r == '\\' && !escaped
+		scoped.WriteRune(r)
+	}
+
+	return scoped.String()
 }
 
 // unscopeResponse translates the names in the daemon's answer to a request that lists or inspects

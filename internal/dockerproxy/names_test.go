@@ -77,6 +77,14 @@ func TestScopeRequest(t *testing.T) {
 			wantQuery: `filters={"label":{"network-namespace.name=a":true,"x=y":true}}`,
 		},
 		{
+			name:     "a list by name",
+			method:   http.MethodGet,
+			target:   `/containers/json?filters={"name":{"^/?db$":true,"web":true,"a\\$":true}}`,
+			wantPath: "/containers/json",
+			wantQuery: `filters={"label":{"network-namespace.name=a":true},` +
+				`"name":{"^/?db(?:\\.a)?$":true,"a\\$":true,"web":true}}`,
+		},
+		{
 			name:      "a prune",
 			method:    http.MethodPost,
 			target:    "/volumes/prune",
