@@ -127,7 +127,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 		Gateway:           d.gateway,
 		MTU:               spec.MTU,
 		LocalhostFallback: d.localhost,
-		Resolvers:         loopbackResolvers(firewall.Resolvers(resolvConf())),
+		Resolvers:         loopbackResolvers(firewall.ReadResolvers(resolvConf())),
 		DNS:               d.dns,
 	})
 	if err != nil {
@@ -385,7 +385,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		Gateway:   d.gateway,
 		Localhost: d.localhost,
 		DNS:       d.dns,
-		Resolvers: firewall.Resolvers(resolvConf()),
+		Resolvers: firewall.ReadResolvers(resolvConf()),
 		IsHost:    firewall.IsHost,
 	})
 

@@ -13,6 +13,9 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
+// TestTarget checks where Target sends a connection to each kind of destination, or that it
+// refuses it, with the routes each case gives. TestDefaultBlockedCIDRs covers the ranges a route to
+// the internet blocks by default.
 func TestTarget(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -21,111 +24,146 @@ func TestTarget(t *testing.T) {
 		destination      string
 		want             string
 	}{
-		{"host via gateway", []string{"to-host"}, false, "192.168.127.1:5432", "127.0.0.1:5432"},
-		{"host via fallback", []string{"to-host"}, false, "192.168.127.3:5432", "127.0.0.1:5432"},
-		{"host without a route", []string{"to-internet"}, false, "192.168.127.1:5432", ""},
 		{
-			"host port mapped",
-			[]string{"to-host --internal-port 5432 --external-port 15432"},
-			false,
-			"192.168.127.1:5432",
-			"127.0.0.1:15432",
+			name:        "host via gateway",
+			routes:      []string{"to-host"},
+			destination: "192.168.127.1:5432",
+			want:        "127.0.0.1:5432",
 		},
 		{
-			"host port not routed",
-			[]string{"to-host --internal-port 5432 --external-port 15432"},
-			false,
-			"192.168.127.1:6379",
-			"",
-		},
-		{"internet", []string{"to-internet"}, false, "8.8.8.8:443", "8.8.8.8:443"},
-		{"internet without a route", []string{"to-host"}, false, "8.8.8.8:443", ""},
-		{
-			"internet port routed",
-			[]string{"to-internet --external-port 443"},
-			false,
-			"8.8.8.8:443",
-			"8.8.8.8:443",
+			name:        "host via fallback",
+			routes:      []string{"to-host"},
+			destination: "192.168.127.3:5432",
+			want:        "127.0.0.1:5432",
 		},
 		{
-			"internet port not routed",
-			[]string{"to-internet --external-port 443"},
-			false,
-			"8.8.8.8:80",
-			"",
+			name:        "host without a route",
+			routes:      []string{"to-internet"},
+			destination: "192.168.127.1:5432",
+			want:        "",
 		},
 		{
-			"internet range blocked",
-			[]string{"to-internet --blocked-cidr 34.118.224.0/20"},
-			false,
-			"34.118.224.1:443",
-			"",
+			name:        "host port mapped",
+			routes:      []string{"to-host --internal-port 5432 --external-port 15432"},
+			destination: "192.168.127.1:5432",
+			want:        "127.0.0.1:15432",
 		},
 		{
-			"internet address blocked",
-			[]string{"to-internet --blocked-cidr 8.8.4.4 --blocked-cidr 34.118.224.0/20"},
-			false,
-			"8.8.4.4:53",
-			"",
+			name:        "host port not routed",
+			routes:      []string{"to-host --internal-port 5432 --external-port 15432"},
+			destination: "192.168.127.1:6379",
+			want:        "",
 		},
 		{
-			"internet outside the blocked range",
-			[]string{"to-internet --blocked-cidr 34.118.224.0/20"},
-			false,
-			"34.118.240.1:443",
-			"34.118.240.1:443",
+			name:        "internet",
+			routes:      []string{"to-internet"},
+			destination: "8.8.8.8:443",
+			want:        "8.8.8.8:443",
 		},
 		{
-			"internet blocked on every port, reached by a route for one port",
-			[]string{
+			name:        "internet without a route",
+			routes:      []string{"to-host"},
+			destination: "8.8.8.8:443",
+			want:        "",
+		},
+		{
+			name:        "internet port routed",
+			routes:      []string{"to-internet --external-port 443"},
+			destination: "8.8.8.8:443",
+			want:        "8.8.8.8:443",
+		},
+		{
+			name:        "internet port not routed",
+			routes:      []string{"to-internet --external-port 443"},
+			destination: "8.8.8.8:80",
+			want:        "",
+		},
+		{
+			name:        "internet range blocked",
+			routes:      []string{"to-internet --blocked-cidr 34.118.224.0/20"},
+			destination: "34.118.224.1:443",
+			want:        "",
+		},
+		{
+			name: "internet address blocked",
+			routes: []string{
+				"to-internet --blocked-cidr 8.8.4.4 --blocked-cidr 34.118.224.0/20",
+			},
+			destination: "8.8.4.4:53",
+			want:        "",
+		},
+		{
+			name:        "internet outside the blocked range",
+			routes:      []string{"to-internet --blocked-cidr 34.118.224.0/20"},
+			destination: "34.118.240.1:443",
+			want:        "34.118.240.1:443",
+		},
+		{
+			name: "internet blocked on every port, reached by a route for one port",
+			routes: []string{
 				"to-internet --blocked-cidr 34.118.224.0/20",
 				"to-internet --external-port 443",
 			},
-			false,
-			"34.118.224.1:443",
-			"34.118.224.1:443",
+			destination: "34.118.224.1:443",
+			want:        "34.118.224.1:443",
 		},
 		{
-			"resolver on any internet port",
-			[]string{"to-internet --external-port 443"},
-			false,
-			"169.254.20.10:53",
-			"169.254.20.10:53",
-		},
-		{"resolver needs internet", []string{"to-host"}, false, "169.254.20.10:53", ""},
-		{"resolver on 53 only", []string{"to-internet"}, false, "203.0.113.53:80", ""},
-		{
-			"loopback resolver via DNS address",
-			[]string{"to-internet --external-port 443"},
-			true,
-			"192.168.127.4:53",
-			"127.0.0.53:53",
-		},
-		{"loopback resolver needs internet", []string{"to-host"}, true, "192.168.127.4:53", ""},
-		{
-			"DNS address on 53 only",
-			[]string{"to-internet", "to-host"},
-			true,
-			"192.168.127.4:80",
-			"",
+			name:        "resolver on any internet port",
+			routes:      []string{"to-internet --external-port 443"},
+			destination: "169.254.20.10:53",
+			want:        "169.254.20.10:53",
 		},
 		{
-			"DNS address without a loopback resolver",
-			[]string{"to-internet", "to-host"},
-			false,
-			"192.168.127.4:53",
-			"",
+			name:        "resolver needs internet",
+			routes:      []string{"to-host"},
+			destination: "169.254.20.10:53",
+			want:        "",
 		},
-		{"host address", []string{"to-internet"}, false, "198.51.99.2:9998", ""},
-		{"maybe the host", []string{"to-internet"}, false, "198.51.99.9:443", ""},
-		{"metadata server", []string{"to-internet", "to-host"}, false, "169.254.169.254:80", ""},
-		{"private", []string{"to-internet", "to-host"}, false, "10.0.0.5:5432", ""},
-		{"shared address space", []string{"to-internet", "to-host"}, false, "100.64.0.1:443", ""},
-		{"loopback", []string{"to-internet", "to-host"}, false, "127.0.0.1:80", ""},
-		{"this network", []string{"to-internet", "to-host"}, false, "0.1.2.3:443", ""},
-		{"documentation", []string{"to-internet", "to-host"}, false, "192.0.2.2:443", ""},
-		{"benchmarking", []string{"to-internet", "to-host"}, false, "198.19.255.255:443", ""},
-		{"reserved", []string{"to-internet", "to-host"}, false, "240.0.0.1:443", ""},
+		{
+			name:        "resolver on 53 only",
+			routes:      []string{"to-internet"},
+			destination: "203.0.113.53:80",
+			want:        "",
+		},
+		{
+			name:             "loopback resolver via DNS address",
+			routes:           []string{"to-internet --external-port 443"},
+			loopbackResolver: true,
+			destination:      "192.168.127.4:53",
+			want:             "127.0.0.53:53",
+		},
+		{
+			name:             "loopback resolver needs internet",
+			routes:           []string{"to-host"},
+			loopbackResolver: true,
+			destination:      "192.168.127.4:53",
+			want:             "",
+		},
+		{
+			name:             "DNS address on 53 only",
+			routes:           []string{"to-internet", "to-host"},
+			loopbackResolver: true,
+			destination:      "192.168.127.4:80",
+			want:             "",
+		},
+		{
+			name:        "DNS address without a loopback resolver",
+			routes:      []string{"to-internet", "to-host"},
+			destination: "192.168.127.4:53",
+			want:        "",
+		},
+		{
+			name:        "host address",
+			routes:      []string{"to-internet"},
+			destination: "198.51.99.2:9998",
+			want:        "",
+		},
+		{
+			name:        "maybe the host",
+			routes:      []string{"to-internet"},
+			destination: "198.51.99.9:443",
+			want:        "",
+		},
 	}
 
 	for _, test := range tests {
@@ -184,8 +222,8 @@ func TestIsHost(t *testing.T) {
 		address string
 		want    bool
 	}{
-		{"an interface's address", "127.0.0.1", true},
-		{"a local route's address", "127.0.0.2", true},
+		{name: "an interface's address", address: "127.0.0.1", want: true},
+		{name: "a local route's address", address: "127.0.0.2", want: true},
 	}
 
 	for _, test := range tests {
@@ -198,7 +236,37 @@ func TestIsHost(t *testing.T) {
 	}
 }
 
-func TestResolvers(t *testing.T) {
+// TestBlockedDomains checks that BlockedDomains lists the names every route to the internet
+// blocks, and none from a route to the host.
+func TestBlockedDomains(t *testing.T) {
+	tests := []struct {
+		name   string
+		routes []string
+		want   []string
+	}{
+		{name: "no routes", routes: nil, want: nil},
+		{
+			name:   "a route to the internet",
+			routes: []string{"to-internet --blocked-domain a.com --blocked-domain b.com"},
+			want:   []string{"a.com", "b.com"},
+		},
+		{name: "a route to the host", routes: []string{"to-host"}, want: nil},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p := policy(t, test.routes, false)
+
+			if got := p.BlockedDomains(); !slices.Equal(got, test.want) {
+				t.Errorf("BlockedDomains() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// TestReadResolvers checks that ReadResolvers lists the nameservers in a resolv.conf, loopback
+// ones included and IPv4-mapped ones as IPv4, and skips lines it can't read.
+func TestReadResolvers(t *testing.T) {
 	path := t.TempDir() + "/resolv.conf"
 
 	conf := "# systemd-resolved\nnameserver 127.0.0.53\nnameserver ::ffff:10.0.0.2\n" +
@@ -208,8 +276,8 @@ func TestResolvers(t *testing.T) {
 	}
 
 	want := addresses("127.0.0.53", "10.0.0.2")
-	if got := Resolvers(path); !slices.Equal(got, want) {
-		t.Errorf("Resolvers = %v, want %v", got, want)
+	if got := ReadResolvers(path); !slices.Equal(got, want) {
+		t.Errorf("ReadResolvers = %v, want %v", got, want)
 	}
 }
 
@@ -286,17 +354,73 @@ func TestDefaultBlockedCIDRs(t *testing.T) {
 		destination string
 		want        string
 	}{
-		{"the metadata server", defaults, "169.254.169.254:80", ""},
-		{"a private address", defaults, "10.1.2.3:443", ""},
-		{"a public address", defaults, "8.8.8.8:443", "8.8.8.8:443"},
-		{"a removed default", withoutTen, "10.1.2.3:443", "10.1.2.3:443"},
-		{"another default still blocked", withoutTen, "172.16.0.1:443", ""},
-		{"no blocks: private", internet(), "10.1.2.3:443", "10.1.2.3:443"},
-		{"no blocks: the metadata server", internet(), "169.254.169.254:80", "169.254.169.254:80"},
-		{"no blocks: public", internet(), "8.8.8.8:443", "8.8.8.8:443"},
-		{"no blocks: the host's own address", internet(), "198.51.99.2:443", ""},
-		{"a resolver in a blocked range, on 53", defaults, "169.254.20.10:53", "169.254.20.10:53"},
-		{"a resolver in a blocked range, on 80", defaults, "169.254.20.10:80", ""},
+		{name: "the metadata server", route: defaults, destination: "169.254.169.254:80", want: ""},
+		{name: "a private address", route: defaults, destination: "10.1.2.3:443", want: ""},
+		{
+			name:        "the shared address space",
+			route:       defaults,
+			destination: "100.64.0.1:443",
+			want:        "",
+		},
+		{name: "loopback", route: defaults, destination: "127.0.0.1:80", want: ""},
+		{name: "this network", route: defaults, destination: "0.1.2.3:443", want: ""},
+		{name: "documentation", route: defaults, destination: "192.0.2.2:443", want: ""},
+		{name: "benchmarking", route: defaults, destination: "198.19.255.255:443", want: ""},
+		{name: "reserved", route: defaults, destination: "240.0.0.1:443", want: ""},
+		{
+			name:        "a public address",
+			route:       defaults,
+			destination: "8.8.8.8:443",
+			want:        "8.8.8.8:443",
+		},
+		{
+			name:        "a removed default",
+			route:       withoutTen,
+			destination: "10.1.2.3:443",
+			want:        "10.1.2.3:443",
+		},
+		{
+			name:        "another default still blocked",
+			route:       withoutTen,
+			destination: "172.16.0.1:443",
+			want:        "",
+		},
+		{
+			name:        "no blocks: private",
+			route:       internet(),
+			destination: "10.1.2.3:443",
+			want:        "10.1.2.3:443",
+		},
+		{
+			name:        "no blocks: the metadata server",
+			route:       internet(),
+			destination: "169.254.169.254:80",
+			want:        "169.254.169.254:80",
+		},
+		{
+			name:        "no blocks: public",
+			route:       internet(),
+			destination: "8.8.8.8:443",
+			want:        "8.8.8.8:443",
+		},
+		{
+			name:        "no blocks: the host's own address",
+			route:       internet(),
+			destination: "198.51.99.2:443",
+			want:        "",
+		},
+		{
+			name:        "a resolver in a blocked range, on 53",
+			route:       defaults,
+			destination: "169.254.20.10:53",
+			want:        "169.254.20.10:53",
+		},
+		{
+			name:        "a resolver in a blocked range, on 80",
+			route:       defaults,
+			destination: "169.254.20.10:80",
+			want:        "",
+		},
 	}
 
 	for _, test := range tests {
