@@ -59,11 +59,10 @@ const controlFD = 3
 // the network and /proc without being root. It brings the network up and tells the daemon whether
 // it did, then serves the daemon: it runs commands without capabilities, and opens sockets inside
 // the namespace. When the daemon goes away, so does the helper, and with it every process in the
-// namespace.
+// namespace. Commands inside don't inherit the socket the daemon talks to the helper over.
 func RunHelper(arg string) int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)).With("process", "helper"))
 
-	// Commands inside mustn't inherit the socket the daemon talks to the helper over.
 	unix.CloseOnExec(controlFD)
 
 	var config helperConfig
@@ -142,8 +141,10 @@ type execReply struct {
 	err error
 }
 
+// run serves the daemon until it goes away, which ends the namespace, or a signal ends the helper,
+// and returns the helper's exit code. Commands are forked from its thread, which first drops the
+// capabilities they mustn't inherit.
 func (h *helper) run() int {
-	// Commands are forked from this thread, which drops the capabilities they mustn't inherit.
 	runtime.LockOSThread()
 
 	if err := dropCapabilities(); err != nil {
@@ -165,7 +166,6 @@ func (h *helper) run() int {
 	for {
 		select {
 		case <-served:
-			// The daemon is gone, so the namespace goes with it.
 			return 0
 		case e := <-h.execs:
 			pid, err := h.exec(e.request, e.files)
@@ -200,7 +200,9 @@ func dropCapabilities() error {
 	return unix.Capset(&header, &data[0])
 }
 
-// exec starts a command on the files it was passed: stdin, stdout, stderr and its exit socket.
+// exec starts a command on the files it was passed: stdin, stdout, stderr and its exit socket, and
+// returns its pid. It releases the process, which sets its Pid to -1, as signals go to the
+// command's process group by the pid returned.
 func (h *helper) exec(r request, files []*os.File) (int, error) {
 	defer seqpacket.Close(files[:3])
 
@@ -231,7 +233,6 @@ func (h *helper) exec(r request, files []*os.File) (int, error) {
 		return 0, err
 	}
 
-	// Release sets process.Pid to -1, and signals go to the command's process group by its pid.
 	pid := process.Pid
 
 	h.mu.Lock()
@@ -244,8 +245,8 @@ func (h *helper) exec(r request, files []*os.File) (int, error) {
 }
 
 // reap collects every exited child, as pid 1 must, and reports the exits of the commands it ran.
+// It holds mu while it reaps, so that signal can't send to a pid reaped since it looked.
 func (h *helper) reap() {
-	// Held while reaping, so that signal can't send to a pid reaped since it looked.
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
