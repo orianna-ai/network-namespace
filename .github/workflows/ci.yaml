@@ -54,23 +54,6 @@ jobs:
       - run: csrutil status
       - run: go build ./...
       - run: go vet ./...
-      - name: Diagnose a Python server in a namespace
-        run: |
-          go build -o "$RUNNER_TEMP/nn" .
-          nn="$RUNNER_TEMP/nn"
-          "$nn" create diag
-          "$nn" route diag from-host --internal-port 3000 --external-port 32001
-          cd "$RUNNER_TEMP"
-          "$nn" exec diag -- python3 -u -X faulthandler -c 'import faulthandler, runpy, sys; faulthandler.dump_traceback_later(8); sys.argv = ["http.server", "3000"]; runpy.run_module("http.server", run_name="__main__")' > diag.log 2>&1 &
-          sleep 4
-          curl -sv -m 3 http://127.0.0.1:32001/ -o /dev/null || true
-          lsof -nP -iTCP:3000 || true
-          sleep 6
-          cat diag.log
-          fqdn='import socket, time; t = time.time(); socket.getfqdn("127.0.0.1"); print(f"getfqdn took {time.time() - t:.1f}s")'
-          python3 -c "$fqdn"
-          "$nn" exec diag -- python3 -c "$fqdn"
-          "$nn" delete diag
       - run: go test -v ./...
   pre-commit:
     permissions:
