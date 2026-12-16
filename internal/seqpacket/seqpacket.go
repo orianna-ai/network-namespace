@@ -35,11 +35,6 @@ func Send(fd int, message any, files ...*os.File) error {
 	return unix.Sendmsg(fd, data, rights, nil, 0)
 }
 
-// Receive receives one message on `fd` into `message`, and returns the files it carried.
-func Receive(fd int, message any) ([]*os.File, error) {
-	return receive(fd, message)
-}
-
 // SendUnix sends `message` as JSON on `conn`, with `files`.
 func SendUnix(conn *net.UnixConn, message any, files ...*os.File) error {
 	data, rights, err := encode(message, files)
@@ -66,7 +61,7 @@ func ReceiveUnix(conn *net.UnixConn, message any) ([]*os.File, error) {
 	)
 
 	err = raw.Read(func(fd uintptr) bool {
-		files, receiveErr = receive(int(fd), message)
+		files, receiveErr = Receive(int(fd), message)
 		return !errors.Is(receiveErr, unix.EAGAIN)
 	})
 	if err != nil {
@@ -76,9 +71,10 @@ func ReceiveUnix(conn *net.UnixConn, message any) ([]*os.File, error) {
 	return files, receiveErr
 }
 
-// receive receives one message on `fd` into `message`, and returns the files it carried. It peeks
-// at the message's size first, so that a receive waiting for a message holds no buffer.
-func receive(fd int, message any) ([]*os.File, error) {
+// Receive receives one message on `fd` into `message`, and returns the files it carried, which are
+// closed on exec. It peeks at the message's size first, so that a receive waiting for a message
+// holds no buffer.
+func Receive(fd int, message any) ([]*os.File, error) {
 	size, _, err := unix.Recvfrom(fd, nil, unix.MSG_PEEK|unix.MSG_TRUNC)
 	if err != nil {
 		return nil, err
@@ -154,7 +150,8 @@ func decode(data, control []byte, flags int, message any) ([]*os.File, error) {
 	return files, nil
 }
 
-// parseRights returns the files a received control message carried.
+// parseRights returns the files a received control message carried. Receive asks for them with
+// MSG_CMSG_CLOEXEC, so they're already closed on exec.
 func parseRights(control []byte) ([]*os.File, error) {
 	if len(control) == 0 {
 		return nil, nil
@@ -175,7 +172,6 @@ func parseRights(control []byte) ([]*os.File, error) {
 		}
 
 		for _, passed := range fds {
-			unix.CloseOnExec(passed)
 			files = append(files, os.NewFile(uintptr(passed), "passed"))
 		}
 	}
