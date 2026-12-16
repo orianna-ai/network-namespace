@@ -2,13 +2,17 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -28,9 +32,10 @@ var (
 // cli runs the binary with a home directory of its own, so tests don't see each other's
 // namespaces.
 type cli struct {
-	t   *testing.T
-	bin string
-	env []string
+	t    *testing.T
+	bin  string
+	home string
+	env  []string
 }
 
 // newCLI builds the binary, once for every test, and skips the test if it can't create a
@@ -59,7 +64,8 @@ func newCLI(t *testing.T) cli {
 		t.Fatal(buildErr)
 	}
 
-	c := cli{t: t, bin: binary, env: append(os.Environ(), "HOME="+t.TempDir())}
+	home := t.TempDir()
+	c := cli{t: t, bin: binary, home: home, env: append(os.Environ(), "HOME="+home)}
 
 	probe := c.command("configure", "probe")
 	if out, err := probe.CombinedOutput(); err != nil {
@@ -82,6 +88,15 @@ func (c cli) command(args ...string) *exec.Cmd {
 func (c cli) run(args ...string) (string, int) {
 	c.t.Helper()
 
+	out, _, code := c.runWithStderr(args...)
+
+	return out, code
+}
+
+// runWithStderr runs the binary and returns its stdout, stderr and exit code.
+func (c cli) runWithStderr(args ...string) (string, string, int) {
+	c.t.Helper()
+
 	command := c.command(args...)
 
 	var stderr strings.Builder
@@ -97,7 +112,7 @@ func (c cli) run(args ...string) (string, int) {
 		c.t.Logf("%v exited %d: %s", args, code, stderr.String())
 	}
 
-	return string(out), command.ProcessState.ExitCode()
+	return string(out), stderr.String(), command.ProcessState.ExitCode()
 }
 
 // start starts the binary in the background, and kills it when the test ends.
@@ -647,6 +662,286 @@ func TestListAndDelete(t *testing.T) {
 
 	if _, code := c.run("get", "web"); code == 0 {
 		t.Error("get found web after delete")
+	}
+}
+
+// Configures of one name at once all succeed, whether they create the namespace or add to it, and
+// every route given is kept.
+func TestConcurrentConfigure(t *testing.T) {
+	c := newCLI(t)
+
+	for _, name := range []string{"created", "updated"} {
+		if name == "updated" {
+			c.namespace(name)
+		} else {
+			t.Cleanup(func() { _ = c.command("delete", name).Run() })
+		}
+
+		var wg sync.WaitGroup
+
+		for i := range 10 {
+			wg.Go(func() {
+				out, code := c.run("configure", name, "--inbound", fmt.Sprintf("0:%d", 4000+i))
+				if code != 0 || !strings.Contains(out, fmt.Sprintf(`"internal_port": %d`, 4000+i)) {
+					t.Errorf("configure %s --inbound 0:%d exited %d: %s", name, 4000+i, code, out)
+				}
+			})
+		}
+
+		wg.Wait()
+
+		out, _ := c.run("get", name)
+		if ports := inboundPorts(t, out); len(ports) != 10 {
+			t.Errorf("%s has inbound routes on %v, want 10", name, ports)
+		}
+	}
+}
+
+// A name ending in .exec has sockets of its own, so it and the name without .exec can both run.
+func TestExecSuffixedName(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("x.exec")
+	c.namespace("x")
+
+	out, _ := c.run("list")
+	for _, name := range []string{"x", "x.exec"} {
+		if !strings.Contains(out, "\n"+name+" ") {
+			t.Errorf("list = %q, want %s in it", out, name)
+		}
+
+		if _, code := c.run("exec", name, "--", "true"); code != 0 {
+			t.Errorf("exec %s exited %d", name, code)
+		}
+	}
+
+	if _, code := c.run("delete", "x.exec", "x", "x"); code != 0 {
+		t.Errorf("delete exited %d", code)
+	}
+}
+
+// exec exits 127 for a command it can't find and 126 for one it can't run, and says why. It takes
+// a command without --.
+func TestExecStartFailure(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("fail")
+
+	file := filepath.Join(t.TempDir(), "not-executable")
+	if err := os.WriteFile(file, []byte("echo hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		command []string
+		code    int
+		stderr  string
+	}{
+		{[]string{"no-such-command"}, 127, "no-such-command: not found on PATH"},
+		{[]string{"/no/such/command"}, 127, "no such file or directory"},
+		{[]string{file}, 126, "permission denied"},
+		{[]string{t.TempDir()}, 126, "permission denied"},
+		{[]string{"sh", "-c", "exit 3"}, 3, ""},
+	}
+
+	for _, test := range tests {
+		_, stderr, code := c.runWithStderr(append([]string{"exec", "fail"}, test.command...)...)
+		if code != test.code || !strings.Contains(stderr, test.stderr) {
+			t.Errorf("exec %v exited %d: %q; want %d: %q",
+				test.command, code, stderr, test.code, test.stderr)
+		}
+	}
+
+	out, _ := c.run("exec", "fail", "ls", "-d", "/")
+	if out != "/\n" {
+		t.Errorf("exec fail ls -d / = %q", out)
+	}
+
+	onPath := c
+	onPath.env = append(slices.Clone(c.env), "PATH="+filepath.Dir(file)+":"+os.Getenv("PATH"))
+
+	_, stderr, code := onPath.runWithStderr("exec", "fail", "not-executable")
+	if code != 126 || !strings.Contains(stderr, "not executable") {
+		t.Errorf("exec of a file on PATH that isn't executable exited %d: %q", code, stderr)
+	}
+}
+
+// A spec too big for a command line still creates a namespace.
+func TestLargeSpec(t *testing.T) {
+	c := newCLI(t)
+
+	var routes []string
+	for port := 1; port <= 4000; port++ {
+		routes = append(routes, fmt.Sprintf(`{"to_host": {"internal_port": %d}}`, port))
+	}
+
+	file := filepath.Join(t.TempDir(), "large.json")
+
+	spec := `{"spec": {"routes": [` + strings.Join(routes, ",") + `]}}`
+	if err := os.WriteFile(file, []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c.namespace("large", "-f", file)
+
+	out, _ := c.run("get", "large")
+	if n := strings.Count(out, "to_host"); n != 8000 {
+		t.Errorf("get large has %d routes to the host, want 4000 in spec and status", n)
+	}
+}
+
+// The API refuses a spec it can't read without changing the namespace, and answers every error
+// in JSON.
+func TestAPIRefusesBadSpecs(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("api", "--outbound", "internet")
+
+	socket := filepath.Join(c.home, ".network-namespace", "api", "api.sock")
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "unix", socket)
+		},
+	}}
+
+	tests := []struct {
+		method, path, body string
+		status             int
+	}{
+		{"PUT", "/v1/namespace/spec", `{"routes": [], "bogus": 1}`, 400},
+		{"PUT", "/v1/namespace/spec", `null`, 400},
+		{"PUT", "/v1/namespace/spec", `{"routes": []} {}`, 400},
+		{"PUT", "/v1/namespace/spec", ``, 400},
+		{"PUT", "/v1/namespace/spec", `{"routes": [{}]}`, 422},
+		{"PUT", "/v1/namespace/spec", `{"routes": []}` + strings.Repeat(" ", 17<<20), 413},
+		{"POST", "/v1/namespace", ``, 405},
+		{"GET", "/v1/nothing", ``, 404},
+	}
+
+	for _, test := range tests {
+		request, err := http.NewRequest(
+			test.method,
+			"http://network-namespace"+test.path,
+			strings.NewReader(test.body),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var body struct {
+			Error string `json:"error"`
+		}
+
+		err = json.NewDecoder(response.Body).Decode(&body)
+		response.Body.Close()
+
+		if response.StatusCode != test.status || err != nil || body.Error == "" {
+			t.Errorf("%s %s %q: %d, %v, %q; want %d and an error in JSON", test.method,
+				test.path, test.body, response.StatusCode, err, body.Error, test.status)
+		}
+	}
+
+	if out, _ := c.run("get", "api"); !strings.Contains(out, "to_internet") {
+		t.Errorf("a refused spec changed the routes: %s", out)
+	}
+}
+
+// list shows a namespace that doesn't answer as "?", and lists the others.
+func TestListBrokenNamespace(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("fine")
+
+	dir := filepath.Join(c.home, ".network-namespace", "broken")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := net.Listen("unix", filepath.Join(dir, "api.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+
+			_, _ = io.Copy(io.Discard, io.LimitReader(conn, 1))
+			conn.Close()
+		}
+	}()
+
+	out, stderr, code := c.runWithStderr("list")
+	if code != 0 || !regexp.MustCompile(`(?m)^broken +\? +\? +\?$`).MatchString(out) ||
+		!strings.Contains(out, "fine ") || !strings.Contains(stderr, "broken:") {
+		t.Errorf("list exited %d: %q, %q; want broken as ? and fine", code, out, stderr)
+	}
+}
+
+// Names that could leave the namespaces' directory, and socket paths too long for Unix sockets,
+// are refused before anything is dialled.
+func TestBadNamesAndPaths(t *testing.T) {
+	c := newCLI(t)
+
+	for _, args := range [][]string{
+		{"get", "../x"}, {"delete", "../x"}, {"exec", "../x", "true"}, {"configure", "../x"},
+	} {
+		if _, stderr, code := c.runWithStderr(args...); code != 125 ||
+			!strings.Contains(stderr, "isn't a name") {
+			t.Errorf("%v exited %d: %q", args, code, stderr)
+		}
+	}
+
+	long := cli{t: t, bin: c.bin, env: append(os.Environ(),
+		"HOME="+filepath.Join(c.home, strings.Repeat("d", 100)))}
+
+	if _, stderr, code := long.runWithStderr("configure", "web"); code != 125 ||
+		!strings.Contains(stderr, "Unix socket") {
+		t.Errorf("configure with a long HOME exited %d: %q", code, stderr)
+	}
+}
+
+// Each error line is prefixed, and a failed configure -f says why.
+func TestErrorMessages(t *testing.T) {
+	c := newCLI(t)
+
+	_, stderr, _ := c.runWithStderr("delete", "a", "b")
+	for line := range strings.Lines(stderr) {
+		if !strings.HasPrefix(line, "network-namespace: ") {
+			t.Errorf("delete a b: %q lacks the prefix", line)
+		}
+	}
+
+	command := c.command("configure", "empty", "-f", "-")
+	command.Stdin = bytes.NewReader(nil)
+
+	out, _ := command.CombinedOutput()
+	if !strings.Contains(string(out), "stdin is empty") {
+		t.Errorf("configure -f with nothing on stdin: %q", out)
+	}
+}
+
+// Recreating a namespace appends to its log.
+func TestLogAppends(t *testing.T) {
+	c := newCLI(t)
+
+	c.namespace("logged")
+	c.run("delete", "logged")
+	c.namespace("logged")
+
+	log, err := os.ReadFile(filepath.Join(c.home, ".network-namespace", "logged", "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if n := strings.Count(string(log), ": starting logged ---"); n != 2 {
+		t.Errorf("the log has %d starts, want 2: %s", n, log)
 	}
 }
 

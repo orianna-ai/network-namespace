@@ -3,6 +3,7 @@ package cmd
 import (
 	"github.com/spf13/cobra"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
@@ -15,6 +16,10 @@ host ports inbound routes listen on, and listening_ports, the ports commands ins
 	Example: `  network-namespace get web | jq '.status.routes[].from_host.external_port // empty'`,
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := api.ValidateName(args[0]); err != nil {
+			return err
+		}
+
 		namespace, err := client.New(namespacesDir, args[0]).Get()
 		if err != nil {
 			return err

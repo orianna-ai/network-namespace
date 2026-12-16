@@ -1,6 +1,7 @@
 package netns
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -254,6 +255,7 @@ func (h *helper) serve() error {
 		reply := result
 		if err != nil {
 			reply = response{Error: err.Error()}
+			_ = errors.As(err, &reply.Errno)
 		}
 
 		sendErr := seqpacket.Send(controlFD, reply, passed...)
@@ -474,16 +476,30 @@ func lookPath(name string, env []string) (string, error) {
 		}
 	}
 
+	notExecutable := ""
+
 	for _, dir := range filepath.SplitList(path) {
 		if dir == "" {
 			dir = "."
 		}
 
 		candidate := filepath.Join(dir, name)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() {
+			continue
+		}
+
+		if info.Mode()&0o111 != 0 {
 			return candidate, nil
 		}
+
+		notExecutable = cmp.Or(notExecutable, candidate)
 	}
 
-	return "", fmt.Errorf("%s: not found on PATH", name)
+	if notExecutable != "" {
+		return "", fmt.Errorf("%s: not executable (%w)", notExecutable, unix.EACCES)
+	}
+
+	return "", fmt.Errorf("%s: not found on PATH (%w)", name, unix.ENOENT)
 }

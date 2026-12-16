@@ -16,21 +16,25 @@ type Spec struct {
 	Routes []Route `json:"routes"`
 
 	// Subnet is the IPv4 subnet of the link between the namespace and its gateway, 192.168.127.0/24
-	// if empty. The gateway takes its first host address, the namespace the second, the
+	// if empty. It's private, from /8 to /29, inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or
+	// 100.64.0.0/10. The gateway takes its first host address, the namespace the second, the
 	// localhost fallback the third, and the address DNS queries to a loopback resolver go to the
 	// fourth.
 	Subnet string `json:"subnet,omitempty"`
 
 	// MTU is the largest packet, in bytes, the link between the namespace and its gateway carries,
-	// 65520 if 0. The link never leaves the host, so a large MTU costs nothing and lets TCP send
-	// bigger segments, which means fewer packets for the network stack to copy.
+	// from 68 to 65520, and 65520 if 0. The link never leaves the host, so a large MTU costs
+	// nothing and lets TCP send bigger segments, which means fewer packets for the network stack
+	// to copy.
 	MTU int `json:"mtu,omitempty"`
 }
 
-// Defaults for a spec's fixed fields.
+// Defaults and limits for a spec's fixed fields.
 const (
 	DefaultSubnet                = "192.168.127.0/24"
 	DefaultMTU                   = 65520
+	MinMTU                       = 68
+	MaxMTU                       = 65520
 	DefaultDockerExternalAddress = "127.0.0.1:2375"
 	DefaultDockerInternalPort    = 2375
 )
@@ -76,23 +80,69 @@ func (s Spec) Validate() error {
 		if route.ToDocker != nil {
 			dockers++
 		}
+
+		for j, other := range s.Routes[:i] {
+			if other.FromHost != nil && clash(other, route) {
+				errs = append(errs, fmt.Errorf(
+					"routes %d, %s, and %d, %s, listen on the same host port: give one",
+					j, other, i, route,
+				))
+			}
+		}
 	}
 
 	if dockers > 1 {
 		errs = append(errs, fmt.Errorf("%d routes to docker: a namespace has at most one", dockers))
 	}
 
-	if s.Subnet != "" {
-		subnet, err := netip.ParsePrefix(s.Subnet)
-		if err != nil || !subnet.Addr().Is4() || subnet.Bits() > 29 {
-			errs = append(
-				errs,
-				fmt.Errorf("subnet %q isn't an IPv4 subnet of at least 8 addresses", s.Subnet),
-			)
-		}
+	if s.Subnet != "" && !validSubnet(s.Subnet) {
+		errs = append(errs, fmt.Errorf(
+			"subnet %q isn't a private IPv4 subnet: use one inside 10.0.0.0/8, 172.16.0.0/12, "+
+				"192.168.0.0/16 or 100.64.0.0/10, from /8 to /29",
+			s.Subnet,
+		))
+	}
+
+	if s.MTU != 0 && (s.MTU < MinMTU || s.MTU > MaxMTU) {
+		errs = append(errs, fmt.Errorf("mtu %d isn't from %d to %d", s.MTU, MinMTU, MaxMTU))
 	}
 
 	return errors.Join(errs...)
+}
+
+// privateRanges are the IPv4 ranges a namespace's subnet can be in.
+var privateRanges = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+}
+
+// validSubnet reports whether `s` is an IPv4 subnet from /8 to /29 inside a private range.
+func validSubnet(s string) bool {
+	subnet, err := netip.ParsePrefix(s)
+	if err != nil || !subnet.Addr().Is4() || subnet.Bits() < 8 || subnet.Bits() > 29 {
+		return false
+	}
+
+	return slices.ContainsFunc(privateRanges, func(r netip.Prefix) bool {
+		return subnet.Bits() >= r.Bits() && r.Contains(subnet.Addr())
+	})
+}
+
+// WithoutDuplicates leaves out routes that are the same as one before them.
+func (s Spec) WithoutDuplicates() Spec {
+	routes := []Route{}
+
+	for _, route := range s.Routes {
+		if !slices.ContainsFunc(routes, func(r Route) bool { return reflect.DeepEqual(r, route) }) {
+			routes = append(routes, route)
+		}
+	}
+
+	s.Routes = routes
+
+	return s
 }
 
 func (r Route) validate() error {
@@ -175,7 +225,7 @@ func clash(a, b Route) bool {
 		return false
 	}
 
-	wildcard := func(ip string) bool { return ip == "" || ip == "0.0.0.0" }
+	wildcard := func(ip string) bool { return ip == "" || ip == "0.0.0.0" || ip == "::" }
 
 	return a.FromHost.ExternalIP == b.FromHost.ExternalIP || wildcard(a.FromHost.ExternalIP) ||
 		wildcard(b.FromHost.ExternalIP)

@@ -36,14 +36,15 @@ network-namespace exec b -- npm run dev &
 | Command | Does |
 |---|---|
 | `configure NAME [flags]` | Creates the namespace, or adds routes to it if it's running, and prints it as JSON |
-| `exec NAME -- COMMAND...` | Runs a command in it, on exec's stdio, directory and environment |
+| `exec NAME [--] COMMAND...` | Runs a command in it, on exec's stdio, directory and environment |
 | `get NAME` | Prints it as JSON |
 | `list` | Lists the running namespaces |
 | `delete NAME...` | Ends every command in each namespace, and the namespace |
 
 A namespace runs in the background until it's deleted, and doesn't survive a reboot. `exec` exits
 with its command's status, or 128+N if signal N ended it, and passes SIGINT, SIGTERM, SIGHUP and
-SIGQUIT on to it. The other commands exit 0, or 125 on an error.
+SIGQUIT on to it. If the command doesn't start, `exec` says why and exits 127 if it wasn't found,
+126 if it couldn't be run, and 125 otherwise. The other commands exit 0, or 125 on an error.
 
 ## Routes
 
@@ -57,8 +58,9 @@ SIGQUIT on to it. The other commands exit 0, or 125 on an error.
 `INTERNAL_PORT` is a port inside the namespace. `EXTERNAL_PORT` and `EXTERNAL_IP` are on the host.
 
 - **`from_host`** listens on every address unless `EXTERNAL_IP` names one, so the network can reach
-  it unless `EXTERNAL_IP` is `127.0.0.1`. A lone port is the same port on both sides.
-  `EXTERNAL_PORT` 0 takes a free port, which `status.routes` shows.
+  it unless `EXTERNAL_IP` is `127.0.0.1`. An IPv6 `EXTERNAL_IP` goes in brackets, as
+  `[::1]:8080:3000`. A lone port is the same port on both sides. `EXTERNAL_PORT` 0 takes a free
+  port, which `status.routes` shows.
 - **`to_internet`** allows every port, or only `EXTERNAL_PORT`. Names resolve either way, also when
   the host's resolver is on a loopback address, as systemd-resolved's is. The host's own addresses
   aren't on the internet: only `to_host` reaches the host.
@@ -70,7 +72,7 @@ SIGQUIT on to it. The other commands exit 0, or 125 on an error.
 
 Private, link-local and other special-purpose addresses, such as the cloud's metadata server, are
 never reachable. Refused connections fail at once, and are logged to
-`~/.network-namespace/NAME.log`, once a minute for each destination.
+`~/.network-namespace/NAME/log`, once a minute for each destination.
 
 ### Changing routes
 
@@ -81,6 +83,11 @@ never reachable. Refused connections fail at once, and are logged to
   replaces the one it has. Other routes are added.
 - `--overwrite` replaces all its routes with the ones given. This is how routes are removed.
 - The subnet and MTU can't change: delete the namespace first.
+- Configures of one name at once are safe: one creates the namespace, and the others add their
+  routes to it.
+
+A route given twice counts once. Routes given that listen on the same host port, or two routes to
+Docker, are an error.
 
 Inbound routes that stay keep their host ports and their connections. Outbound changes apply to new
 connections: open ones keep working after their route is removed, UDP flows for up to 10 minutes.
@@ -123,6 +130,9 @@ network-namespace get web | jq 'del(.spec.routes[] | select(.to_internet))' |
 
 Each route sets exactly one kind. `status.routes` are the routes as they run, with the host ports
 inbound routes listen on, and `status.listening_ports` the ports commands inside listen on.
+
+`subnet` is a private IPv4 subnet, from /8 to /29, inside `10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16` or `100.64.0.0/10`. `mtu` is from 68 to 65520.
 
 ## Docker
 
@@ -184,9 +194,12 @@ run `network-namespace` too.
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside on the
 daemon's behalf and passes them back over a Unix socket.
 
-Each namespace serves its API on `~/.network-namespace/NAME.sock`, and `NAME.exec.sock` for exec,
-and logs to `NAME.log`. A socket left behind by a namespace that stopped is removed the next time
-it's found.
+Each namespace has a directory, `~/.network-namespace/NAME`. It serves its API on `api.sock`
+there, and exec on `exec.sock`, and logs to `log`, which each start of the namespace appends to.
+`configure` locks `lock` while it checks whether the namespace runs and starts it, so concurrent
+configures start it once. Sockets left behind by a namespace that stopped are removed the next
+time `list` finds them. The API times out after 30 seconds, and `list` shows a namespace that
+doesn't answer as `?`.
 
 ## Requirements
 
