@@ -70,6 +70,8 @@ Kubernetes API answers, and `--remove` unblocks one. In a file, `blocked_cidrs` 
 list: `[]` blocks none. Blocks apply to commands `exec` runs; Docker
 containers' traffic doesn't pass through the namespace.
 
+Namespaces reach the internet over IPv4 only. IPv6 loopback (`::1`) works inside.
+
 ```sh
 network-namespace route web to-internet --blocked-cidr 34.118.224.0/20           # add a block
 network-namespace route web to-internet --blocked-cidr 34.118.224.0/20 --remove  # remove it
