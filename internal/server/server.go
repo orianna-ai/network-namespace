@@ -14,6 +14,7 @@ import (
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/daemon"
+	"github.com/orianna-ai/network-namespace/internal/netns"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 )
 
@@ -32,61 +33,27 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 	}
 
 	path, execPath := api.SocketPath(dir, name), api.ExecSocketPath(dir, name)
-
-	if conn, err := net.Dial("unix", path); err == nil {
-		conn.Close()
-		return nil, fmt.Errorf("a namespace called %s is already running", name)
+	if err := removeStale(name, path, execPath); err != nil {
+		return nil, err
 	}
 
-	_ = os.Remove(path)
-	_ = os.Remove(execPath)
-
-	execListener, err := net.ListenUnix(
-		"unixpacket",
-		&net.UnixAddr{Name: execPath, Net: "unixpacket"},
-	)
+	execListener, execSocket, err := listen("unixpacket", execPath)
 	if err != nil {
 		return nil, err
 	}
 
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	listener, socket, err := listen("unix", path)
 	if err != nil {
 		execListener.Close()
 		return nil, err
 	}
-
-	execSocket, execErr := os.Stat(execPath)
-	socket, err := os.Stat(path)
-
-	if err = errors.Join(execErr, err); err != nil {
-		execListener.Close()
-		listener.Close()
-
-		return nil, err
-	}
-
-	// The sockets are removed before the listeners close, so that a namespace started under the
-	// same name once they're gone keeps its own.
-	execListener.SetUnlinkOnClose(false)
-	listener.SetUnlinkOnClose(false)
 
 	server := &http.Server{Handler: handler(d)}
 	go func() { _ = server.Serve(listener) }()
 
-	go func() {
-		for {
-			conn, err := execListener.AcceptUnix()
-			if err != nil {
-				return
-			}
-
-			go serveExec(conn, d)
-		}
-	}()
+	go serveExecs(execListener, d)
 
 	return func() {
-		// exec.sock goes first, as configure starts a new daemon only once api.sock is gone, and
-		// a socket that a new daemon has bound since stays.
 		removeIfSame(execPath, execSocket)
 		removeIfSame(path, socket)
 
@@ -95,10 +62,57 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 	}, nil
 }
 
+// removeStale removes the sockets at `path` and `execPath` that a namespace that stopped left
+// behind, or reports that the namespace `name` is running.
+func removeStale(name, path, execPath string) error {
+	if conn, err := net.Dial("unix", path); err == nil {
+		conn.Close()
+		return fmt.Errorf("a namespace called %s is already running", name)
+	}
+
+	_ = os.Remove(path)
+	_ = os.Remove(execPath)
+
+	return nil
+}
+
+// listen listens on a new Unix socket at `path`, and returns the socket as it is on disk. The
+// listener leaves the socket when it closes: Serve removes its sockets first, and only those it
+// made, so that a namespace started under the same name once they're gone keeps its own. exec.sock
+// goes before api.sock, as configure starts a new daemon only once api.sock is gone.
+func listen(network, path string) (*net.UnixListener, os.FileInfo, error) {
+	listener, err := net.ListenUnix(network, &net.UnixAddr{Name: path, Net: network})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	listener.SetUnlinkOnClose(false)
+
+	info, err := os.Stat(path)
+	if err != nil {
+		listener.Close()
+		return nil, nil, err
+	}
+
+	return listener, info, nil
+}
+
 // removeIfSame removes the file at `path` if it's still `info`.
 func removeIfSame(path string, info os.FileInfo) {
 	if current, err := os.Stat(path); err == nil && os.SameFile(current, info) {
 		_ = os.Remove(path)
+	}
+}
+
+// serveExecs serves each exec that connects to `listener`, until it closes.
+func serveExecs(listener *net.UnixListener, d *daemon.Daemon) {
+	for {
+		conn, err := listener.AcceptUnix()
+		if err != nil {
+			return
+		}
+
+		go serveExec(conn, d)
 	}
 }
 
@@ -119,8 +133,19 @@ func handler(d *daemon.Daemon) http.Handler {
 		}
 	})
 
-	// PUT replaces the namespace's routes with the spec's, and PATCH adds the spec's routes.
-	mux.HandleFunc("/v1/namespace/spec", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v1/namespace/spec", handleSpec(d))
+
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		replyError(w, http.StatusNotFound, fmt.Errorf("no %s in the API", r.URL.Path))
+	})
+
+	return mux
+}
+
+// handleSpec changes the namespace's spec: PUT replaces its routes with the spec's, and PATCH adds
+// the spec's routes to its own.
+func handleSpec(d *daemon.Daemon) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut && r.Method != http.MethodPatch {
 			methodNotAllowed(w, r, "PUT, PATCH")
 			return
@@ -138,15 +163,10 @@ func handler(d *daemon.Daemon) http.Handler {
 		}
 
 		reply(w, d.Get())
-	})
-
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		replyError(w, http.StatusNotFound, fmt.Errorf("no %s in the API", r.URL.Path))
-	})
-
-	return mux
+	}
 }
 
+// reply writes `v` as JSON.
 func reply(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 
@@ -159,12 +179,15 @@ func reply(w http.ResponseWriter, v any) {
 	_, _ = w.Write(append(data, '\n'))
 }
 
+// replyError writes `err` as JSON, {"error": "..."}, with `status`.
 func replyError(w http.ResponseWriter, status int, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 
+// replyDecodeError says why the request's spec couldn't be read: 413 if it's too large, and 400
+// otherwise.
 func replyDecodeError(w http.ResponseWriter, err error) {
 	var tooLarge *http.MaxBytesError
 
@@ -182,6 +205,7 @@ func replyDecodeError(w http.ResponseWriter, err error) {
 	}
 }
 
+// methodNotAllowed says `r`'s method isn't one of `allowed`.
 func methodNotAllowed(w http.ResponseWriter, r *http.Request, allowed string) {
 	w.Header().Set("Allow", allowed)
 	replyError(
@@ -191,6 +215,8 @@ func methodNotAllowed(w http.ResponseWriter, r *http.Request, allowed string) {
 	)
 }
 
+// serveExec runs the command one exec asks for, on the stdin, stdout and stderr it passes, and
+// sends back whether it started and how it exited.
 func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 	defer conn.Close()
 
@@ -228,33 +254,35 @@ func serveExec(conn *net.UnixConn, d *daemon.Daemon) {
 		_ = process.Signal(syscall.SIGHUP)
 	}
 
-	// Pass on the client's signals, and hang up on the command if the client goes away.
 	exited := make(chan struct{})
-
-	go func() {
-		for {
-			var message api.ExecSignal
-			if _, err := seqpacket.ReceiveUnix(conn, &message); err != nil {
-				select {
-				case <-exited:
-				default:
-					_ = process.Signal(syscall.SIGHUP)
-				}
-
-				return
-			}
-
-			if message.Signal != 0 {
-				_ = process.Signal(syscall.Signal(message.Signal))
-			}
-		}
-	}()
+	go forwardSignals(conn, process, exited)
 
 	code := process.Wait()
 
 	close(exited)
 
 	_ = seqpacket.SendUnix(conn, api.ExecStatus{ExitCode: &code})
+}
+
+// forwardSignals passes the client's signals on to `process`, and hangs up on it if the client goes
+// away before `exited` closes.
+func forwardSignals(conn *net.UnixConn, process *netns.Process, exited <-chan struct{}) {
+	for {
+		var message api.ExecSignal
+		if _, err := seqpacket.ReceiveUnix(conn, &message); err != nil {
+			select {
+			case <-exited:
+			default:
+				_ = process.Signal(syscall.SIGHUP)
+			}
+
+			return
+		}
+
+		if message.Signal != 0 {
+			_ = process.Signal(syscall.Signal(message.Signal))
+		}
+	}
 }
 
 // startFailure is the exit code for a command that didn't start, as env and docker run use: 127

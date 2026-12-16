@@ -58,6 +58,7 @@ stderr.`,
 	},
 }
 
+// orNone is `s`, or "-" if it's empty.
 func orNone(s string) string {
 	if s == "" {
 		return "-"

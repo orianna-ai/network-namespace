@@ -145,19 +145,27 @@ func Start(options Options) (*Namespace, error) {
 		return nil, fmt.Errorf("start the helper: %w", err)
 	}
 
-	// The helper says whether it set up the network before it serves anything.
-	var ready response
-	if _, err := seqpacket.Receive(int(conn.Fd()), &ready); err != nil || ready.Error != "" {
+	if err := n.waitReady(); err != nil {
 		n.Close()
-
-		if err != nil {
-			return nil, fmt.Errorf("the helper exited while it set up the namespace: %w", err)
-		}
-
-		return nil, errors.New(ready.Error)
+		return nil, err
 	}
 
 	return n, nil
+}
+
+// waitReady waits for the helper to say whether it set up the network, which it does before it
+// serves anything, and returns why not if it didn't.
+func (n *Namespace) waitReady() error {
+	var ready response
+	if _, err := seqpacket.Receive(int(n.conn.Fd()), &ready); err != nil {
+		return fmt.Errorf("the helper exited while it set up the namespace: %w", err)
+	}
+
+	if ready.Error != "" {
+		return errors.New(ready.Error)
+	}
+
+	return nil
 }
 
 // Pid is the helper's pid in the caller's pid namespace.

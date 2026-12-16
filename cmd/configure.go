@@ -126,37 +126,48 @@ routes to it.`,
 			return err
 		}
 
-		c := client.New(namespacesDir, name)
-
-		update := func() (api.Namespace, error) {
-			if configureOverwrite {
-				return c.Update(spec)
-			}
-
-			return c.Add(spec)
-		}
-
-		namespace, err := update()
-		if !errors.Is(err, client.ErrNotRunning) {
-			return printOrFail(cmd.OutOrStdout(), namespace, err)
-		}
-
-		// Another configure may be starting the namespace. Once it has, this one adds to it.
-		unlock, err := client.Lock(namespacesDir, name)
+		namespace, err := updateOrStart(name, spec)
 		if err != nil {
 			return err
 		}
-		defer unlock()
 
-		namespace, err = update()
-		if !errors.Is(err, client.ErrNotRunning) {
-			return printOrFail(cmd.OutOrStdout(), namespace, err)
-		}
-
-		namespace, err = start(name, spec)
-
-		return printOrFail(cmd.OutOrStdout(), namespace, err)
+		return printJSON(cmd.OutOrStdout(), namespace)
 	},
+}
+
+// updateOrStart changes the running namespace `name` to `spec`, adding its routes or, with
+// --overwrite, replacing them, or starts the namespace if it isn't running. It holds the
+// namespace's lock while it checks again and starts it, so when another configure is starting it,
+// this one waits, then adds to it.
+func updateOrStart(name string, spec api.Spec) (api.Namespace, error) {
+	namespace, err := update(name, spec)
+	if !errors.Is(err, client.ErrNotRunning) {
+		return namespace, err
+	}
+
+	unlock, err := client.Lock(namespacesDir, name)
+	if err != nil {
+		return api.Namespace{}, err
+	}
+	defer unlock()
+
+	namespace, err = update(name, spec)
+	if !errors.Is(err, client.ErrNotRunning) {
+		return namespace, err
+	}
+
+	return start(name, spec)
+}
+
+// update adds `spec`'s routes to the running namespace `name`, or, with --overwrite, replaces its
+// routes with them.
+func update(name string, spec api.Spec) (api.Namespace, error) {
+	c := client.New(namespacesDir, name)
+	if configureOverwrite {
+		return c.Update(spec)
+	}
+
+	return c.Add(spec)
 }
 
 // start starts the namespace `name` as `spec` describes, in a daemon in the background, and waits
@@ -214,13 +225,7 @@ func start(name string, spec api.Spec) (api.Namespace, error) {
 		return api.Namespace{}, err
 	}
 
-	// The daemon writes why it failed to start on the status pipe, or closes it.
-	status := make(chan string, 1)
-
-	go func() {
-		data, _ := io.ReadAll(statusReader)
-		status <- strings.TrimSpace(string(data))
-	}()
+	status := readStatus(statusReader)
 
 	exited := make(chan struct{})
 
@@ -259,6 +264,19 @@ func start(name string, spec api.Spec) (api.Namespace, error) {
 	}
 }
 
+// readStatus reads the status pipe until the daemon closes it: why it failed to start, or nothing
+// if it started.
+func readStatus(r io.Reader) <-chan string {
+	status := make(chan string, 1)
+
+	go func() {
+		data, _ := io.ReadAll(r)
+		status <- strings.TrimSpace(string(data))
+	}()
+
+	return status
+}
+
 // readFrom reads the file at `path` from `offset` on.
 func readFrom(path string, offset int64) string {
 	file, err := os.Open(path)
@@ -273,15 +291,6 @@ func readFrom(path string, offset int64) string {
 	}
 
 	return string(data)
-}
-
-// printOrFail prints `namespace` as JSON, or returns `err`.
-func printOrFail(w io.Writer, namespace api.Namespace, err error) error {
-	if err != nil {
-		return err
-	}
-
-	return printJSON(w, namespace)
 }
 
 func init() {

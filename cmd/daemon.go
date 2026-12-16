@@ -25,10 +25,7 @@ var daemonCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 
-		// configure reads why the daemon failed to start from the status pipe. Nothing else
-		// may inherit it, or configure wouldn't see it close.
-		syscall.CloseOnExec(statusFD)
-		status := os.NewFile(statusFD, "status")
+		status := statusPipe()
 
 		closeAPI, d, err := startDaemon(args[0])
 		if err != nil {
@@ -60,9 +57,16 @@ func init() {
 // The daemon writes why it failed to start, or closes it once it serves its API.
 const statusFD = 3
 
-// startDaemon starts the namespace `name` as the spec on stdin describes, and serves its API.
+// statusPipe is the daemon's end of the status pipe. Nothing the daemon starts inherits it, or
+// configure wouldn't see it close.
+func statusPipe() *os.File {
+	syscall.CloseOnExec(statusFD)
+	return os.NewFile(statusFD, "status")
+}
+
+// startDaemon starts the namespace `name` as the spec on stdin describes, and serves its API. The
+// spec comes on stdin, as it can be too long for an argument.
 func startDaemon(name string) (func(), *daemon.Daemon, error) {
-	// The spec comes on stdin, as it can be too long for an argument.
 	var spec api.Spec
 	if err := api.Decode(os.Stdin, &spec); err != nil {
 		return nil, nil, fmt.Errorf("read the spec: %w", err)
