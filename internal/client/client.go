@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
+	"github.com/gofrs/flock"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
@@ -244,38 +244,32 @@ func notRunning(name string, err error) error {
 
 // Lock takes the namespace's lock, waiting for it if it's taken, and returns the function that
 // lets it go. configure holds it while it checks whether the namespace is running and starts it.
-// The namespace's directory, with its name in it, is made first if it isn't there.
+// It writes the namespace's name in its directory, which list reads.
 func Lock(dir, name string) (func(), error) {
-	return lock(dir, name, unix.LOCK_EX)
+	lock, err := namespaceLock(dir, name)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := lock.Lock(); err != nil {
+		return nil, fmt.Errorf("lock %s: %w", lock.Path(), err)
+	}
+
+	if err := os.WriteFile(api.NamePath(dir, name), []byte(name), 0o600); err != nil {
+		lock.Close()
+		return nil, err
+	}
+
+	return func() { lock.Close() }, nil
 }
 
-func lock(dir, name string, how int) (func(), error) {
+// namespaceLock is the namespace's lock file, in its folder.
+func namespaceLock(dir, name string) (*flock.Flock, error) {
 	if err := os.MkdirAll(api.Dir(dir, name), 0o700); err != nil {
 		return nil, err
 	}
 
-	if err := os.WriteFile(api.NamePath(dir, name), []byte(name), 0o600); err != nil {
-		return nil, err
-	}
-
-	file, err := os.OpenFile(api.LockPath(dir, name), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
-	}
-
-	for {
-		err = unix.Flock(int(file.Fd()), how)
-		if !errors.Is(err, unix.EINTR) {
-			break
-		}
-	}
-
-	if err != nil {
-		file.Close()
-		return nil, fmt.Errorf("lock %s: %w", api.LockPath(dir, name), err)
-	}
-
-	return func() { file.Close() }, nil
+	return flock.New(api.LockPath(dir, name)), nil
 }
 
 // Listed is a namespace List found: the namespace, or why it couldn't be read.
@@ -351,11 +345,17 @@ func List(dir string) ([]Listed, error) {
 // removeStale removes the sockets of a namespace that isn't running, unless configure is starting
 // it.
 func removeStale(dir, name string) {
-	unlock, err := lock(dir, name, unix.LOCK_EX|unix.LOCK_NB)
+	lock, err := namespaceLock(dir, name)
 	if err != nil {
 		return
 	}
-	defer unlock()
+
+	locked, err := lock.TryLock()
+	defer lock.Close()
+
+	if err != nil || !locked {
+		return
+	}
 
 	if _, err := New(dir, name).Get(); errors.Is(err, ErrNotRunning) {
 		_ = os.Remove(api.SocketPath(dir, name))
