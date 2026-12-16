@@ -98,7 +98,7 @@ func (c *Client) Delete(ctx context.Context) error {
 	deadline := time.Now().Add(DeleteTimeout)
 	for time.Now().Before(deadline) {
 		if !sameSocket(path, socket) {
-			return nil
+			return removeDir(c.root, c.name)
 		}
 
 		select {
@@ -109,6 +109,23 @@ func (c *Client) Delete(ctx context.Context) error {
 	}
 
 	return fmt.Errorf("%s didn't end within %s", c.name, DeleteTimeout)
+}
+
+// removeDir removes the namespace's folder, with its log and lock, once the namespace has ended,
+// unless a create has started it again meanwhile. It holds the namespace's lock, so no create
+// starts it while it does.
+func removeDir(root, name string) error {
+	unlock, err := Lock(root, name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if _, err := os.Lstat(paths.APISocket(root, name)); err == nil {
+		return nil
+	}
+
+	return os.RemoveAll(paths.NamespaceDir(root, name))
 }
 
 // sameSocket reports whether the file at `path` is still `socket`. A new socket can reuse the old

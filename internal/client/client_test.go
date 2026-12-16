@@ -61,6 +61,11 @@ func TestDelete(t *testing.T) {
 			if elapsed := time.Since(start); elapsed > 5*time.Second {
 				t.Fatalf("Delete took %s", elapsed)
 			}
+
+			_, err := os.Stat(paths.NamespaceDir(root, "web"))
+			if kept := err == nil; kept != test.restart {
+				t.Errorf("folder kept: %v, want %v", kept, test.restart)
+			}
 		})
 	}
 }
