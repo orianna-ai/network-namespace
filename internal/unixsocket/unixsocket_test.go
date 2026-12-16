@@ -3,6 +3,7 @@ package unixsocket
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -18,6 +19,10 @@ func TestLongPaths(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			if test.network == "unixpacket" && runtime.GOOS != "linux" {
+				t.Skip("only Linux has Unix packet sockets")
+			}
+
 			dir := filepath.Join(t.TempDir(), strings.Repeat("d", 200))
 			if err := os.Mkdir(dir, 0o700); err != nil {
 				t.Fatal(err)

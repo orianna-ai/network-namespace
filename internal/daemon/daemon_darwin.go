@@ -1,0 +1,203 @@
+// Package daemon runs a network namespace: it starts the namespace, carries its routes, and
+// applies updates to its spec.
+package daemon
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"sync"
+
+	"github.com/gofrs/flock"
+	"golang.org/x/sys/unix"
+
+	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/loopback"
+	"github.com/orianna-ai/network-namespace/internal/paths"
+	"github.com/orianna-ai/network-namespace/internal/shim"
+	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
+)
+
+// gateway is where commands inside reach the host: its own localhost.
+const gateway = "127.0.0.1"
+
+// Daemon serves one network namespace. On macOS a namespace is a loopback address of its own,
+// which the shim moves its commands' sockets to.
+type Daemon struct {
+	// name names the namespace.
+	name string
+
+	// root is the folder that holds every namespace, and the locks on their addresses.
+	root string
+
+	// address is the namespace's loopback address, where its commands listen.
+	address netip.Addr
+
+	// ipLock reserves address for this namespace.
+	ipLock *flock.Flock
+
+	// inbound listens on the host ports of routes from the host.
+	inbound *tcpproxy.Inbound
+
+	// closeOnce makes Close end the namespace once.
+	closeOnce sync.Once
+
+	// done is closed when the namespace has ended.
+	done chan struct{}
+
+	// mu guards the fields below it.
+	mu sync.Mutex
+
+	// closed is whether Close has begun, after which the routes can't change.
+	closed bool
+
+	// spec is what the namespace should be.
+	spec api.NamespaceSpec
+
+	// routes are the spec's routes as they run, with the host ports inbound routes listen on.
+	routes []api.Route
+}
+
+// Start starts the namespace `name` in `root` as `spec` describes.
+func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
+	spec = spec.WithDefaults()
+	if err := spec.Validate(); err != nil {
+		return nil, err
+	}
+
+	if _, err := shim.Path(root); err != nil {
+		return nil, err
+	}
+
+	if err := makeDirs(root, name); err != nil {
+		return nil, err
+	}
+
+	address, lock, err := loopback.Reserve(root)
+	if err != nil {
+		return nil, err
+	}
+
+	d := &Daemon{name: name, root: root, address: address, ipLock: lock, done: make(chan struct{})}
+	d.inbound = tcpproxy.NewInbound(d)
+	d.spec = api.NamespaceSpec{Subnet: spec.Subnet, MTU: spec.MTU}
+
+	killAll(paths.Pids(root, name))
+
+	if err := d.Update(spec, false); err != nil {
+		d.Close()
+		return nil, err
+	}
+
+	return d, nil
+}
+
+// makeDirs makes the namespace's folders, with no ports left from a namespace before it.
+func makeDirs(root, name string) error {
+	if err := os.RemoveAll(paths.Ports(root, name)); err != nil {
+		return err
+	}
+
+	for _, dir := range []string{paths.Pids(root, name), paths.Ports(root, name)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// Get describes the namespace.
+func (d *Daemon) Get() api.Namespace {
+	d.mu.Lock()
+	spec, routes := d.spec, d.routes
+	d.mu.Unlock()
+
+	return api.Namespace{
+		Name:          d.name,
+		NamespaceSpec: spec,
+		Status: &api.NamespaceStatus{
+			Pid:            os.Getpid(),
+			Address:        d.address.String(),
+			Gateway:        gateway,
+			Routes:         routes,
+			Dir:            paths.NamespaceDir(d.root, d.name),
+			ListeningPorts: listening(paths.Ports(d.root, d.name), d.address),
+		},
+	}
+}
+
+// apply makes the namespace's routes `spec`'s.
+func (d *Daemon) apply(spec api.NamespaceSpec) error {
+	if spec.Docker() != nil {
+		return errors.New("routes to Docker aren't supported on macOS yet")
+	}
+
+	var fromHost []api.FromHost
+
+	for _, route := range spec.Routes {
+		if route.FromHost != nil {
+			fromHost = append(fromHost, *route.FromHost)
+		}
+	}
+
+	listening, err := d.inbound.Set(fromHost)
+	if err != nil {
+		return err
+	}
+
+	routes := make([]api.Route, len(spec.Routes))
+	for i, route := range spec.Routes {
+		if route.FromHost != nil {
+			route.FromHost, listening = &listening[0], listening[1:]
+		}
+
+		routes[i] = route
+	}
+
+	if err := shim.WriteRoutes(paths.Routes(d.root, d.name), spec.Routes); err != nil {
+		return err
+	}
+
+	d.routes = routes
+
+	return nil
+}
+
+// Dial connects to `port` inside, if a command inside listens on it.
+func (d *Daemon) Dial(port uint16) (net.Conn, error) {
+	if !loopback.Listening(d.address, port, unix.SOCK_STREAM) {
+		return nil, fmt.Errorf("nothing listens on port %d inside", port)
+	}
+
+	return net.Dial("tcp", netip.AddrPortFrom(d.address, port).String())
+}
+
+// Listen isn't supported: on macOS the namespace has no ports of its own to listen on.
+func (d *Daemon) Listen(string) (net.Listener, error) {
+	return nil, errors.New("listening inside isn't supported on macOS")
+}
+
+// Close ends the namespace and everything in it. It waits for a change to the routes in progress,
+// and fails those that come after it with [ErrClosed].
+func (d *Daemon) Close() {
+	d.closeOnce.Do(func() {
+		d.mu.Lock()
+		d.closed = true
+		d.inbound.Close()
+		d.mu.Unlock()
+
+		killAll(paths.Pids(d.root, d.name))
+		_ = os.Remove(paths.Routes(d.root, d.name))
+		_ = d.ipLock.Close()
+
+		close(d.done)
+	})
+}
+
+// Done is closed when the namespace has ended.
+func (d *Daemon) Done() <-chan struct{} {
+	return d.done
+}

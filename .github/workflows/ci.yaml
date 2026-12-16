@@ -30,6 +30,27 @@ jobs:
       - run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
       - run: go build ./...
       - run: go test -race -v ./...
+  macos:
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # Each namespace takes a loopback address of its own, which lo0 needs as an alias.
+      - run: for i in $(seq 2 9); do sudo ifconfig lo0 alias "127.0.0.$i" up; done
+      - run: |
+          for program in node npm python3 go curl; do
+            path=$(command -v "$program" || true)
+            echo "$program: ${path:-missing}"
+            if [ -n "$path" ]; then codesign -dv "$(realpath "$path")" 2>&1 | grep -E '^(Format|CodeDirectory)' || true; fi
+          done
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test -v ./...
   pre-commit:
     permissions:
       contents: write
