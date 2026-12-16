@@ -90,7 +90,8 @@ namespace's own, `--external-ip` or a free one it picks, and reach `localhost` i
 namespaces can each run a container on port 5432. `exec` sets `COMPOSE_PROJECT_NAME` to the
 namespace's name, lower-cased with dots as dashes, unless it's set, so two namespaces running Compose in same-named directories, or
 with the same `name:`, get containers of their own. `delete` removes the containers, volumes and
-networks the namespace created.
+networks the namespace created, as does removing its `to-docker` route or moving it to another
+`--docker-host`.
 
 ## How it works
 
