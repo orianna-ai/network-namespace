@@ -22,8 +22,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # Ubuntu's AppArmor stops unprivileged processes from creating user namespaces, which the
-      # integration tests need, as the sandbox pods allow.
+      # The integration tests create user namespaces as an unprivileged user, which Ubuntu's AppArmor
+      # forbids by default.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: sudo chmod 666 /dev/net/tun
       # TestLoopbackResolver serves DNS on port 53 of a loopback address as the runner's user.
