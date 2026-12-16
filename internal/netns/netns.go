@@ -65,7 +65,7 @@ type Namespace struct {
 	done chan struct{}
 }
 
-// Start starts the helper in new namespaces.
+// Start starts the helper in new namespaces, and waits until it has set up the network.
 func Start(options Options) (*Namespace, error) {
 	config, err := json.Marshal(helperConfig{
 		Address:   options.Address,
@@ -143,6 +143,18 @@ func Start(options Options) (*Namespace, error) {
 	if err := <-started; err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("start the helper: %w", err)
+	}
+
+	// The helper says whether it set up the network before it serves anything.
+	var ready response
+	if _, err := seqpacket.Receive(int(conn.Fd()), &ready); err != nil || ready.Error != "" {
+		n.Close()
+
+		if err != nil {
+			return nil, fmt.Errorf("the helper exited while it set up the namespace: %w", err)
+		}
+
+		return nil, errors.New(ready.Error)
 	}
 
 	return n, nil
