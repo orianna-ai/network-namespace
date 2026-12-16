@@ -130,7 +130,7 @@ func (p *Proxy) rewriteBody(body []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	if hostRaw != nil || len(bindings) > 0 {
+	if hostRaw != nil {
 		if create["HostConfig"], err = json.Marshal(host); err != nil {
 			return nil, err
 		}
@@ -327,10 +327,6 @@ func (p *Proxy) label(create map[string]json.RawMessage) error {
 		if err := json.Unmarshal(raw, &labels); err != nil {
 			return fmt.Errorf("labels: %w", err)
 		}
-	}
-
-	if labels == nil {
-		labels = map[string]string{}
 	}
 
 	labels[Label] = p.namespace
