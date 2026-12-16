@@ -65,6 +65,7 @@ type fakeListener struct {
 	conn net.Conn
 }
 
+// Accept returns the next error, then the connection, then net.ErrClosed.
 func (f *fakeListener) Accept() (net.Conn, error) {
 	if len(f.errs) > 0 {
 		err := f.errs[0]
@@ -83,6 +84,8 @@ func (f *fakeListener) Accept() (net.Conn, error) {
 	return nil, net.ErrClosed
 }
 
+// Close does nothing.
 func (*fakeListener) Close() error { return nil }
 
+// Addr is the zero TCP address.
 func (*fakeListener) Addr() net.Addr { return &net.TCPAddr{} }
