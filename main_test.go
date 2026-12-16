@@ -489,7 +489,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("api", "to-internet")
 
-	socket := paths.New(c.dir(), "api").APISocket
+	socket := paths.APISocket(c.dir(), "api")
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
@@ -563,16 +563,15 @@ func TestListBrokenNamespace(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fine")
 
-	broken := paths.New(c.dir(), "broken")
-	if err := os.MkdirAll(broken.Dir, 0o700); err != nil {
+	if err := os.MkdirAll(paths.Dir(c.dir(), "broken"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(broken.NameFile, []byte("broken"), 0o600); err != nil {
+	if err := os.WriteFile(paths.NameFile(c.dir(), "broken"), []byte("broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	l, err := net.Listen("unix", broken.APISocket)
+	l, err := net.Listen("unix", paths.APISocket(c.dir(), "broken"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,7 +649,7 @@ func TestLogAppends(t *testing.T) {
 	c.run("delete", "logged")
 	c.namespace("logged")
 
-	log, err := os.ReadFile(paths.New(c.dir(), "logged").Log)
+	log, err := os.ReadFile(paths.Log(c.dir(), "logged"))
 	if err != nil {
 		t.Fatal(err)
 	}
