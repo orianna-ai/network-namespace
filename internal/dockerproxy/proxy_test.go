@@ -4,6 +4,7 @@ package dockerproxy
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -235,7 +236,9 @@ func (f *fakeOutbound) List() []tcpproxy.OutboundPort {
 		ports = append(ports, forward)
 	}
 
-	slices.SortFunc(ports, func(a, b tcpproxy.OutboundPort) int { return int(a.Port - b.Port) })
+	slices.SortFunc(ports, func(a, b tcpproxy.OutboundPort) int {
+		return cmp.Compare(a.Port, b.Port)
+	})
 
 	return ports
 }
