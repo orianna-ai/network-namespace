@@ -44,7 +44,7 @@ jobs:
           go-version-file: go.mod
       # Each namespace takes a loopback address of its own, which lo0 needs as an alias. CI's Macs
       # run with System Integrity Protection off, so they can't show what it strips.
-      - run: for i in $(seq 2 9); do sudo ifconfig lo0 alias "127.0.0.$i" up; done
+      - run: sudo scripts/macos-loopback-aliases.sh 8
       - run: csrutil status
       - run: go vet ./...
       - run: go test -race -v ./...
