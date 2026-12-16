@@ -226,20 +226,23 @@ func TestToHost(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		c.namespace(test.name, test.routes...)
+		t.Run(test.name, func(t *testing.T) {
+			c := c.with(t)
+			c.namespace(test.name, test.routes...)
 
-		out, code := c.run("exec", test.name, "--", "python3", "-c", connect, "192.168.127.1",
-			fmt.Sprint(tcpPort), fmt.Sprint(udpPort), fmt.Sprint(shadowed))
-		if code != 0 {
-			t.Fatalf("%s: exec exited %d", test.name, code)
-		}
-
-		got := results(out)
-		for key, value := range test.want {
-			if got[key] != value {
-				t.Errorf("%s: %s = %q, want %q", test.name, key, got[key], value)
+			out, code := c.run("exec", test.name, "--", "python3", "-c", connect, "192.168.127.1",
+				fmt.Sprint(tcpPort), fmt.Sprint(udpPort), fmt.Sprint(shadowed))
+			if code != 0 {
+				t.Fatalf("exec exited %d", code)
 			}
-		}
+
+			got := results(out)
+			for key, value := range test.want {
+				if got[key] != value {
+					t.Errorf("%s = %q, want %q", key, got[key], value)
+				}
+			}
+		})
 	}
 }
 
@@ -282,6 +285,36 @@ func TestRouteToHost(t *testing.T) {
 
 	if reaches(hostPort) {
 		t.Error("reached a host port no route names")
+	}
+}
+
+// TestToHostWithReadOnlySysctls checks that a route to the host reaches the host's localhost
+// where /proc/sys is read-only, as it is in a Kubernetes pod.
+func TestToHostWithReadOnlySysctls(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3", "unshare")
+
+	hostPort := fmt.Sprint(listenOnHost(t, "host"))
+
+	readOnly := `mount --bind /proc/sys /proc/sys &&
+		mount -o remount,bind,ro /proc/sys &&
+		exec "$@"`
+	create := exec.Command("unshare", "--user", "--map-root-user", "--mount", "--",
+		"sh", "-c", readOnly, "sh", c.bin, "create", "pod")
+	create.Env = c.env
+
+	if out, err := create.CombinedOutput(); err != nil {
+		t.Skipf("can't make /proc/sys read-only here: %v: %s", err, out)
+	}
+
+	t.Cleanup(func() { c.run("delete", "pod") })
+
+	if _, code := c.route("pod", "to-host"); code != 0 {
+		t.Fatal("couldn't add a route to the host")
+	}
+
+	if _, code := c.run("exec", "pod", "--", "python3", "-c", probe, hostPort); code != 0 {
+		t.Error("didn't reach the host's localhost with a route to it")
 	}
 }
 
@@ -525,11 +558,13 @@ func TestExecStartFailure(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		_, stderr, code := c.runWithStderr(append([]string{"exec", "fail"}, test.command...)...)
-		if code != test.code || !strings.Contains(stderr, test.stderr) {
-			t.Errorf("%s: exec exited %d: %q; want %d: %q",
-				test.name, code, stderr, test.code, test.stderr)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			args := append([]string{"exec", "fail"}, test.command...)
+			if _, stderr, code := c.with(t).runWithStderr(args...); code != test.code ||
+				!strings.Contains(stderr, test.stderr) {
+				t.Errorf("exec exited %d: %q; want %d: %q", code, stderr, test.code, test.stderr)
+			}
+		})
 	}
 
 	out, _ := c.run("exec", "fail", "ls", "-d", "/")
@@ -602,7 +637,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 			`{"routes": []}` + strings.Repeat(" ", 17<<20), 413,
 		},
 		{"the wrong method", "POST", "/v1/namespace", ``, 405},
-		{"an unknown path", "PUT", "/v1/namespace/spec", `{"routes": []}`, 404},
+		{"an unknown path in the namespace", "PUT", "/v1/namespace/spec", `{"routes": []}`, 404},
 		{"a removal of no kind", "DELETE", "/v1/namespace/routes", `{}`, 422},
 		{
 			"a removal that matches nothing",
@@ -612,34 +647,38 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 			404,
 		},
 		{"an unknown path", "GET", "/v1/nothing", ``, 404},
+		{"an unclean path", "GET", "//v1/namespace", ``, 404},
+		{"a trailing slash", "GET", "/v1/namespace/", ``, 404},
 	}
 
 	for _, test := range tests {
-		request, err := http.NewRequest(
-			test.method,
-			"http://network-namespace"+test.path,
-			strings.NewReader(test.body),
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			request, err := http.NewRequest(
+				test.method,
+				"http://network-namespace"+test.path,
+				strings.NewReader(test.body),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-		response, err := client.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-		var body struct {
-			Error string `json:"error"`
-		}
+			var body struct {
+				Error string `json:"error"`
+			}
 
-		err = json.NewDecoder(response.Body).Decode(&body)
-		response.Body.Close()
+			err = json.NewDecoder(response.Body).Decode(&body)
+			response.Body.Close()
 
-		if response.StatusCode != test.status || err != nil || body.Error == "" {
-			t.Errorf("%s: %d, %v, %q; want %d and an error in JSON",
-				test.name, response.StatusCode, err, body.Error, test.status)
-		}
+			if response.StatusCode != test.status || err != nil || body.Error == "" {
+				t.Errorf("%d, %v, %q; want %d and an error in JSON",
+					response.StatusCode, err, body.Error, test.status)
+			}
+		})
 	}
 
 	if out, _ := c.run("get", "api"); !strings.Contains(out, "to_internet") {
@@ -751,6 +790,59 @@ func TestErrorMessages(t *testing.T) {
 	}
 }
 
+// TestRepeatedFlags checks that a flag given twice is an error, rather than the last one winning.
+func TestRepeatedFlags(t *testing.T) {
+	c := newCLI(t)
+
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{
+			"a route field",
+			[]string{"route", "web", "to-host", "--internal-port", "5", "--internal-port=6"},
+		},
+		{"a file", []string{"route", "web", "-f", "a.json", "--filename", "b.json"}},
+		{"an mtu", []string{"create", "web", "--mtu", "1500", "--mtu", "1500"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, stderr, code := c.runWithStderr(test.args...)
+			if code != 125 || !strings.Contains(stderr, "given twice") {
+				t.Errorf("%q exited %d: %q", test.args, code, stderr)
+			}
+		})
+	}
+}
+
+// TestRouteFileChecksRangesFirst checks that a subnet or mtu no namespace can have is refused as
+// such, rather than as a change to a running namespace.
+func TestRouteFileChecksRangesFirst(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("web")
+
+	tests := []struct {
+		name  string
+		stdin string
+		want  string
+	}{
+		{"an mtu", `{"mtu": 99999}`, "isn't from 68 to 65520"},
+		{"a subnet", `{"subnet": "8.8.8.0/24"}`, "isn't a private IPv4 subnet"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := c.command("route", "web", "-f", "-")
+			command.Stdin = strings.NewReader(test.stdin)
+
+			if out, _ := command.CombinedOutput(); !strings.Contains(string(out), test.want) {
+				t.Errorf("%q, want %q", out, test.want)
+			}
+		})
+	}
+}
+
 // TestLogAppends checks that recreating a namespace appends to its log.
 func TestLogAppends(t *testing.T) {
 	c := newCLI(t)
@@ -818,19 +910,22 @@ func TestLoopbackResolver(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		c.namespace(test.name, test.routes...)
+		t.Run(test.name, func(t *testing.T) {
+			c := c.with(t)
+			c.namespace(test.name, test.routes...)
 
-		out, code := c.run("exec", test.name, "--", "python3", "-c", query)
-		if code != 0 {
-			t.Fatalf("%s: exec exited %d", test.name, code)
-		}
-
-		got := results(out)
-		for key, value := range test.want {
-			if got[key] != value {
-				t.Errorf("%s: %s = %q, want %q", test.name, key, got[key], value)
+			out, code := c.run("exec", test.name, "--", "python3", "-c", query)
+			if code != 0 {
+				t.Fatalf("exec exited %d", code)
 			}
-		}
+
+			got := results(out)
+			for key, value := range test.want {
+				if got[key] != value {
+					t.Errorf("%s = %q, want %q", key, got[key], value)
+				}
+			}
+		})
 	}
 }
 
@@ -929,25 +1024,27 @@ func TestRouteFile(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		command := c.command(append([]string{"route", "web"}, test.args...)...)
-		command.Stdin = strings.NewReader(test.stdin)
+		t.Run(test.name, func(t *testing.T) {
+			command := c.command(append([]string{"route", "web"}, test.args...)...)
+			command.Stdin = strings.NewReader(test.stdin)
 
-		out, _ := command.Output()
-		if code := command.ProcessState.ExitCode(); code != test.code {
-			t.Errorf("%s: exited %d, want %d", test.name, code, test.code)
-			continue
-		}
-
-		if test.code != 0 {
-			continue
-		}
-
-		for _, kind := range []string{"to_host", "to_internet"} {
-			got, want := strings.Contains(string(out), kind), slices.Contains(test.want, kind)
-			if got != want {
-				t.Errorf("%s: %s in %s is %v, want %v", test.name, kind, out, got, want)
+			out, _ := command.Output()
+			if code := command.ProcessState.ExitCode(); code != test.code {
+				t.Errorf("exited %d, want %d", code, test.code)
+				return
 			}
-		}
+
+			if test.code != 0 {
+				return
+			}
+
+			for _, kind := range []string{"to_host", "to_internet"} {
+				got, want := strings.Contains(string(out), kind), slices.Contains(test.want, kind)
+				if got != want {
+					t.Errorf("%s in %s is %v, want %v", kind, out, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -1080,6 +1177,13 @@ func newCLI(t *testing.T) cli {
 // dir is where the binary keeps namespaces.
 func (c cli) dir() string {
 	return filepath.Join(c.home, ".network-namespace")
+}
+
+// with is `c` reporting to `t`, such as a subtest's.
+func (c cli) with(t *testing.T) cli {
+	c.t = t
+
+	return c
 }
 
 // command is the binary run with `args` in the test's home directory.

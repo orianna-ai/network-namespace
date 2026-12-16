@@ -181,7 +181,7 @@ func (d *Daemon) Get() api.Namespace {
 		Name:          d.name,
 		NamespaceSpec: spec,
 		Status: &api.NamespaceStatus{
-			Pid:            d.ns.Pid(),
+			PID:            d.ns.PID(),
 			Address:        d.address.String(),
 			Gateway:        d.gateway.String(),
 			Routes:         routes,
@@ -427,6 +427,8 @@ func (d *Daemon) Done() <-chan struct{} {
 }
 
 // dial opens a connection a command inside opened out of the namespace, as the firewall allows.
+// A TCP connection to the localhost fallback comes here when the helper hadn't seen anything
+// listen on its port inside; if something has started to since, the connection goes to it.
 func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, error) {
 	policy := d.policy.Load()
 
@@ -436,8 +438,6 @@ func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, err
 		return nil, err
 	}
 
-	// A connection to 127.0.0.1 inside comes here when the helper hadn't seen anything listen on
-	// its port. Something may have started to since, and comes first.
 	if network == "tcp" && destination.Addr() == d.localhost &&
 		d.listeningInside(destination.Port()) {
 		return d.ns.Dial(destination.Port())

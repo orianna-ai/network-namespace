@@ -101,10 +101,10 @@ func tryLock(root string, ip netip.Addr) (*flock.Flock, error) {
 	return lock, nil
 }
 
-// Listening reports whether a socket of `typ`, unix.SOCK_STREAM or unix.SOCK_DGRAM, is bound to
+// IsBound reports whether a socket of `typ`, unix.SOCK_STREAM or unix.SOCK_DGRAM, is bound to
 // `ip` and `port` itself, rather than to every address. It asks the kernel to bind another there
 // with SO_REUSEADDR, which only a socket bound to that address and port refuses.
-func Listening(ip netip.Addr, port uint16, typ int) bool {
+func IsBound(ip netip.Addr, port uint16, typ int) bool {
 	fd, err := unix.Socket(unix.AF_INET, typ, 0)
 	if err != nil {
 		return false

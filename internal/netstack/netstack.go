@@ -64,7 +64,8 @@ type Stack struct {
 }
 
 // Start serves the TAP device tap, whose other end is in the namespace. The device goes away when
-// tap is closed, so the stack keeps it.
+// tap is closed, so the stack keeps it. The stack accepts packets for every destination, and
+// answers from it, so it terminates every connection the namespace opens.
 func Start(tap *os.File, config Config) (*Stack, error) {
 	endpoint, err := fdbased.New(&fdbased.Options{
 		FDs:            []int{int(tap.Fd())},
@@ -107,7 +108,6 @@ func Start(tap *os.File, config Config) (*Stack, error) {
 		}
 	}
 
-	// Accept packets for every destination, and answer from it.
 	if err := s.stack.SetPromiscuousMode(nicID, true); err != nil {
 		return nil, fmt.Errorf("set promiscuous mode: %s", err)
 	}
@@ -146,11 +146,12 @@ func prefixes(addresses []netip.Addr, bits int) []netip.Prefix {
 	return result
 }
 
+// forwardTCP carries a TCP connection the namespace opens to where it may go. It dials first, so
+// that a refused connection reaches the namespace as a reset rather than as an accepted
+// connection that closes at once.
 func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 	id := request.ID()
 
-	// Dial first, so that a refused connection reaches the namespace as a reset rather than as an
-	// accepted connection that closes at once.
 	upstream, err := s.config.Dial("tcp", id.Local)
 	if err != nil {
 		slog.Debug("dial", "destination", id.Local, "err", err)

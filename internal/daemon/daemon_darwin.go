@@ -32,10 +32,10 @@ type Daemon struct {
 	// root is the folder that holds every namespace, and the locks on their addresses.
 	root string
 
-	// address is the namespace's loopback address, where its commands listen.
-	address netip.Addr
+	// loopbackIP is the namespace's loopback address, where its commands listen.
+	loopbackIP netip.Addr
 
-	// ipLock reserves address for this namespace.
+	// ipLock reserves loopbackIP for this namespace.
 	ipLock *flock.Flock
 
 	// inbound listens on the host ports of routes from the host.
@@ -67,7 +67,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 		return nil, err
 	}
 
-	if _, err := shim.Path(root); err != nil {
+	if _, err := shim.LibraryPath(root); err != nil {
 		return nil, err
 	}
 
@@ -75,16 +75,22 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 		return nil, err
 	}
 
-	address, lock, err := loopback.Reserve(root)
+	loopbackIP, lock, err := loopback.Reserve(root)
 	if err != nil {
 		return nil, err
 	}
 
-	d := &Daemon{name: name, root: root, address: address, ipLock: lock, done: make(chan struct{})}
+	d := &Daemon{
+		name:       name,
+		root:       root,
+		loopbackIP: loopbackIP,
+		ipLock:     lock,
+		done:       make(chan struct{}),
+	}
 	d.inbound = tcpproxy.NewInbound(d)
 	d.spec = api.NamespaceSpec{Subnet: spec.Subnet, MTU: spec.MTU}
 
-	killAll(paths.Pids(root, name))
+	killAll(paths.PIDs(root, name))
 
 	if err := d.Update(spec, false); err != nil {
 		d.Close()
@@ -96,11 +102,11 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 
 // makeDirs makes the namespace's folders, with no ports left from a namespace before it.
 func makeDirs(root, name string) error {
-	if err := os.RemoveAll(paths.Ports(root, name)); err != nil {
+	if err := os.RemoveAll(paths.ListeningPorts(root, name)); err != nil {
 		return err
 	}
 
-	for _, dir := range []string{paths.Pids(root, name), paths.Ports(root, name)} {
+	for _, dir := range []string{paths.PIDs(root, name), paths.ListeningPorts(root, name)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
@@ -119,12 +125,12 @@ func (d *Daemon) Get() api.Namespace {
 		Name:          d.name,
 		NamespaceSpec: spec,
 		Status: &api.NamespaceStatus{
-			Pid:            os.Getpid(),
-			Address:        d.address.String(),
+			PID:            os.Getpid(),
+			Address:        d.loopbackIP.String(),
 			Gateway:        gateway,
 			Routes:         routes,
 			Dir:            paths.NamespaceDir(d.root, d.name),
-			ListeningPorts: listening(paths.Ports(d.root, d.name), d.address),
+			ListeningPorts: listening(paths.ListeningPorts(d.root, d.name), d.loopbackIP),
 		},
 	}
 }
@@ -157,7 +163,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		routes[i] = route
 	}
 
-	if err := shim.WriteRoutes(paths.Routes(d.root, d.name), spec.Routes); err != nil {
+	if err := shim.WriteRoutes(paths.ShimRoutes(d.root, d.name), spec.Routes); err != nil {
 		return err
 	}
 
@@ -168,11 +174,11 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 
 // Dial connects to `port` inside, if a command inside listens on it.
 func (d *Daemon) Dial(port uint16) (net.Conn, error) {
-	if !loopback.Listening(d.address, port, unix.SOCK_STREAM) {
+	if !loopback.IsBound(d.loopbackIP, port, unix.SOCK_STREAM) {
 		return nil, fmt.Errorf("nothing listens on port %d inside", port)
 	}
 
-	return net.Dial("tcp", netip.AddrPortFrom(d.address, port).String())
+	return net.Dial("tcp", netip.AddrPortFrom(d.loopbackIP, port).String())
 }
 
 // Listen isn't supported: on macOS the namespace has no ports of its own to listen on.
@@ -189,8 +195,8 @@ func (d *Daemon) Close() {
 		d.inbound.Close()
 		d.mu.Unlock()
 
-		killAll(paths.Pids(d.root, d.name))
-		_ = os.Remove(paths.Routes(d.root, d.name))
+		killAll(paths.PIDs(d.root, d.name))
+		_ = os.Remove(paths.ShimRoutes(d.root, d.name))
 		_ = d.ipLock.Close()
 
 		close(d.done)

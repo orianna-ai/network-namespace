@@ -4,6 +4,7 @@ package seqpacket
 
 import (
 	"errors"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -71,5 +72,55 @@ func TestReceiveAfterClose(t *testing.T) {
 	var message map[string]string
 	if _, err := Receive(b, &message); !errors.Is(err, ErrClosed) {
 		t.Errorf("receiving after the other side closed: %v, want ErrClosed", err)
+	}
+}
+
+// TestReceiveLargeMessage checks that a message of 100 KiB arrives whole, on a file
+// descriptor and on a connection.
+func TestReceiveLargeMessage(t *testing.T) {
+	tests := []struct {
+		name    string
+		receive func(t *testing.T, fd int, message any) error
+	}{
+		{
+			name: "fd",
+			receive: func(_ *testing.T, fd int, message any) error {
+				_, err := Receive(fd, message)
+				return err
+			},
+		},
+		{
+			name: "conn",
+			receive: func(t *testing.T, fd int, message any) error {
+				t.Helper()
+
+				conn, err := net.FileConn(os.NewFile(uintptr(fd), "conn"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+
+				_, err = ReceiveUnix(conn.(*net.UnixConn), message)
+
+				return err
+			},
+		},
+	}
+
+	want := strings.Repeat("x", 100<<10)
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			a, b := socketPair(t)
+
+			if err := Send(a, want); err != nil {
+				t.Fatal(err)
+			}
+
+			var got string
+			if err := test.receive(t, b, &got); err != nil || got != want {
+				t.Errorf("received %d bytes, %v; want %d bytes", len(got), err, len(want))
+			}
+		})
 	}
 }

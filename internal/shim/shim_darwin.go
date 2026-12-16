@@ -18,23 +18,23 @@ import (
 //go:embed shim.c
 var source []byte
 
-// Variables are the variables that put a command in a namespace, besides DYLD_INSERT_LIBRARIES.
+// The environment variables that put a command in a namespace, besides DYLD_INSERT_LIBRARIES.
 const (
-	// NameVariable names the namespace.
-	NameVariable = "NETWORK_NAMESPACE"
+	// NameEnv names the namespace.
+	NameEnv = "NETWORK_NAMESPACE"
 
-	// AddressVariable is the namespace's loopback address.
-	AddressVariable = "NETWORK_NAMESPACE_ADDRESS"
+	// LoopbackIPEnv is the namespace's loopback address.
+	LoopbackIPEnv = "NETWORK_NAMESPACE_LOOPBACK_IP"
 
-	// DirVariable is the namespace's folder, which holds its routes.
-	DirVariable = "NETWORK_NAMESPACE_DIR"
+	// DirEnv is the namespace's folder, which holds its routes.
+	DirEnv = "NETWORK_NAMESPACE_DIR"
 
-	// PathVariable is the shim's path, which shells export as DYLD_INSERT_LIBRARIES again.
-	PathVariable = "NETWORK_NAMESPACE_SHIM"
+	// ShimPathEnv is the shim's path, which shells export as DYLD_INSERT_LIBRARIES again.
+	ShimPathEnv = "NETWORK_NAMESPACE_SHIM_PATH"
 )
 
-// Path returns the shim's library in `root`, and builds it there first if it isn't.
-func Path(root string) (string, error) {
+// LibraryPath returns the shim's library in `root`, and builds it there first if it isn't.
+func LibraryPath(root string) (string, error) {
 	sum := sha256.Sum256(source)
 	dir := filepath.Join(root, "shim")
 	path := filepath.Join(dir, hex.EncodeToString(sum[:8])+".dylib")
@@ -102,15 +102,15 @@ func WriteRoutes(path string, routes []api.Route) error {
 	return os.Rename(temp, path)
 }
 
-// Env is `env` with the variables that put a command in the namespace `name`, at `address` with
-// its files in `dir`, through the shim at `path`.
-func Env(env []string, name, address, dir, path string) []string {
+// WithEnv returns `env` with the variables that put a command in the namespace `name`, at
+// `loopbackIP` with its files in `dir`, through the shim at `shimPath`.
+func WithEnv(env []string, name, loopbackIP, dir, shimPath string) []string {
 	set := map[string]string{
-		"DYLD_INSERT_LIBRARIES": path,
-		NameVariable:            name,
-		AddressVariable:         address,
-		DirVariable:             dir,
-		PathVariable:            path,
+		"DYLD_INSERT_LIBRARIES": shimPath,
+		NameEnv:                 name,
+		LoopbackIPEnv:           loopbackIP,
+		DirEnv:                  dir,
+		ShimPathEnv:             shimPath,
 	}
 
 	result := make([]string, 0, len(env)+len(set))

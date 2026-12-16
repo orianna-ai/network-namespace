@@ -2,9 +2,6 @@ package cmd
 
 import (
 	"cmp"
-	"errors"
-	"fmt"
-	"os"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -50,7 +47,7 @@ routes to it.`,
 
 		if createFile != "" {
 			var err error
-			if spec, err = readSpec(createFile, name); err != nil {
+			if spec, err = api.ReadSpec(createFile, name, cmd.InOrStdin()); err != nil {
 				return err
 			}
 		}
@@ -83,52 +80,6 @@ func init() {
 	flags.IntVar(&createMTU, "mtu", 0,
 		"the `MTU` between the namespace and its gateway, from "+strconv.Itoa(api.MinMTU)+" to "+
 			strconv.Itoa(api.MaxMTU)+" (default "+strconv.Itoa(api.DefaultMTU)+")")
-}
 
-// readSpec reads the spec of the namespace `name` from the namespace as JSON at `path`, or stdin if
-// it's -, without duplicate routes. The JSON can leave out the name, but can't name another.
-func readSpec(path, name string) (api.NamespaceSpec, error) {
-	namespace, err := readNamespace(path)
-	if err != nil {
-		return api.NamespaceSpec{}, err
-	}
-
-	if namespace.Name != "" && namespace.Name != name {
-		return api.NamespaceSpec{}, fmt.Errorf(
-			"%s describes %s, not %s",
-			path,
-			namespace.Name,
-			name,
-		)
-	}
-
-	return namespace.WithoutDuplicates(), nil
-}
-
-// readNamespace reads a namespace as JSON from `path`, or stdin if it's -.
-func readNamespace(path string) (api.Namespace, error) {
-	file, source := os.Stdin, "stdin"
-
-	if path != "-" {
-		var err error
-		if file, err = os.Open(path); err != nil {
-			return api.Namespace{}, err
-		}
-		defer file.Close()
-
-		source = path
-	}
-
-	var namespace api.Namespace
-
-	err := api.Decode(file, &namespace)
-	if errors.Is(err, api.ErrEmpty) {
-		return api.Namespace{}, fmt.Errorf("%s is empty", source)
-	}
-
-	if err != nil {
-		return api.Namespace{}, fmt.Errorf("%s: %w", source, err)
-	}
-
-	return namespace, nil
+	once(flags)
 }

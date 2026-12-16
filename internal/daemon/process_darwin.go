@@ -80,7 +80,7 @@ func listening(dir string, address netip.Addr) []uint16 {
 			continue
 		}
 
-		if loopback.Listening(address, uint16(port), unix.SOCK_STREAM) {
+		if loopback.IsBound(address, uint16(port), unix.SOCK_STREAM) {
 			ports = append(ports, uint16(port))
 		} else {
 			_ = os.Remove(filepath.Join(dir, entry.Name()))

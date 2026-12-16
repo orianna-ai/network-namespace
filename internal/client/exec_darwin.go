@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"syscall"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/shim"
 )
 
@@ -29,7 +30,7 @@ func (c *Client) Exec(command []string) (int, error) {
 		return 0, startError(err)
 	}
 
-	shimPath, err := shim.Path(c.root)
+	shimPath, err := shim.LibraryPath(c.root)
 	if err != nil {
 		return 0, err
 	}
@@ -39,7 +40,7 @@ func (c *Client) Exec(command []string) (int, error) {
 		return 0, err
 	}
 
-	env := shim.Env(
+	env := shim.WithEnv(
 		os.Environ(),
 		c.name,
 		namespace.Status.Address,
@@ -59,16 +60,16 @@ func Run(path string, argv []string) *StartError {
 }
 
 // startError is `err`, why a command didn't start, with the code exec exits with: 127 if it
-// wasn't found, 126 if it couldn't be run, and 125 otherwise.
+// wasn't found, 126 if it couldn't be run, and 125 otherwise, as api names them.
 func startError(err error) *StartError {
-	code := 125
+	code := api.ExitFailure
 
 	switch {
 	case errors.Is(err, exec.ErrNotFound), errors.Is(err, fs.ErrNotExist):
-		code = 127
+		code = api.ExitNotFound
 	case errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.ENOEXEC),
 		errors.Is(err, syscall.EISDIR):
-		code = 126
+		code = api.ExitCannotRun
 	}
 
 	return &StartError{Code: code, Message: fmt.Sprint(err)}

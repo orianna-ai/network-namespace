@@ -10,21 +10,20 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"sync"
 
 	"golang.org/x/sys/unix"
 )
 
 const (
+	// maxMessage is the largest message, in bytes, that Send and SendUnix send.
 	maxMessage = 1 << 20
-	maxFiles   = 8
+
+	// maxFiles is the most files a received message can carry.
+	maxFiles = 8
 )
 
 // ErrClosed is returned when the other side has closed the socket.
 var ErrClosed = errors.New("the other side closed the connection")
-
-// buffers reuses the buffers messages are received into, as each is large enough for the biggest.
-var buffers = sync.Pool{New: func() any { return new([maxMessage]byte) }}
 
 // Send sends `message` as JSON on `fd`, with `files`.
 func Send(fd int, message any, files ...*os.File) error {
@@ -38,17 +37,7 @@ func Send(fd int, message any, files ...*os.File) error {
 
 // Receive receives one message on `fd` into `message`, and returns the files it carried.
 func Receive(fd int, message any) ([]*os.File, error) {
-	data := buffers.Get().(*[maxMessage]byte)
-	defer buffers.Put(data)
-
-	control := make([]byte, unix.CmsgSpace(4*maxFiles))
-
-	n, controlLen, flags, _, err := unix.Recvmsg(fd, data[:], control, unix.MSG_CMSG_CLOEXEC)
-	if err != nil {
-		return nil, err
-	}
-
-	return decode(data[:n], control[:controlLen], flags, message)
+	return receive(fd, message)
 }
 
 // SendUnix sends `message` as JSON on `conn`, with `files`.
@@ -63,14 +52,42 @@ func SendUnix(conn *net.UnixConn, message any, files ...*os.File) error {
 	return err
 }
 
-// ReceiveUnix receives one message on `conn` into `message`, and returns the files it carried.
+// ReceiveUnix receives one message on `conn` into `message`, and returns the files it carried. It
+// waits for the message as reads on `conn` do, so its read deadline applies.
 func ReceiveUnix(conn *net.UnixConn, message any) ([]*os.File, error) {
-	data := buffers.Get().(*[maxMessage]byte)
-	defer buffers.Put(data)
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
 
+	var (
+		files      []*os.File
+		receiveErr error
+	)
+
+	err = raw.Read(func(fd uintptr) bool {
+		files, receiveErr = receive(int(fd), message)
+		return !errors.Is(receiveErr, unix.EAGAIN)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return files, receiveErr
+}
+
+// receive receives one message on `fd` into `message`, and returns the files it carried. It peeks
+// at the message's size first, so that a receive waiting for a message holds no buffer.
+func receive(fd int, message any) ([]*os.File, error) {
+	size, _, err := unix.Recvfrom(fd, nil, unix.MSG_PEEK|unix.MSG_TRUNC)
+	if err != nil {
+		return nil, err
+	}
+
+	data := make([]byte, size)
 	control := make([]byte, unix.CmsgSpace(4*maxFiles))
 
-	n, controlLen, flags, _, err := conn.ReadMsgUnix(data[:], control)
+	n, controlLen, flags, _, err := unix.Recvmsg(fd, data, control, unix.MSG_CMSG_CLOEXEC)
 	if err != nil {
 		return nil, err
 	}

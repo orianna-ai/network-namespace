@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -174,9 +175,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusSwitchingProtocols {
-		for key, values := range response.Header {
-			w.Header()[key] = values
-		}
+		maps.Copy(w.Header(), response.Header)
 
 		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)
@@ -184,7 +183,13 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, buffered, err := w.(http.Hijacker).Hijack()
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "the connection can't be taken over", http.StatusInternalServerError)
+		return
+	}
+
+	client, buffered, err := hijacker.Hijack()
 	if err != nil {
 		return
 	}
@@ -230,11 +235,11 @@ func (p *Proxy) rewriteCreate(r *http.Request) error {
 
 // binding is where a container port is published on the host.
 type binding struct {
-	// HostIp is the host address, every address if empty.
-	HostIp string
+	// HostIP is the host address, every address if empty.
+	HostIP string `json:"HostIp"`
 
 	// HostPort is the host port, or range of ports, a free one if empty.
-	HostPort string
+	HostPort string `json:"HostPort"`
 }
 
 // rewriteBody rewrites a container create request's body. It labels the container with the
@@ -451,23 +456,23 @@ func (p *Proxy) rewriteBindings(list []*binding) ([]*binding, error) {
 			continue
 		}
 
-		if b.HostIp != "" {
-			ip, err := netip.ParseAddr(b.HostIp)
+		if b.HostIP != "" {
+			ip, err := netip.ParseAddr(b.HostIP)
 			if err != nil {
-				return nil, fmt.Errorf("host address %q: %w", b.HostIp, err)
+				return nil, fmt.Errorf("host address %q: %w", b.HostIP, err)
 			}
 
 			ip = ip.Unmap()
 			if !ip.IsLoopback() && !ip.IsUnspecified() && ip != p.Address {
 				return nil, fmt.Errorf(
 					"can't publish on %s: publish on %s, a loopback address or every address",
-					b.HostIp,
+					b.HostIP,
 					p.Address,
 				)
 			}
 		}
 
-		b.HostIp = p.Address.String()
+		b.HostIP = p.Address.String()
 		if !seen[*b] {
 			seen[*b] = true
 
@@ -502,7 +507,8 @@ func (p *Proxy) label(create map[string]json.RawMessage) error {
 	return err
 }
 
-// decodeBindings decodes HostConfig.PortBindings, which is null if `raw` is nil.
+// decodeBindings decodes HostConfig.PortBindings, which is null if `raw` is nil. Each binding's
+// keys are first checked to be distinct, so that it then decodes as Docker decodes it.
 func decodeBindings(raw json.RawMessage) (map[string][]*binding, error) {
 	bindings := map[string][]*binding{}
 	if raw == nil {
@@ -527,7 +533,6 @@ func decodeBindings(raw json.RawMessage) (map[string][]*binding, error) {
 				continue
 			}
 
-			// Once its keys are known to be distinct, a binding decodes as Docker decodes it.
 			if _, err := decodeObject(raw); err != nil {
 				return nil, fmt.Errorf("port %s: %w", port, err)
 			}
@@ -674,7 +679,7 @@ func (p *Proxy) forwardContainer(id string) {
 
 		for _, binding := range bindings {
 			n, err := strconv.ParseUint(binding.HostPort, 10, 16)
-			if err != nil || binding.HostIp != p.Address.String() {
+			if err != nil || binding.HostIP != p.Address.String() {
 				continue
 			}
 
@@ -694,9 +699,7 @@ func (p *Proxy) forwardContainer(id string) {
 // filters is the Docker API filter for the namespace's containers, with `more` filters.
 func (p *Proxy) filters(more map[string][]string) string {
 	filters := map[string][]string{"label": {Label + "=" + p.Name}}
-	for key, values := range more {
-		filters[key] = values
-	}
+	maps.Copy(filters, more)
 
 	encoded, _ := json.Marshal(filters)
 
@@ -704,7 +707,8 @@ func (p *Proxy) filters(more map[string][]string) string {
 }
 
 // sync forwards the ports of every running container of the namespace's, and closes the forwards
-// of containers that stopped.
+// of containers that stopped. A container missing from the list that runs all the same started
+// since, and has forwarded its own ports, so its forwards stay.
 func (p *Proxy) sync() {
 	var containers []struct {
 		ID string `json:"Id"`
@@ -732,7 +736,6 @@ func (p *Proxy) sync() {
 			State struct{ Running bool }
 		}
 
-		// A container that started since the list has its own forwards, so it stays.
 		if p.get("/containers/"+url.PathEscape(port.Owner)+"/json", &inspect) != nil ||
 			!inspect.State.Running {
 			p.Outbound.RemoveOwner(port.Owner)
@@ -846,7 +849,7 @@ func (p *Proxy) get(path string, v any) error {
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s", response.Status)
+		return errors.New(response.Status)
 	}
 
 	return json.NewDecoder(response.Body).Decode(v)

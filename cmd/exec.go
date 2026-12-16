@@ -44,8 +44,7 @@ names none, which a route to the host reaches.`,
 
 		code, err := client.New(namespacesDir, name).Exec(command)
 
-		var startErr *client.StartError
-		if errors.As(err, &startErr) {
+		if startErr, ok := errors.AsType[*client.StartError](err); ok {
 			return &exitError{code: startErr.Code, err: err}
 		}
 

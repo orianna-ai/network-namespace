@@ -21,6 +21,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
@@ -98,6 +99,29 @@ func Start(options Options) (*Namespace, error) {
 		return nil, err
 	}
 
+	n := &Namespace{
+		helper: helperCommand(self, config, child),
+		conn:   conn,
+		done:   make(chan struct{}),
+	}
+
+	if err := n.startHelper(); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("start the helper: %w", err)
+	}
+
+	if err := n.waitReady(); err != nil {
+		n.Close()
+		return nil, err
+	}
+
+	return n, nil
+}
+
+// helperCommand runs the helper, `self` with `config`, as pid 1 of new user, mount, network, pid,
+// IPC and UTS namespaces, with `child` as its first extra file. The user namespace maps only the
+// caller's uid and gid, and the helper is killed if the thread that starts it exits.
+func helperCommand(self string, config []byte, child *os.File) *exec.Cmd {
 	helper := exec.Command(self, HelperCommand, string(config))
 	helper.Stdout, helper.Stderr = os.Stderr, os.Stderr
 	helper.ExtraFiles = []*os.File{child}
@@ -115,44 +139,37 @@ func Start(options Options) (*Namespace, error) {
 		Pdeathsig:                  unix.SIGKILL,
 	}
 
-	// Pdeathsig fires when the thread that started the helper exits, not the process, so start it
-	// from a thread that never exits.
+	return helper
+}
+
+// startHelper starts the helper from a thread that never exits, as Pdeathsig fires when the thread
+// that started it exits, not the process. Once the helper exits, it closes done, then conn: no
+// call starts once done is closed, and none is in progress while mu is held, so none uses conn's
+// file descriptor after it's closed and reused.
+func (n *Namespace) startHelper() error {
 	started := make(chan error, 1)
-	n := &Namespace{helper: helper, conn: conn, done: make(chan struct{})}
 
 	go func() {
 		runtime.LockOSThread()
 
-		if err := helper.Start(); err != nil {
+		if err := n.helper.Start(); err != nil {
 			started <- err
 			return
 		}
 
 		started <- nil
 
-		_ = helper.Wait()
+		_ = n.helper.Wait()
 
-		// No call starts once done is closed, and none is in progress while mu is held, so none
-		// uses conn's file descriptor after it's closed and reused.
 		close(n.done)
 		n.mu.Lock()
-		conn.Close()
+		n.conn.Close()
 		n.mu.Unlock()
 
 		select {}
 	}()
 
-	if err := <-started; err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("start the helper: %w", err)
-	}
-
-	if err := n.waitReady(); err != nil {
-		n.Close()
-		return nil, err
-	}
-
-	return n, nil
+	return <-started
 }
 
 // waitReady waits for the helper to say whether it set up the network, which it does before it
@@ -170,8 +187,8 @@ func (n *Namespace) waitReady() error {
 	return nil
 }
 
-// Pid is the helper's pid in the caller's pid namespace.
-func (n *Namespace) Pid() int {
+// PID is the helper's pid in the caller's pid namespace.
+func (n *Namespace) PID() int {
 	return n.helper.Process.Pid
 }
 
@@ -192,8 +209,8 @@ func (n *Namespace) Tap() (*os.File, error) {
 
 // Process is a command running inside the namespace.
 type Process struct {
-	// Pid is the command's pid inside the namespace.
-	Pid int
+	// PID is the command's pid inside the namespace.
+	PID int
 
 	// n is the namespace the command runs in.
 	n *Namespace
@@ -222,7 +239,7 @@ func (n *Namespace) Exec(command, env []string, dir string, stdio [3]*os.File) (
 		return nil, err
 	}
 
-	return &Process{Pid: result.Pid, n: n, status: status}, nil
+	return &Process{PID: result.PID, n: n, status: status}, nil
 }
 
 // Wait waits for the process to exit, and returns its exit code: 128 plus the signal if one ended
@@ -232,7 +249,7 @@ func (p *Process) Wait() int {
 
 	var e exit
 	if _, err := seqpacket.Receive(int(p.status.Fd()), &e); err != nil {
-		return 128 + int(unix.SIGKILL)
+		return api.SignalExit(unix.SIGKILL)
 	}
 
 	return e.Code
@@ -240,7 +257,7 @@ func (p *Process) Wait() int {
 
 // Signal sends `sig` to the process's process group.
 func (p *Process) Signal(sig syscall.Signal) error {
-	_, _, err := p.n.call(request{Op: opSignal, Pid: p.Pid, Signal: int(sig)})
+	_, _, err := p.n.call(request{Op: opSignal, PID: p.PID, Signal: int(sig)})
 	return err
 }
 
@@ -353,7 +370,8 @@ func (n *Namespace) call(r request, files ...*os.File) ([]*os.File, response, er
 }
 
 // connect connects a copy of `socket`, an unconnected TCP socket, to `address`, waiting up to
-// `timeout`.
+// `timeout`. The copy is non-blocking, so that the runtime's poller waits for it, and it connects
+// on the first call of Write's function, as Write forgets what was writable before it starts.
 func connect(socket *os.File, address netip.AddrPort, timeout time.Duration) (net.Conn, error) {
 	fd, err := unix.FcntlInt(socket.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
@@ -365,7 +383,6 @@ func connect(socket *os.File, address netip.AddrPort, timeout time.Duration) (ne
 		return nil, err
 	}
 
-	// Non-blocking, so that the runtime's poller waits for it.
 	file := os.NewFile(uintptr(fd), "socket")
 	defer file.Close()
 
@@ -390,8 +407,6 @@ func connect(socket *os.File, address netip.AddrPort, timeout time.Duration) (ne
 		connectErr error
 	)
 
-	// Write calls this until it returns true, waiting for the socket to be writable in between.
-	// It connects on the first call, as Write forgets what was writable before it starts.
 	err = raw.Write(func(fd uintptr) bool {
 		if !started {
 			started = true

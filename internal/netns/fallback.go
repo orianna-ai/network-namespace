@@ -8,11 +8,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"os"
 	"time"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
+	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
@@ -23,6 +24,10 @@ import (
 // started listening on goes to the daemon, which finds the listener and carries it back in.
 const fallbackInterval = 250 * time.Millisecond
 
+// routeLocalnet is IPV4_DEVCONF_ROUTE_LOCALNET, the index of route_localnet in a device's IPv4
+// settings.
+const routeLocalnet = 26
+
 // insideMark marks the helper's own connections inside, which the NAT rule leaves alone.
 const insideMark = 0x6e6e
 
@@ -32,6 +37,9 @@ const insideMark = 0x6e6e
 type fallback struct {
 	// conn is the nftables connection the fallback changes its table through.
 	conn *nftables.Conn
+
+	// tap names the TAP device the fallback's connections leave through.
+	tap string
 
 	// table holds the fallback's NAT rules and set.
 	table *nftables.Table
@@ -88,21 +96,37 @@ func (f *fallback) remove() error {
 		return err
 	}
 
-	return errors.Join(err, setRouteLocalnet(false))
+	return errors.Join(err, setRouteLocalnet(f.tap, false))
 }
 
-// setRouteLocalnet lets packets from 127.0.0.1 leave through another interface, and their replies
-// come back, or stops them.
-func setRouteLocalnet(on bool) error {
-	const path = "/proc/sys/net/ipv4/conf/all/route_localnet"
-
-	value := "0"
-	if on {
-		value = "1"
+// setRouteLocalnet lets packets from 127.0.0.1 leave through the device `name`, and their replies
+// come back, or stops them. It sets the device's own route_localnet over netlink, because
+// /proc/sys is read-only in containers such as Kubernetes pods.
+func setRouteLocalnet(name string, on bool) error {
+	link, err := netlink.LinkByName(name)
+	if err != nil {
+		return fmt.Errorf("route loopback addresses: %w", err)
 	}
 
-	if err := os.WriteFile(path, []byte(value), 0); err != nil {
-		return fmt.Errorf("route loopback addresses: %w", err)
+	var value uint32
+	if on {
+		value = 1
+	}
+
+	request := nl.NewNetlinkRequest(unix.RTM_SETLINK, unix.NLM_F_ACK)
+
+	message := nl.NewIfInfomsg(unix.AF_UNSPEC)
+	message.Index = int32(link.Attrs().Index)
+	request.AddData(message)
+
+	spec := nl.NewRtAttr(unix.IFLA_AF_SPEC, nil)
+	spec.AddRtAttr(unix.AF_INET, nil).
+		AddRtAttr(unix.IFLA_INET_CONF, nil).
+		AddRtAttr(routeLocalnet, nl.Uint32Attr(value))
+	request.AddData(spec)
+
+	if _, err := request.Execute(unix.NETLINK_ROUTE, 0); err != nil {
+		return fmt.Errorf("route loopback addresses through %s: %w", name, err)
 	}
 
 	return nil
@@ -110,13 +134,14 @@ func setRouteLocalnet(on bool) error {
 
 // setupDNS sends DNS queries over TCP and UDP to `resolvers`, the host's resolvers on loopback
 // addresses, out through `tapName` to `target`. Inside, those addresses are the namespace's own,
-// where nothing answers.
+// where nothing answers. Its chain runs just ahead of the fallback's, which would send queries to
+// 127.0.0.1 to the host's localhost.
 func setupDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
 	if len(resolvers) == 0 {
 		return nil
 	}
 
-	if err := setRouteLocalnet(true); err != nil {
+	if err := setRouteLocalnet(tapName, true); err != nil {
 		return err
 	}
 
@@ -129,8 +154,6 @@ func setupDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
 		&nftables.Table{Family: nftables.TableFamilyIPv4, Name: "network-namespace-dns"},
 	)
 
-	// Ahead of the fallback's chain, which would send queries to 127.0.0.1 to the host's
-	// localhost.
 	output := conn.AddChain(&nftables.Chain{
 		Name:     "output",
 		Table:    table,
@@ -141,31 +164,7 @@ func setupDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
 
 	for _, resolver := range resolvers {
 		for _, protocol := range []byte{unix.IPPROTO_TCP, unix.IPPROTO_UDP} {
-			// ip daddr resolver meta l4proto protocol th dport 53 dnat to target
-			conn.AddRule(&nftables.Rule{Table: table, Chain: output, Exprs: []expr.Any{
-				&expr.Payload{
-					DestRegister: 1,
-					Base:         expr.PayloadBaseNetworkHeader,
-					Offset:       16,
-					Len:          4,
-				},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: resolver.AsSlice()},
-				&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{protocol}},
-				&expr.Payload{
-					DestRegister: 1,
-					Base:         expr.PayloadBaseTransportHeader,
-					Offset:       2,
-					Len:          2,
-				},
-				&expr.Cmp{
-					Op:       expr.CmpOpEq,
-					Register: 1,
-					Data:     binary.BigEndian.AppendUint16(nil, 53),
-				},
-				&expr.Immediate{Register: 1, Data: target.AsSlice()},
-				&expr.NAT{Type: expr.NATTypeDestNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1},
-			}})
+			conn.AddRule(dnsRule(table, output, resolver, protocol, target))
 		}
 	}
 
@@ -181,7 +180,7 @@ func setupDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
 // setupFallback lets connections to 127.0.0.1 leave through `tapName` and installs the NAT rules
 // that send them to `target`.
 func setupFallback(tapName string, target netip.Addr) (*fallback, error) {
-	if err := setRouteLocalnet(true); err != nil {
+	if err := setRouteLocalnet(tapName, true); err != nil {
 		return nil, err
 	}
 
@@ -207,23 +206,7 @@ func setupFallback(tapName string, target netip.Addr) (*fallback, error) {
 		Priority: nftables.ChainPriorityNATDest,
 	})
 
-	// meta mark != insideMark ip daddr 127.0.0.1 tcp dport != @inside dnat to target
-	conn.AddRule(&nftables.Rule{Table: table, Chain: output, Exprs: []expr.Any{
-		&expr.Meta{Key: expr.MetaKeyMARK, Register: 1},
-		&expr.Cmp{
-			Op:       expr.CmpOpNeq,
-			Register: 1,
-			Data:     binary.NativeEndian.AppendUint32(nil, insideMark),
-		},
-		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{127, 0, 0, 1}},
-		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
-		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
-		&expr.Lookup{SourceRegister: 1, SetName: set.Name, SetID: set.ID, Invert: true},
-		&expr.Immediate{Register: 1, Data: target.AsSlice()},
-		&expr.NAT{Type: expr.NATTypeDestNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1},
-	}})
+	conn.AddRule(fallbackRule(table, output, set, target))
 
 	addMasquerade(conn, table, tapName)
 
@@ -232,6 +215,7 @@ func setupFallback(tapName string, target netip.Addr) (*fallback, error) {
 	}
 
 	return &fallback{
+		tap:     tapName,
 		conn:    conn,
 		table:   table,
 		set:     set,
@@ -252,8 +236,65 @@ func addMasquerade(conn *nftables.Conn, table *nftables.Table, tapName string) {
 		Priority: nftables.ChainPriorityNATSource,
 	})
 
-	// oifname tapName ip saddr 127.0.0.0/8 masquerade
-	conn.AddRule(&nftables.Rule{Table: table, Chain: postrouting, Exprs: []expr.Any{
+	conn.AddRule(masqueradeRule(table, postrouting, tapName))
+}
+
+// dnsRule sends DNS queries over `protocol` to `resolver` to `target`:
+//
+//	ip daddr resolver meta l4proto protocol th dport 53 dnat to target
+func dnsRule(
+	table *nftables.Table,
+	chain *nftables.Chain,
+	resolver netip.Addr,
+	protocol byte,
+	target netip.Addr,
+) *nftables.Rule {
+	return &nftables.Rule{Table: table, Chain: chain, Exprs: []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: resolver.AsSlice()},
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{protocol}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binary.BigEndian.AppendUint16(nil, 53)},
+		&expr.Immediate{Register: 1, Data: target.AsSlice()},
+		&expr.NAT{Type: expr.NATTypeDestNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1},
+	}}
+}
+
+// fallbackRule sends TCP connections to 127.0.0.1 whose port isn't in `set` to `target`, unless
+// they carry insideMark:
+//
+//	meta mark != insideMark ip daddr 127.0.0.1 tcp dport != @inside dnat to target
+func fallbackRule(
+	table *nftables.Table,
+	chain *nftables.Chain,
+	set *nftables.Set,
+	target netip.Addr,
+) *nftables.Rule {
+	return &nftables.Rule{Table: table, Chain: chain, Exprs: []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyMARK, Register: 1},
+		&expr.Cmp{
+			Op:       expr.CmpOpNeq,
+			Register: 1,
+			Data:     binary.NativeEndian.AppendUint32(nil, insideMark),
+		},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{127, 0, 0, 1}},
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.IPPROTO_TCP}},
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 2, Len: 2},
+		&expr.Lookup{SourceRegister: 1, SetName: set.Name, SetID: set.ID, Invert: true},
+		&expr.Immediate{Register: 1, Data: target.AsSlice()},
+		&expr.NAT{Type: expr.NATTypeDestNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1},
+	}}
+}
+
+// masqueradeRule gives packets from loopback addresses that leave through `tapName` the
+// namespace's address:
+//
+//	oifname tapName ip saddr 127.0.0.0/8 masquerade
+func masqueradeRule(table *nftables.Table, chain *nftables.Chain, tapName string) *nftables.Rule {
+	return &nftables.Rule{Table: table, Chain: chain, Exprs: []expr.Any{
 		&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(tapName)},
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4},
@@ -266,7 +307,7 @@ func addMasquerade(conn *nftables.Conn, table *nftables.Table, tapName string) {
 		},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{127, 0, 0, 0}},
 		&expr.Masq{},
-	}})
+	}}
 }
 
 // ifname is an interface name as nftables compares it, padded to IFNAMSIZ.

@@ -37,11 +37,18 @@ func IPDir(root, ip string) string { return filepath.Join(root, "ip", ip) }
 // their ports on it.
 func IPLock(root, ip string) string { return filepath.Join(IPDir(root, ip), "lock") }
 
-// Routes is the file a namespace's routes are in for its commands to read, on macOS.
-func Routes(root, name string) string { return filepath.Join(NamespaceDir(root, name), "routes") }
+// ShimRoutes is the file that holds a namespace's routes, for the shim in its commands to read,
+// on macOS.
+func ShimRoutes(root, name string) string {
+	return filepath.Join(NamespaceDir(root, name), "shim_routes.txt")
+}
 
-// Pids is the folder that holds a file for each process in the namespace, on macOS.
-func Pids(root, name string) string { return filepath.Join(NamespaceDir(root, name), "pids") }
+// PIDs is the folder that holds a file for each process in a namespace, named for its PID, on
+// macOS.
+func PIDs(root, name string) string { return filepath.Join(NamespaceDir(root, name), "pids") }
 
-// Ports is the folder that holds a file for each port commands listened on, on macOS.
-func Ports(root, name string) string { return filepath.Join(NamespaceDir(root, name), "ports") }
+// ListeningPorts is the folder that holds a file for each port commands in a namespace listened
+// on, named for the port, on macOS.
+func ListeningPorts(root, name string) string {
+	return filepath.Join(NamespaceDir(root, name), "listening_ports")
+}

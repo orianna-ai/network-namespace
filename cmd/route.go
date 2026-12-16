@@ -54,6 +54,10 @@ Kinds and their fields:
 Private, link-local and special-purpose addresses, such as the cloud's metadata server, are
 never reachable.
 
+On macOS, routes are kept by a library loaded into each command, not by the kernel: they keep
+ports apart, but a program that doesn't load it, such as one under /usr/bin, isn't held to them.
+to-docker isn't supported on macOS yet.
+
 Adding a route the namespace has changes nothing. A from-host route on a host port the namespace
 already listens on replaces that route, and a to-docker route replaces the one it has. A
 from-host route on a host port something else uses is an error, and changes nothing.
@@ -122,7 +126,7 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 		return api.Namespace{}, errors.New("give -f or a KIND, not both, and -f without --remove")
 	}
 
-	spec, err := readSpec(routeFile, args[0])
+	spec, err := api.ReadSpec(routeFile, args[0], cmd.InOrStdin())
 	if err != nil {
 		return api.Namespace{}, err
 	}
@@ -162,4 +166,6 @@ func init() {
 		"a namespace as JSON in `FILE`, or - for stdin")
 	flags.BoolVar(&routeOverwrite, "overwrite", false,
 		"replace the namespace's routes with -f's, instead of adding them")
+
+	once(flags)
 }

@@ -13,7 +13,7 @@
  * that System Integrity Protection covers, it has shells under /bin export it again, and runs the
  * interpreter of an "#!/usr/bin/env NAME" script itself.
  *
- * The daemon writes the routes to NETWORK_NAMESPACE_DIR/routes, a line for each:
+ * The daemon writes the routes to NETWORK_NAMESPACE_DIR/shim_routes.txt, a line for each:
  *
  *   host INTERNAL EXTERNAL     to-host: INTERNAL on localhost reaches the host's EXTERNAL (0 0: all)
  *   internet PORT              to-internet: public addresses on PORT (0: every port)
@@ -73,8 +73,8 @@ struct command {
 };
 
 static const char *const variables[] = {
-    "DYLD_INSERT_LIBRARIES", "NETWORK_NAMESPACE", "NETWORK_NAMESPACE_ADDRESS",
-    "NETWORK_NAMESPACE_DIR", "NETWORK_NAMESPACE_SHIM",
+    "DYLD_INSERT_LIBRARIES", "NETWORK_NAMESPACE", "NETWORK_NAMESPACE_LOOPBACK_IP",
+    "NETWORK_NAMESPACE_DIR", "NETWORK_NAMESPACE_SHIM_PATH",
 };
 
 #define VARIABLES (sizeof variables / sizeof variables[0])
@@ -85,11 +85,11 @@ static const char *const protected_dirs[] = {
 
 static const char *const shells[] = {"sh", "bash", "zsh", "dash", "ksh"};
 
-static const char export_shim[] = "export DYLD_INSERT_LIBRARIES=\"$NETWORK_NAMESPACE_SHIM\"\n";
+static const char export_shim[] = "export DYLD_INSERT_LIBRARIES=\"$NETWORK_NAMESPACE_SHIM_PATH\"\n";
 
 static int active;
-static struct in_addr namespace_address;
-static struct in_addr localhost;
+static struct in_addr namespace_ip;
+static struct in_addr localhost_ip;
 static char *namespace_dir;
 static char *shim_path;
 static char *exports[VARIABLES];
@@ -194,16 +194,16 @@ static void unregister_pid(void) {
 }
 
 __attribute__((constructor)) static void start(void) {
-    const char *address = getenv("NETWORK_NAMESPACE_ADDRESS");
+    const char *address = getenv("NETWORK_NAMESPACE_LOOPBACK_IP");
     const char *dir = getenv("NETWORK_NAMESPACE_DIR");
-    const char *shim = getenv("NETWORK_NAMESPACE_SHIM");
+    const char *shim = getenv("NETWORK_NAMESPACE_SHIM_PATH");
 
     if (address == NULL || dir == NULL || shim == NULL ||
-        inet_pton(AF_INET, address, &namespace_address) != 1) {
+        inet_pton(AF_INET, address, &namespace_ip) != 1) {
         return;
     }
 
-    inet_pton(AF_INET, "127.0.0.1", &localhost);
+    inet_pton(AF_INET, "127.0.0.1", &localhost_ip);
     namespace_dir = strdup(dir);
     shim_path = strdup(shim);
 
@@ -230,7 +230,7 @@ static void load_routes(void) {
     char line[128];
     struct stat info;
 
-    snprintf(path, sizeof path, "%s/routes", namespace_dir);
+    snprintf(path, sizeof path, "%s/shim_routes.txt", namespace_dir);
 
     if (stat(path, &info) != 0) {
         route_count = 0;
@@ -350,7 +350,7 @@ static int in_prefix(uint32_t address, const char *network, int bits) {
 static enum kind classify4(struct in_addr address) {
     uint32_t a = address.s_addr;
 
-    if (a == localhost.s_addr || a == INADDR_ANY || a == namespace_address.s_addr) {
+    if (a == localhost_ip.s_addr || a == INADDR_ANY || a == namespace_ip.s_addr) {
         return LOCAL;
     }
 
@@ -419,7 +419,7 @@ static int is_namespace(const union address *address) {
     unsigned short port;
 
     return ipv4(&address->sa, address->sa.sa_len, &v4, &port) &&
-           v4.s_addr == namespace_address.s_addr;
+           v4.s_addr == namespace_ip.s_addr;
 }
 
 static void remember(union address *table, int fd, const struct sockaddr *sa, socklen_t size) {
@@ -447,7 +447,7 @@ static int listening(int type, unsigned short port) {
 
     if (fd >= 0) {
         union address probe;
-        socklen_t size = make_address(&probe, AF_INET, namespace_address, port);
+        socklen_t size = make_address(&probe, AF_INET, namespace_ip, port);
         int on = 1;
 
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
@@ -476,8 +476,8 @@ static socklen_t bind_target(int fd, const struct sockaddr *sa, socklen_t size, 
     wildcard_ok = port != 0 || socket_type(fd) == SOCK_STREAM;
 
     if (ipv4(sa, size, &v4, &port)) {
-        if (v4.s_addr == localhost.s_addr || (v4.s_addr == INADDR_ANY && wildcard_ok)) {
-            return make_address(out, sa->sa_family, namespace_address, port);
+        if (v4.s_addr == localhost_ip.s_addr || (v4.s_addr == INADDR_ANY && wildcard_ok)) {
+            return make_address(out, sa->sa_family, namespace_ip, port);
         }
 
         return 0;
@@ -485,7 +485,7 @@ static socklen_t bind_target(int fd, const struct sockaddr *sa, socklen_t size, 
 
     const struct in6_addr *v6 = &((const struct sockaddr_in6 *)sa)->sin6_addr;
     if (IN6_IS_ADDR_LOOPBACK(v6) || (IN6_IS_ADDR_UNSPECIFIED(v6) && wildcard_ok)) {
-        return make_address(out, AF_INET6, namespace_address, port);
+        return make_address(out, AF_INET6, namespace_ip, port);
     }
 
     return 0;
@@ -532,7 +532,7 @@ static void note_port(int fd) {
         unsigned short port;
 
         ipv4(&local.sa, size, &v4, &port);
-        snprintf(path, sizeof path, "%s/ports/%u", namespace_dir, port);
+        snprintf(path, sizeof path, "%s/listening_ports/%u", namespace_dir, port);
 
         int file = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
         if (file >= 0) {
@@ -582,7 +582,7 @@ static int route(int fd, const struct sockaddr *sa, socklen_t size, union addres
     switch (kind) {
     case LOCAL:
         if (listening(socket_type(fd), port)) {
-            *out_size = make_address(out, sa->sa_family, namespace_address, port);
+            *out_size = make_address(out, sa->sa_family, namespace_ip, port);
             return 1;
         }
 
@@ -590,7 +590,7 @@ static int route(int fd, const struct sockaddr *sa, socklen_t size, union addres
             return -1;
         }
 
-        *out_size = is4 ? make_address(out, sa->sa_family, localhost, external)
+        *out_size = is4 ? make_address(out, sa->sa_family, localhost_ip, external)
                         : make_loopback6(out, external);
         return 1;
     case LOOPBACK:
@@ -652,7 +652,7 @@ static void as_localhost(union address *address) {
     unsigned short port;
 
     ipv4(&address->sa, address->sa.sa_len, &v4, &port);
-    make_address(address, address->sa.sa_family, localhost, port);
+    make_address(address, address->sa.sa_family, localhost_ip, port);
 }
 
 static void local_name(int fd, union address *address) {

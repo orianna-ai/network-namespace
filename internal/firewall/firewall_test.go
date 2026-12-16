@@ -148,20 +148,15 @@ func TestTarget(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		p := policy(t, test.routes, test.loopbackResolver)
+		t.Run(test.name, func(t *testing.T) {
+			p := policy(t, test.routes, test.loopbackResolver)
 
-		got, err := p.Target(netip.MustParseAddrPort(test.destination))
+			got, err := p.Target(netip.MustParseAddrPort(test.destination))
 
-		if (err == nil) != (test.want != "") || (err == nil && got.String() != test.want) {
-			t.Errorf(
-				"%s: Target(%s) = %v, %v; want %q",
-				test.name,
-				test.destination,
-				got,
-				err,
-				test.want,
-			)
-		}
+			if (err == nil) != (test.want != "") || (err == nil && got.String() != test.want) {
+				t.Errorf("Target(%s) = %v, %v; want %q", test.destination, got, err, test.want)
+			}
+		})
 	}
 }
 

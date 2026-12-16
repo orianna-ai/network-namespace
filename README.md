@@ -268,3 +268,33 @@ seconds, and `list` shows a namespace that doesn't answer with an `error`.
 Linux, with unprivileged user namespaces allowed (on Ubuntu,
 `kernel.apparmor_restrict_unprivileged_userns=0`), and `/dev/net/tun` readable and writable by the
 caller.
+
+macOS (a prototype), with a loopback alias for each namespace that runs at once, which needs root
+once per boot, and a C compiler (the Xcode Command Line Tools):
+
+```sh
+for i in 2 3 4 5; do sudo ifconfig lo0 alias 127.0.0.$i up; done
+```
+
+## macOS
+
+macOS has no network namespaces. A namespace there is a loopback address of its own, 127.0.0.N,
+and a library, the shim, that `exec` loads into each command through `DYLD_INSERT_LIBRARIES`:
+
+- **Ports.** A bind to `127.0.0.1`, `0.0.0.0`, `::1` or `::` binds 127.0.0.N, so two namespaces
+  each listen on port 3000. Commands see the address they asked for.
+- **Localhost.** A connection to localhost reaches the namespace's own listener, or, with
+  `to-host`, the host's.
+- **Children.** The shim keeps itself in the commands' children. Programs that System Integrity
+  Protection covers, those under `/bin` and `/usr/bin`, drop it, so it has shells there load it
+  again for `sh -c` and their scripts, and runs `#!/usr/bin/env` scripts' interpreters itself.
+  Other programs there, such as `/usr/bin/curl` and `/usr/bin/python3`, and programs signed with
+  the hardened runtime that don't allow `DYLD_` variables, run without it: their localhost is the
+  host's.
+- **Routes.** The shim checks connections against the routes, but nothing below it does: routes
+  keep the namespaces' ports apart, and aren't a limit on what commands reach. `to-internet`
+  can't stop names resolving, nor a program without the shim reaching anything. Anything on the
+  host can reach a namespace's ports at 127.0.0.N.
+- **Processes.** `delete` kills the processes the shim registered. `exec` becomes its command,
+  so a command a signal ends is reported as such, not as 128+N.
+- **Docker.** `to-docker` isn't supported yet.

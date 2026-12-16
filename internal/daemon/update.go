@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -22,16 +21,16 @@ func (d *Daemon) Update(spec api.NamespaceSpec, add bool) error {
 		return ErrClosed
 	}
 
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+
 	if err := d.fixed(spec); err != nil {
 		return err
 	}
 
 	spec.Subnet, spec.MTU = d.spec.Subnet, d.spec.MTU
 	spec = spec.WithDefaults()
-
-	if err := spec.Validate(); err != nil {
-		return err
-	}
 
 	if add {
 		routes := spec.Routes
@@ -100,7 +99,7 @@ func (d *Daemon) addRoute(spec *api.NamespaceSpec, route api.Route) {
 	clashes := func(running api.Route) bool { return api.Clash(running, route) }
 
 	if i := slices.IndexFunc(d.routes, clashes); i >= 0 &&
-		!reflect.DeepEqual(spec.Routes[i], route) {
+		!spec.Routes[i].Equal(route) {
 		spec.Routes[i] = route
 		return
 	}

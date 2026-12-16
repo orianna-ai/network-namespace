@@ -45,6 +45,28 @@ func main() {
 }
 `
 
+// goFetch prints what localhost:3000 serves, at the path its first argument names.
+const goFetch = `package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+)
+
+func main() {
+	response, err := http.Get("http://localhost:3000" + os.Args[1])
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+
+	body, _ := io.ReadAll(response.Body)
+	fmt.Println(string(body))
+}
+`
+
 // server is a way to run a dev server on port 3000 in a namespace.
 type server struct {
 	// name names the way.
@@ -216,6 +238,40 @@ func TestShimStaysThroughShells(t *testing.T) {
 	}
 }
 
+// TestProtectedProgramsRunWithoutShim checks the limit the README documents: a program System
+// Integrity Protection covers, such as /usr/bin/curl, doesn't load the shim, so localhost in it is
+// the host's, not the namespace's.
+func TestProtectedProgramsRunWithoutShim(t *testing.T) {
+	needs(t, "python3")
+
+	c := newCLI(t)
+	port := freePort(t)
+	c.create("sip", "from-host", "--internal-port", "3000", "--external-port", fmt.Sprint(port))
+	c.start(filesFor(t, "sip"), "exec", "sip", "--", "python3", "-m", "http.server", "3000")
+	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "sip")
+
+	tests := []struct {
+		name    string
+		command []string
+	}{
+		{name: "directly", command: []string{"/usr/bin/curl", "-sf", "-m", "2", "localhost:3000"}},
+		{
+			name:    "through sh -c",
+			command: []string{"sh", "-c", "/usr/bin/curl -sf -m 2 localhost:3000"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			out, code := c.run(append([]string{"exec", "sip", "--"}, test.command...)...)
+			if code == 0 {
+				t.Errorf("%v reached the namespace's server, %q: SIP no longer strips the shim",
+					test.command, out)
+			}
+		})
+	}
+}
+
 // TestToHost checks that localhost reaches a port on the host only with a route to the host.
 func TestToHost(t *testing.T) {
 	needs(t, "python3")
@@ -382,18 +438,61 @@ func envScriptServer(t *testing.T, dir string) []string {
 func goBuild(t *testing.T, dir string) []string {
 	t.Helper()
 
-	write(t, filepath.Join(dir, "main.go"), goServer)
-	write(t, filepath.Join(dir, "go.mod"), "module server\n")
+	binary, err := buildGo(t.TempDir(), goServer)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	binary := filepath.Join(dir, "server")
+	return []string{binary}
+}
+
+var (
+	goClientOnce sync.Once
+	goClientPath string
+	goClientErr  error
+)
+
+// goClient builds goFetch, once, and returns its path.
+func goClient(t *testing.T) string {
+	t.Helper()
+
+	goClientOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "network-namespace-go-client")
+		if err != nil {
+			goClientErr = err
+			return
+		}
+
+		goClientPath, goClientErr = buildGo(dir, goFetch)
+	})
+
+	if goClientErr != nil {
+		t.Fatal(goClientErr)
+	}
+
+	return goClientPath
+}
+
+// buildGo builds the Go program `source` in `dir`, and returns the binary's path.
+func buildGo(dir, source string) (string, error) {
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(source), 0o600); err != nil {
+		return "", err
+	}
+
+	goMod := []byte("module program\n")
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), goMod, 0o600); err != nil {
+		return "", err
+	}
+
+	binary := filepath.Join(dir, "program")
 	build := exec.Command("go", "build", "-o", binary, ".")
 	build.Dir = dir
 
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the Go server: %v: %s", err, out)
+		return "", fmt.Errorf("build %s: %w: %s", dir, err, out)
 	}
 
-	return []string{binary}
+	return binary, nil
 }
 
 // filesFor is a folder that holds name.txt, which says `name`.
@@ -550,6 +649,10 @@ func (c cli) expectInside(name, path, want string) {
 	if _, err := exec.LookPath("node"); err == nil {
 		fetch := strings.Replace(nodeFetch, "3000/", "3000"+path, 1)
 		commands = append(commands, []string{"sh", "-c", "node -e '" + fetch + "'"})
+	}
+
+	if _, err := exec.LookPath("go"); err == nil {
+		commands = append(commands, []string{goClient(c.t), path})
 	}
 
 	for _, command := range commands {
