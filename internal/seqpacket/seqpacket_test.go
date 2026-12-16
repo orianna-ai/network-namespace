@@ -45,7 +45,7 @@ func TestSendAndReceive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer Close(files)
+	defer CloseFiles(files)
 
 	if message["hello"] != "world" || len(files) != 1 {
 		t.Errorf("got %v with %d files, want hello: world with 1", message, len(files))

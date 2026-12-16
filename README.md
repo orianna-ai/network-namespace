@@ -68,9 +68,11 @@ namespace's routes without stopping the commands in it.
 With `to-docker`, `DOCKER_HOST` inside reaches a proxy of a Docker daemon: `--docker-host`, written
 as `DOCKER_HOST` is, by default the `DOCKER_HOST` of whoever runs `route`, or
 `unix:///var/run/docker.sock`. Ports containers publish land on a loopback address of the
-namespace's own, `--external-ip` or a free one it picks, and reach `localhost` inside, so two namespaces
-can each run a container on port 5432. `delete` removes the containers, volumes and networks the
-namespace created.
+namespace's own, `--external-ip` or a free one it picks, and reach `localhost` inside, so two
+namespaces can each run a container on port 5432. `exec` sets `COMPOSE_PROJECT_NAME` to the
+namespace's name unless it's set, so two namespaces running Compose in same-named directories, or
+with the same `name:`, get containers of their own. `delete` removes the containers, volumes and
+networks the namespace created.
 
 ## Limits
 
@@ -78,6 +80,8 @@ namespace created.
   user, and can reach this tool's own sockets, so a namespace isn't a security boundary.
 - `to-docker` gives commands inside full control of the host's Docker daemon, which is equivalent
   to root on the host.
+- Container names that `docker compose -p`, `container_name:` or `docker run --name` give are the
+  daemon's, shared by every namespace: a name one namespace uses fails in another.
 - BuildKit builds (`docker build` with buildx) pass through the proxy unchecked, so
   `docker build --network host` runs on the host's network. To refuse it, set
   `"builder": {"entitlements": {"network-host": false}}` in the daemon's `daemon.json`.

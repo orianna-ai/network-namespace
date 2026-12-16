@@ -93,8 +93,8 @@ func receive(fd int, message any) ([]*os.File, error) {
 	return decode(data[:n], control[:controlLen], flags, message)
 }
 
-// Close closes `files`.
-func Close(files []*os.File) {
+// CloseFiles closes `files`.
+func CloseFiles(files []*os.File) {
 	for _, file := range files {
 		file.Close()
 	}
@@ -145,7 +145,7 @@ func decode(data, control []byte, flags int, message any) ([]*os.File, error) {
 	}
 
 	if err != nil {
-		Close(files)
+		CloseFiles(files)
 		return nil, err
 	}
 
@@ -168,7 +168,7 @@ func parseRights(control []byte) ([]*os.File, error) {
 	for _, m := range messages {
 		fds, err := unix.ParseUnixRights(&m)
 		if err != nil {
-			Close(files)
+			CloseFiles(files)
 			return nil, err
 		}
 

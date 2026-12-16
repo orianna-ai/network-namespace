@@ -22,8 +22,8 @@ const (
 	sizeofInetDiagMsg = 72
 )
 
-// Socket is a listening TCP socket.
-type Socket struct {
+// Listener is a listening TCP socket.
+type Listener struct {
 	// Address is the address the socket listens on.
 	Address netip.Addr
 
@@ -34,7 +34,7 @@ type Socket struct {
 // Listeners lists the listening TCP sockets in the caller's network namespace. It asks the kernel's
 // socket diagnostics for listening sockets only, which, unlike reading /proc/net/tcp, doesn't walk
 // the kernel's table of every connection. A host without IPv6 has only IPv4 sockets.
-func Listeners() ([]Socket, error) {
+func Listeners() ([]Listener, error) {
 	fd, err := unix.Socket(
 		unix.AF_NETLINK,
 		unix.SOCK_DGRAM|unix.SOCK_CLOEXEC,
@@ -45,7 +45,7 @@ func Listeners() ([]Socket, error) {
 	}
 	defer unix.Close(fd)
 
-	var sockets []Socket
+	var sockets []Listener
 
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
 		found, err := dump(fd, family)
@@ -66,7 +66,7 @@ func Listeners() ([]Socket, error) {
 
 // dump lists the listening TCP sockets of `family`. It sends the kernel a netlink header, then an
 // inet_diag_req_v2 asking for TCP sockets in the listen state.
-func dump(fd int, family uint8) ([]Socket, error) {
+func dump(fd int, family uint8) ([]Listener, error) {
 	request := make([]byte, unix.SizeofNlMsghdr+sizeofInetDiagReqV2)
 	binary.NativeEndian.PutUint32(request[0:], uint32(len(request)))
 	binary.NativeEndian.PutUint16(request[4:], unix.SOCK_DIAG_BY_FAMILY)
@@ -80,7 +80,7 @@ func dump(fd int, family uint8) ([]Socket, error) {
 		return nil, err
 	}
 
-	var sockets []Socket
+	var sockets []Listener
 
 	buffer := make([]byte, 64<<10)
 
@@ -120,9 +120,9 @@ func dump(fd int, family uint8) ([]Socket, error) {
 }
 
 // parse reads the address and port of an inet_diag_msg.
-func parse(msg []byte) (Socket, error) {
+func parse(msg []byte) (Listener, error) {
 	if len(msg) < sizeofInetDiagMsg {
-		return Socket{}, fmt.Errorf("short inet_diag_msg: %d bytes", len(msg))
+		return Listener{}, fmt.Errorf("short inet_diag_msg: %d bytes", len(msg))
 	}
 
 	port := binary.BigEndian.Uint16(msg[4:])
@@ -134,11 +134,11 @@ func parse(msg []byte) (Socket, error) {
 		address = netip.AddrFrom16([16]byte(msg[8:24])).Unmap()
 	}
 
-	return Socket{Address: address, Port: port}, nil
+	return Listener{Address: address, Port: port}, nil
 }
 
 // Ports returns the sorted, distinct ports of sockets.
-func Ports(sockets []Socket) []uint16 {
+func Ports(sockets []Listener) []uint16 {
 	ports := make([]uint16, 0, len(sockets))
 	for _, socket := range sockets {
 		ports = append(ports, socket.Port)

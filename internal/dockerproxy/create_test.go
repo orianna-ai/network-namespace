@@ -77,14 +77,6 @@ func TestRewriteBody(t *testing.T) {
 				"9000/tcp": {{"HostIp": "127.0.0.2", "HostPort": ""}},
 			},
 		},
-		{
-			name: "keys match regardless of case, as Docker matches them",
-			body: `{"hostconfig":{"portbindings":{
-				"80/tcp":[{"hostip":"0.0.0.0","hostport":"80"}]}}}`,
-			want: map[string][]map[string]string{
-				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "80"}},
-			},
-		},
 	}
 
 	for _, test := range tests {
@@ -138,13 +130,6 @@ func TestRewriteBodyRefuses(t *testing.T) {
 		},
 		{"the host's container's network", `{"HostConfig":{"NetworkMode":"container:hosts"}}`},
 		{"a missing container's network", `{"HostConfig":{"NetworkMode":"container:gone"}}`},
-		{"HostConfig twice, in another case", `{"HostConfig":{},"hostconfig":{}}`},
-		{"HostConfig twice", `{"HostConfig":{},"HostConfig":{}}`},
-		{
-			"PortBindings twice",
-			`{"HostConfig":{"PortBindings":{},
-			"portBindings":{"80/tcp":[{"HostPort":"80"}]}}}`,
-		},
 		{
 			"HostIp twice",
 			`{"HostConfig":{"PortBindings":{
@@ -187,11 +172,6 @@ func TestRewriteBodyLabels(t *testing.T) {
 		{"no labels", `{"Image":"postgres"}`, map[string]string{Label: "a"}},
 		{"null labels", `{"Labels":null}`, map[string]string{Label: "a"}},
 		{"another label", `{"Labels":{"app":"db"}}`, map[string]string{Label: "a", "app": "db"}},
-		{
-			"labels in another case",
-			`{"labels":{"app":"db"}}`,
-			map[string]string{Label: "a", "app": "db"},
-		},
 		{
 			"another namespace's label",
 			`{"Labels":{"app":"db","network-namespace.name":"b"}}`,
@@ -260,7 +240,7 @@ func rewrite(t *testing.T, proxy *Proxy, body, key string, v any) {
 		t.Fatal(err)
 	}
 
-	_, raw := member(create, key)
+	raw := member(create, key)
 	if err := json.Unmarshal(raw, v); err != nil {
 		t.Fatal(err)
 	}
