@@ -102,10 +102,10 @@ func (c *Client) WaitListening(ctx context.Context, ports []uint16) error {
 func (c *Client) waitError(ctx context.Context, err error, asked bool, waiting []uint16) error {
 	switch {
 	case ctx.Err() != nil:
-		return fmt.Errorf("%s isn't listening on %s: %w", c.name, portList(waiting),
+		return fmt.Errorf("%s isn't listening on TCP %s: %w", c.name, portList(waiting),
 			context.Cause(ctx))
 	case asked && errors.Is(err, ErrNotRunning):
-		return fmt.Errorf("%s ended while waiting for %s: %w", c.name, portList(waiting),
+		return fmt.Errorf("%s ended while waiting for TCP %s: %w", c.name, portList(waiting),
 			ErrNotRunning)
 	default:
 		return err

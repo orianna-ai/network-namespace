@@ -24,8 +24,8 @@ for arg in sys.argv[1:]:
 time.sleep(300)
 `
 
-// TestWait checks that wait returns 0 once every port it's given listens over TCP, and otherwise
-// exits 125, saying why.
+// TestWait checks that wait exits 0 once every port it's given listens over TCP, 1 if its timeout
+// passes first, naming the ports that don't, and 125 if its flags are wrong.
 func TestWait(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3")
@@ -40,51 +40,64 @@ func TestWait(t *testing.T) {
 		{
 			name:    "a port that listens later",
 			sockets: []string{"tcp:3000"},
-			args:    []string{"--port", "3000"},
+			args:    []string{"--listening-tcp-port", "3000"},
 		},
 		{
 			name:    "two ports, one given twice",
 			sockets: []string{"tcp:3000", "tcp:4000"},
-			args:    []string{"--port", "4000", "--port", "3000", "--port", "4000"},
+			args: []string{
+				"--listening-tcp-port", "4000",
+				"--listening-tcp-port", "3000",
+				"--listening-tcp-port", "4000",
+			},
 		},
 		{
 			name:   "a port that never listens",
-			args:   []string{"--port", "3000", "--timeout", "500ms"},
-			code:   125,
-			stderr: "isn't listening on port 3000: timed out after 500ms",
+			args:   []string{"--listening-tcp-port", "3000", "--timeout", "500ms"},
+			code:   1,
+			stderr: "isn't listening on TCP port 3000: timed out after 500ms",
 		},
 		{
 			name:    "some of the ports",
 			sockets: []string{"tcp:3000"},
 			args: []string{
-				"--port", "3000", "--port", "4000", "--port", "5000", "--timeout", "2s",
+				"--listening-tcp-port", "3000",
+				"--listening-tcp-port", "4000",
+				"--listening-tcp-port", "5000",
+				"--timeout", "2s",
 			},
-			code:   125,
-			stderr: "isn't listening on ports 4000, 5000: timed out after 2s",
+			code:   1,
+			stderr: "isn't listening on TCP ports 4000, 5000: timed out after 2s",
 		},
 		{
 			name:    "a UDP port",
 			sockets: []string{"udp:3000"},
-			args:    []string{"--port", "3000", "--timeout", "2s"},
-			code:    125,
-			stderr:  "isn't listening on port 3000",
+			args:    []string{"--listening-tcp-port", "3000", "--timeout", "2s"},
+			code:    1,
+			stderr:  "isn't listening on TCP port 3000",
 		},
-		{name: "no port", code: 125, stderr: "give a port to wait for"},
+		{name: "no condition", code: 125, stderr: "give a condition to wait for"},
+		{
+			name:   "the old --port flag",
+			args:   []string{"--port", "3000"},
+			code:   125,
+			stderr: "unknown flag: --port",
+		},
 		{
 			name:   "port 0",
-			args:   []string{"--port", "0"},
+			args:   []string{"--listening-tcp-port", "0"},
 			code:   125,
-			stderr: `--port "0" isn't a port`,
+			stderr: `--listening-tcp-port "0" isn't a port`,
 		},
 		{
 			name:   "a port too large",
-			args:   []string{"--port", "65536"},
+			args:   []string{"--listening-tcp-port", "65536"},
 			code:   125,
-			stderr: `--port "65536" isn't a port`,
+			stderr: `--listening-tcp-port "65536" isn't a port`,
 		},
 		{
 			name:   "a timeout of 0",
-			args:   []string{"--port", "3000", "--timeout", "0s"},
+			args:   []string{"--listening-tcp-port", "3000", "--timeout", "0s"},
 			code:   125,
 			stderr: "--timeout 0s isn't positive",
 		},
@@ -122,7 +135,7 @@ func TestWaitNotRunning(t *testing.T) {
 		stderr string
 	}{
 		{"a namespace that isn't running", false, "missing: no namespace of that name is running"},
-		{"a namespace deleted while waiting", true, "ended while waiting for port 3000"},
+		{"a namespace deleted while waiting", true, "ended while waiting for TCP port 3000"},
 	}
 
 	for _, test := range tests {
@@ -136,7 +149,7 @@ func TestWaitNotRunning(t *testing.T) {
 
 			start := time.Now()
 
-			_, stderr, code := c.runWithStderr("wait", "missing", "--port", "3000",
+			_, stderr, code := c.runWithStderr("wait", "missing", "--listening-tcp-port", "3000",
 				"--timeout", "1m")
 			if code != 125 || !strings.Contains(stderr, test.stderr) {
 				t.Errorf("wait exited %d with %q, want 125 and %q", code, stderr, test.stderr)

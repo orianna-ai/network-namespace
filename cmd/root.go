@@ -50,7 +50,7 @@ A typical session:
   network-namespace route web from-host --internal-port 3000
                                                         # reach its port 3000 from the host
   network-namespace exec web -- npm run dev &           # run a command inside, in the background
-  network-namespace wait web --port 3000                # wait until it listens on 3000
+  network-namespace wait web --listening-tcp-port 3000  # wait until it listens on 3000
   network-namespace get web                             # see its routes and host ports
   network-namespace delete web                          # stop everything in it
 
@@ -72,8 +72,8 @@ starting with "network-namespace: ".
 
 Exit status: exec exits with its command's status, or 128+N if signal N ended it. If the command
 doesn't start, exec exits 127 if it wasn't found and 126 if it couldn't be run. If exec itself
-fails, as when the namespace isn't running, it exits 125. The other commands exit 0, or 125 on an
-error.`,
+fails, as when the namespace isn't running, it exits 125. wait exits 1 if its timeout passes. The
+other commands exit 0, or 125 on an error.`,
 	SilenceErrors:     true,
 	SilenceUsage:      true,
 	Version:           api.Version(),

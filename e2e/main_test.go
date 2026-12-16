@@ -31,7 +31,7 @@ func waitListening(t *testing.T, c cli, name string, ports ...int) {
 	args = append(args, "wait", name, "--timeout", "10s")
 
 	for _, port := range ports {
-		args = append(args, "--port", strconv.Itoa(port))
+		args = append(args, "--listening-tcp-port", strconv.Itoa(port))
 	}
 
 	if _, stderr, code := c.runWithStderr(args...); code != 0 {
