@@ -15,6 +15,8 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
 
+// TestDelete checks that Delete returns once the namespace's API socket is gone, and removes its
+// folder unless a namespace of the same name has started in it meanwhile.
 func TestDelete(t *testing.T) {
 	tests := []struct {
 		name string

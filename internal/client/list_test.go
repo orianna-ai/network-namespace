@@ -10,11 +10,13 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-func TestListedJSON(t *testing.T) {
+// TestListEntryJSON checks that a list entry is the namespace as JSON, or its name and why it
+// couldn't be read.
+func TestListEntryJSON(t *testing.T) {
 	tests := []struct {
-		name   string
-		listed ListEntry
-		want   string
+		name  string
+		entry ListEntry
+		want  string
 	}{
 		{
 			"running",
@@ -30,7 +32,7 @@ func TestListedJSON(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := json.Marshal(test.listed)
+			got, err := json.Marshal(test.entry)
 			if err != nil || string(got) != test.want {
 				t.Errorf("json.Marshal = %s, %v; want %s", got, err, test.want)
 			}
