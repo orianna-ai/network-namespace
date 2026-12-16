@@ -86,7 +86,8 @@ type Daemon struct {
 	// spec is what the namespace should be.
 	spec api.NamespaceSpec
 
-	// routes are the spec's routes as they run, with the host ports inbound routes listen on.
+	// routes are the spec's routes as they run, with the host ports inbound routes listen on: one
+	// for each of spec's routes, in the same order.
 	routes []api.Route
 
 	// docker serves the Docker API inside, or is nil without a route to Docker.
@@ -274,10 +275,7 @@ func (d *Daemon) RemoveRoutes(filter api.Route) error {
 	spec.Routes = []api.Route{}
 
 	for i, route := range d.spec.Routes {
-		running := route
-		if i < len(d.routes) {
-			running = d.routes[i]
-		}
+		running := d.routes[i]
 
 		if !route.MatchesKey(filter) && !running.MatchesKey(filter) {
 			spec.Routes = append(spec.Routes, route)
