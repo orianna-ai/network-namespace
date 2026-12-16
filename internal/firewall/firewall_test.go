@@ -311,17 +311,33 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) *Policy {
 	var spec api.NamespaceSpec
 
 	for _, s := range routes {
-		route, err := api.ParseRoute(strings.Fields(s))
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		spec.AddRoute(route)
+		spec.AddRoute(parseRoute(t, s))
 	}
 
 	p.Routes = spec.Routes
 
 	return p
+}
+
+// parseRoute parses `s`, a route as route takes it: its kind, then each field as --name VALUE. It
+// fails the test if it can't.
+func parseRoute(t *testing.T, s string) api.Route {
+	t.Helper()
+
+	words := strings.Fields(s)
+
+	route, err := api.NewRoute(words[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 1; i+1 < len(words); i += 2 {
+		if err := route.Set(strings.TrimPrefix(words[i], "--"), words[i+1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return route
 }
 
 // addresses parses each of `s` as an IP address.

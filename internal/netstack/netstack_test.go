@@ -216,8 +216,8 @@ func read(conn net.Conn, deadline time.Time) (string, error) {
 
 		n, err := conn.Read(reply)
 
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() && time.Now().Before(deadline) {
+		netErr, ok := errors.AsType[net.Error](err)
+		if ok && netErr.Timeout() && time.Now().Before(deadline) {
 			continue
 		}
 

@@ -216,7 +216,7 @@ func (h *helper) serve() error {
 		if err != nil {
 			seqpacket.CloseFiles(passed)
 			passed, reply = nil, response{Error: err.Error()}
-			_ = errors.As(err, &reply.Errno)
+			reply.Errno, _ = errors.AsType[unix.Errno](err)
 		}
 
 		sendErr := seqpacket.Send(controlFD, reply, passed...)
@@ -353,4 +353,72 @@ func (h *helper) setFallback(enable bool) error {
 	}
 
 	return nil
+}
+
+// exec starts a command on the files it was passed: stdin, stdout, stderr and its exit socket, and
+// returns its pid. The exit socket stays open until reap writes the command's exit to it. The
+// helper reaps its commands itself, so it releases the process once it has the pid; signal finds
+// the command's process group by that pid.
+func (h *helper) exec(r request, files []*os.File) (int, error) {
+	defer seqpacket.CloseFiles(files[:3])
+
+	process, err := start(r, files[:3])
+	if err != nil {
+		files[3].Close()
+		return 0, err
+	}
+
+	pid := process.Pid
+
+	h.mu.Lock()
+	h.exits[pid] = files[3]
+	h.mu.Unlock()
+
+	_ = process.Release()
+
+	return pid, nil
+}
+
+// reap collects every exited child, as a subreaper must, and reports the exits of the commands it
+// ran. It holds mu while it reaps, so that signal can't send to a pid reaped since it looked.
+func (h *helper) reap() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	for {
+		var status unix.WaitStatus
+
+		pid, err := unix.Wait4(-1, &status, unix.WNOHANG, nil)
+		if err != nil || pid <= 0 {
+			return
+		}
+
+		file, ok := h.exits[pid]
+		if !ok {
+			continue
+		}
+
+		delete(h.exits, pid)
+
+		code := status.ExitStatus()
+		if status.Signaled() {
+			code = api.SignalExit(status.Signal())
+		}
+
+		_ = seqpacket.Send(int(file.Fd()), exit{Code: code})
+		file.Close()
+	}
+}
+
+// signal sends `sig` to the process group of `pid`, a command the helper ran, unless the command
+// has exited and its pid may have been reused.
+func (h *helper) signal(pid int, sig unix.Signal) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if _, ok := h.exits[pid]; !ok {
+		return fmt.Errorf("process %d has exited", pid)
+	}
+
+	return unix.Kill(-pid, sig)
 }

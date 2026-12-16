@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/dnsfilter"
 )
 
 // Policy is where a namespace's command may connect. The namespace has only IPv4, so every
@@ -70,9 +71,6 @@ type internetRoute struct {
 	// blocked are the ranges it doesn't reach.
 	blocked []netip.Prefix
 }
-
-// dnsPort is the port DNS queries go to.
-const dnsPort = 53
 
 // Target is where a connection a command inside opens to `destination` goes, or why it may not.
 //
@@ -131,18 +129,18 @@ func (p *Policy) resolver(destination netip.AddrPort) (netip.AddrPort, error) {
 	}
 
 	i := slices.IndexFunc(p.Resolvers, netip.Addr.IsLoopback)
-	if destination.Port() != dnsPort || i < 0 {
+	if destination.Port() != dnsfilter.Port || i < 0 {
 		return netip.AddrPort{}, fmt.Errorf("%s is no DNS resolver", destination)
 	}
 
-	return netip.AddrPortFrom(p.Resolvers[i], dnsPort), nil
+	return netip.AddrPortFrom(p.Resolvers[i], dnsfilter.Port), nil
 }
 
 // isResolver reports whether `destination` is port 53 of one of the host's DNS resolvers. They're
 // exempt from blocked_cidrs, as they're often in a blocked range, such as GCE's on 169.254.169.254
 // or a cluster's on a private address, and without them no name would resolve.
 func (p *Policy) isResolver(destination netip.AddrPort) bool {
-	return destination.Port() == dnsPort && slices.Contains(p.Resolvers, destination.Addr())
+	return destination.Port() == dnsfilter.Port && slices.Contains(p.Resolvers, destination.Addr())
 }
 
 // checkNotHost refuses `address` if it's the host's, or if IsHost can't tell.

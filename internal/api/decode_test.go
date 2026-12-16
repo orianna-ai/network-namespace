@@ -39,7 +39,11 @@ func TestDecodeRefuses(t *testing.T) {
 			reader: strings.NewReader(`{"routes": [], "bogus": 1}`),
 			want:   "unknown object member",
 		},
-		{name: "two objects", reader: strings.NewReader(`{"routes": []} {}`), want: "more after"},
+		{
+			name:   "two objects",
+			reader: strings.NewReader(`{"routes": []} {}`),
+			want:   "after top-level value",
+		},
 		{
 			name:   "a read error after the object",
 			reader: io.MultiReader(strings.NewReader("{}  "), iotest.ErrReader(errRead)),

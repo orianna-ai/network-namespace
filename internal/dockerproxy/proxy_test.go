@@ -7,12 +7,14 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -388,10 +390,8 @@ func TestCloseEndsConnections(t *testing.T) {
 				close(closed)
 			}()
 
-			var timeout net.Error
-
 			_, err = io.Copy(io.Discard, io.MultiReader(response.Body, reader))
-			if errors.As(err, &timeout) && timeout.Timeout() {
+			if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
 				t.Errorf("the connection didn't end: %v", err)
 			}
 
@@ -460,5 +460,591 @@ func TestLabelsVolumesAndNetworks(t *testing.T) {
 				t.Errorf("passed %q, want the create labelled", requests)
 			}
 		})
+	}
+}
+
+// TestBuildNetworkMode checks that a build on the host's network, or on another namespace's
+// container's network, is refused, wherever Docker would read its network mode from, and that
+// other builds reach the daemon with their body.
+func TestBuildNetworkMode(t *testing.T) {
+	const (
+		tar  = "application/x-tar"
+		form = "application/x-www-form-urlencoded"
+	)
+
+	tests := []struct {
+		name        string
+		query       string
+		contentType string
+		body        string
+		refused     bool
+	}{
+		{
+			name:        "the host's network",
+			query:       "networkmode=host",
+			contentType: tar,
+			body:        "tar",
+			refused:     true,
+		},
+		{
+			name:    "the host's network, second",
+			query:   "networkmode=default&networkmode=host",
+			refused: true,
+		},
+		{
+			name:        "the host's network, in a form body",
+			query:       "remote=git",
+			contentType: form,
+			body:        "networkmode=host",
+			refused:     true,
+		},
+		{
+			name:    "another namespace's container's network",
+			query:   "networkmode=container:theirs",
+			refused: true,
+		},
+		{
+			name:    "a missing container's network",
+			query:   "networkmode=container:gone",
+			refused: true,
+		},
+		{
+			name:        "the default network",
+			query:       "networkmode=default",
+			contentType: tar,
+			body:        "tar",
+		},
+		{name: "no network mode", contentType: tar, body: "tar"},
+		{name: "its own container's network", query: "networkmode=container:mine"},
+		{name: "a form body without a network mode", contentType: form, body: "remote=git"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, docker, _ := newProxy(t)
+			address := startProxy(t, proxy)
+
+			response, err := http.Post(
+				"http://"+address+"/v1.47/build?"+test.query,
+				test.contentType,
+				strings.NewReader(test.body),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			response.Body.Close()
+
+			want, status := []string{"POST /v1.47/build " + test.body}, http.StatusCreated
+			if test.refused {
+				want, status = nil, http.StatusBadRequest
+			}
+
+			if response.StatusCode != status {
+				t.Errorf("got %d, want %d", response.StatusCode, status)
+			}
+
+			if passed := docker.passed(); !slices.Equal(passed, want) {
+				t.Errorf("the daemon got %q, want %q", passed, want)
+			}
+		})
+	}
+}
+
+// TestRewriteCreateBody checks that published ports are pinned to the namespace's Docker address.
+func TestRewriteCreateBody(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want map[string][]map[string]string
+	}{
+		{
+			name: "wildcard, loopback and empty addresses move to the namespace's address",
+			body: `{"Image":"postgres","HostConfig":{"PortBindings":{
+				"5432/tcp":[{"HostIp":"","HostPort":"5432"}],
+				"6432/tcp":[{"HostIp":"0.0.0.0","HostPort":"6432"}],
+				"7432/tcp":[{"HostIp":"127.0.0.1","HostPort":"7432"}],
+				"8432/tcp":[{"HostIp":"::1","HostPort":"8432"}]}}}`,
+			want: map[string][]map[string]string{
+				"5432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "5432"}},
+				"6432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "6432"}},
+				"7432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "7432"}},
+				"8432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "8432"}},
+			},
+		},
+		{
+			name: "every loopback address moves, another namespace's too",
+			body: `{"HostConfig":{"PortBindings":{
+				"79/tcp":[{"HostIp":"127.0.0.3","HostPort":"79"}],
+				"80/tcp":[{"HostIp":"127.0.0.5","HostPort":"80"}],
+				"81/tcp":[{"HostIp":"::ffff:127.0.0.1","HostPort":"81"}],
+				"82/tcp":[{"HostIp":"0:0:0:0:0:0:0:0","HostPort":"82"}]}}}`,
+			want: map[string][]map[string]string{
+				"79/tcp": {{"HostIp": "127.0.0.2", "HostPort": "79"}},
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "80"}},
+				"81/tcp": {{"HostIp": "127.0.0.2", "HostPort": "81"}},
+				"82/tcp": {{"HostIp": "127.0.0.2", "HostPort": "82"}},
+			},
+		},
+		{
+			name: "the namespace's own address is kept",
+			body: `{"HostConfig":{"PortBindings":{
+				"80/tcp":[{"HostIp":"127.0.0.2","HostPort":"8080"}]}}}`,
+			want: map[string][]map[string]string{
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "8080"}},
+			},
+		},
+		{
+			name: "bindings that end up the same are published once",
+			body: `{"HostConfig":{"PortBindings":{
+				"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"80"},{"HostIp":"::","HostPort":"80"}],
+				"81/tcp":[{"HostIp":"127.0.0.1","HostPort":"81"},{"HostIp":"::1","HostPort":"81"}],
+				"82/tcp":[{"HostIp":"","HostPort":"82"},{"HostIp":"","HostPort":"83"}]}}}`,
+			want: map[string][]map[string]string{
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "80"}},
+				"81/tcp": {{"HostIp": "127.0.0.2", "HostPort": "81"}},
+				"82/tcp": {
+					{"HostIp": "127.0.0.2", "HostPort": "82"},
+					{"HostIp": "127.0.0.2", "HostPort": "83"},
+				},
+			},
+		},
+		{
+			name: "-P binds the image's and the request's exposed ports",
+			body: `{"Image":"nginx","ExposedPorts":{"9000/tcp":{}},
+				"HostConfig":{"PublishAllPorts":true}}`,
+			want: map[string][]map[string]string{
+				"80/tcp":   {{"HostIp": "127.0.0.2", "HostPort": ""}},
+				"9000/tcp": {{"HostIp": "127.0.0.2", "HostPort": ""}},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, _, _ := newProxy(t)
+
+			var got struct {
+				PortBindings    map[string][]map[string]string
+				PublishAllPorts bool
+			}
+			rewrite(t, proxy, test.body, "HostConfig", &got)
+
+			if !reflect.DeepEqual(got.PortBindings, test.want) {
+				t.Errorf("got %v, want %v", got.PortBindings, test.want)
+			}
+
+			if got.PublishAllPorts {
+				t.Error("PublishAllPorts is still on")
+			}
+		})
+	}
+}
+
+// TestRewriteCreateBodyRefuses checks that a create request that could reach past the namespace, or
+// that isn't a JSON object, is refused.
+func TestRewriteCreateBodyRefuses(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "a non-local address",
+			body: `{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"10.0.0.5","HostPort":"80"}]}}}`,
+		},
+		{
+			name: "a non-local IPv6 address",
+			body: `{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"2001:db8::1","HostPort":"80"}]}}}`,
+		},
+		{
+			name: "an address that doesn't parse",
+			body: `{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"localhost","HostPort":"80"}]}}}`,
+		},
+		{name: "the host's network", body: `{"HostConfig":{"NetworkMode":"host"}}`},
+		{
+			name: "another namespace's container's network",
+			body: `{"HostConfig":{"NetworkMode":"container:theirs"}}`,
+		},
+		{
+			name: "the host's container's network",
+			body: `{"HostConfig":{"NetworkMode":"container:hosts"}}`,
+		},
+		{
+			name: "a missing container's network",
+			body: `{"HostConfig":{"NetworkMode":"container:gone"}}`,
+		},
+		{name: "not an object", body: `[]`},
+		{name: "a HostConfig that isn't an object", body: `{"HostConfig":[]}`},
+		{name: "labels that aren't strings", body: `{"Labels":{"a":1}}`},
+		{name: "a NetworkMode that isn't a string", body: `{"HostConfig":{"NetworkMode":1}}`},
+		{
+			name: "VolumeOptions that aren't an object",
+			body: `{"HostConfig":{"Mounts":[{"Type":"volume","VolumeOptions":[]}]}}`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, _, _ := newProxy(t)
+
+			if rewritten, err := proxy.rewriteCreateBody([]byte(test.body)); err == nil {
+				t.Errorf("got %s, want an error", rewritten)
+			}
+		})
+	}
+}
+
+// TestRewriteCreateBodyAllowsOwnContainersNetwork checks that a container can join the network of
+// another container in the same namespace.
+func TestRewriteCreateBodyAllowsOwnContainersNetwork(t *testing.T) {
+	proxy, _, _ := newProxy(t)
+
+	if _, err := proxy.rewriteCreateBody(
+		[]byte(`{"HostConfig":{"NetworkMode":"container:mine"}}`),
+	); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestRewriteCreateBodyLabels checks that every container is labelled with its namespace, keeping
+// the request's other labels and overriding a label that names another namespace.
+func TestRewriteCreateBodyLabels(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want map[string]string
+	}{
+		{"no labels", `{"Image":"postgres"}`, map[string]string{Label: "a"}},
+		{"null labels", `{"Labels":null}`, map[string]string{Label: "a"}},
+		{"another label", `{"Labels":{"app":"db"}}`, map[string]string{Label: "a", "app": "db"}},
+		{
+			"another namespace's label",
+			`{"Labels":{"app":"db","network-namespace.name":"b"}}`,
+			map[string]string{Label: "a", "app": "db"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, _, _ := newProxy(t)
+
+			var got map[string]string
+			rewrite(t, proxy, test.body, "Labels", &got)
+
+			if !maps.Equal(got, test.want) {
+				t.Errorf("%s: labels %v, want %v", test.body, got, test.want)
+			}
+		})
+	}
+}
+
+// TestRewriteCreateBodyKeepsOtherFields checks that the rewrite changes only the ports and labels.
+func TestRewriteCreateBodyKeepsOtherFields(t *testing.T) {
+	body := `{"Image":"postgres","Env":["A=1"],"Unknown":{"x":[1,2]},
+		"HostConfig":{"Memory":5,"Future":true,
+		"PortBindings":{"5432/tcp":[{"HostIp":"","HostPort":"5432"}]}}}`
+
+	proxy, _, _ := newProxy(t)
+
+	rewritten, err := proxy.rewriteCreateBody([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got, want map[string]any
+	if err := json.Unmarshal(rewritten, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := json.Unmarshal([]byte(body), &want); err != nil {
+		t.Fatal(err)
+	}
+
+	want["Labels"] = map[string]any{Label: "a"}
+	want["HostConfig"].(map[string]any)["PortBindings"] = map[string]any{
+		"5432/tcp": []any{map[string]any{"HostIp": "127.0.0.2", "HostPort": "5432"}},
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// rewrite rewrites a create request's `body` with `proxy`, and decodes the result's `key` into
+// `v`.
+func rewrite(t *testing.T, proxy *Proxy, body, key string, v any) {
+	t.Helper()
+
+	rewritten, err := proxy.rewriteCreateBody([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var create map[string]json.RawMessage
+	if err := json.Unmarshal(rewritten, &create); err != nil {
+		t.Fatal(err)
+	}
+
+	raw := member(create, key)
+	if err := json.Unmarshal(raw, v); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRewriteCreateBodyLabelsVolumeMounts checks that a container's mounts of type volume label the
+// volumes they create, and that other mounts are left as they are.
+func TestRewriteCreateBodyLabelsVolumeMounts(t *testing.T) {
+	proxy, _, _ := newProxy(t)
+
+	body := `{"HostConfig":{"Mounts":[
+		{"Type":"volume","Source":"data","Target":"/data","VolumeOptions":{"Labels":{"x":"y"}}},
+		{"Type":"volume","Target":"/cache"},
+		{"Type":"bind","Source":"/src","Target":"/src"}]}}`
+
+	var host struct {
+		Mounts []struct {
+			Type          string
+			VolumeOptions *struct{ Labels map[string]string }
+		}
+	}
+
+	rewrite(t, proxy, body, "HostConfig", &host)
+
+	want := []map[string]string{{"x": "y", Label: "a"}, {Label: "a"}, nil}
+
+	for i, mount := range host.Mounts {
+		var got map[string]string
+		if mount.VolumeOptions != nil {
+			got = mount.VolumeOptions.Labels
+		}
+
+		if !maps.Equal(got, want[i]) {
+			t.Errorf("mount %d (%s): labels %v, want %v", i, mount.Type, got, want[i])
+		}
+	}
+}
+
+// TestNamedVolumes checks which binds of a container create request are named volumes.
+func TestNamedVolumes(t *testing.T) {
+	tests := []struct {
+		name  string
+		binds string
+		want  []string
+	}{
+		{name: "named", binds: `["pgdata:/var/lib/postgresql/data"]`, want: []string{"pgdata"}},
+		{name: "with-mode", binds: `["cache:/cache:ro"]`, want: []string{"cache"}},
+		{name: "host-paths", binds: `["/src:/src","./app:/app","~/x:/x"]`, want: nil},
+		{name: "none", binds: `null`, want: nil},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := `{"HostConfig":{"Binds":` + test.binds + `}}`
+			if got := namedVolumes([]byte(body)); !slices.Equal(got, test.want) {
+				t.Errorf("namedVolumes = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// TestCreateLabelsNamedVolumes checks that a container create that mounts a named volume creates
+// it labelled first, so that Docker doesn't create it unlabelled.
+func TestCreateLabelsNamedVolumes(t *testing.T) {
+	proxy, docker, _ := newProxy(t)
+	address := startProxy(t, proxy)
+
+	body := `{"Image":"postgres","HostConfig":{"Binds":["pgdata:/var/lib/postgresql/data"]}}`
+
+	response, err := http.Post("http://"+address+"/containers/create", "application/json",
+		strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response.Body.Close()
+
+	requests := docker.passed()
+	volume := `POST /volumes/create {"Labels":{"network-namespace.name":"a"},"Name":"pgdata"}`
+
+	if len(requests) != 2 || !strings.HasPrefix(requests[0], volume) ||
+		!strings.HasPrefix(requests[1], "POST /containers/create") {
+		t.Errorf("passed %q, want the volume created labelled, then the container", requests)
+	}
+}
+
+// TestDecodeMember checks that decodeMember decodes a key's value, leaves the value as it is if the
+// key is missing or null, and names the key when its value doesn't decode.
+func TestDecodeMember(t *testing.T) {
+	tests := []struct {
+		name    string
+		object  string
+		want    string
+		wantErr bool
+	}{
+		{name: "a value", object: `{"Mode":"bridge"}`, want: "bridge"},
+		{name: "a missing key", object: `{}`, want: "unchanged"},
+		{name: "null", object: `{"Mode":null}`, want: "unchanged"},
+		{name: "a value of another type", object: `{"Mode":1}`, want: "unchanged", wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var object map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(test.object), &object); err != nil {
+				t.Fatal(err)
+			}
+
+			got := "unchanged"
+
+			err := decodeMember(object, "Mode", &got)
+			if (err != nil) != test.wantErr || got != test.want {
+				t.Errorf("got %q, %v; want %q, error %t", got, err, test.want, test.wantErr)
+			}
+
+			if err != nil && !strings.Contains(err.Error(), "Mode") {
+				t.Errorf("error %q doesn't name the key", err)
+			}
+		})
+	}
+}
+
+// TestStartSyncs checks that a proxy forwards the TCP ports of the namespace's running containers
+// when it starts, and closes the forwards of containers that stopped.
+func TestStartSyncs(t *testing.T) {
+	proxy, _, outbound := newProxy(t)
+	outbound.ports[9000] = fakeForward{Port: 9000, Owner: "stopped"}
+	outbound.ports[8080] = fakeForward{Port: 8080, Owner: "mine"}
+
+	startProxy(t, proxy)
+
+	want := []fakeForward{
+		{Port: 8080, Target: netip.MustParseAddrPort("127.0.0.2:8080"), Owner: "mine"},
+	}
+	synced := func() bool { return slices.Equal(outbound.forwards(), want) }
+
+	if !eventually(synced, 5*time.Second) {
+		t.Errorf("got forwards %v, want %v", outbound.forwards(), want)
+	}
+}
+
+// TestRemove checks that Remove removes the namespace's containers with their anonymous volumes,
+// then its volumes, then its networks, asking the daemon only for the namespace's own.
+func TestRemove(t *testing.T) {
+	tests := []struct {
+		name string
+		list map[string]string
+		want []string
+	}{
+		{
+			name: "everything",
+			list: map[string]string{
+				"/containers/json": `[{"Id":"c1"},{"Id":"c2"}]`,
+				"/volumes":         `{"Volumes":[{"Name":"app_pgdata"}],"Warnings":null}`,
+				"/networks":        `[{"Id":"n1"}]`,
+			},
+			want: []string{
+				"/containers/c1 force=1&v=1",
+				"/containers/c2 force=1&v=1",
+				"/volumes/app_pgdata ",
+				"/networks/n1 ",
+			},
+		},
+		{
+			name: "nothing",
+			list: map[string]string{
+				"/containers/json": `[]`,
+				"/volumes":         `{"Volumes":null}`,
+				"/networks":        `[]`,
+			},
+			want: nil,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var (
+				mu      sync.Mutex
+				removed []string
+			)
+
+			docker := func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					mu.Lock()
+
+					removed = append(removed, r.URL.Path+" "+r.URL.RawQuery)
+					mu.Unlock()
+
+					w.WriteHeader(http.StatusNoContent)
+
+					return
+				}
+
+				if !strings.Contains(r.URL.Query().Get("filters"), Label+"=a") {
+					http.Error(w, "unfiltered list", http.StatusBadRequest)
+					return
+				}
+
+				_, _ = w.Write([]byte(test.list[r.URL.Path]))
+			}
+
+			server := httptest.NewServer(http.HandlerFunc(docker))
+			t.Cleanup(server.Close)
+
+			proxy, err := New("a", netip.Addr{}, "tcp://"+server.Listener.Addr().String(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			proxy.Remove()
+
+			if !slices.Equal(removed, test.want) {
+				t.Errorf("removed %q, want %q", removed, test.want)
+			}
+		})
+	}
+}
+
+// TestTunnelPassesOnlyUpgrades checks that a request on a connection whose upgrade the daemon
+// refused still goes through the proxy, rather than straight to the daemon.
+func TestTunnelPassesOnlyUpgrades(t *testing.T) {
+	proxy, docker, _ := newProxy(t)
+	address := startProxy(t, proxy)
+
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	create := `{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"10.0.0.5"}]}}}`
+	_, _ = fmt.Fprintf(conn,
+		"POST /containers/gone/attach HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\n"+
+			"Upgrade: tcp\r\nContent-Length: 0\r\n\r\n"+
+			"POST /containers/create HTTP/1.1\r\nHost: docker\r\n"+
+			"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+		len(create), create)
+
+	reader := bufio.NewReader(conn)
+	for _, want := range []int{http.StatusNotFound, http.StatusBadRequest} {
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+		response, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+
+		if response.StatusCode != want {
+			t.Errorf("got %d, want %d", response.StatusCode, want)
+		}
+	}
+
+	if passed := docker.passed(); len(passed) != 0 {
+		t.Errorf("the daemon got %q", passed)
 	}
 }
