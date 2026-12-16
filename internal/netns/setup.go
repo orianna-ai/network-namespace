@@ -13,7 +13,7 @@ import (
 
 // setupNetwork brings up loopback and a TAP device with a default route through the gateway, and
 // returns the TAP device for the daemon to serve.
-func setupNetwork(config helperConfig) (*os.File, error) {
+func setupNetwork(options Options) (*os.File, error) {
 	lo, err := netlink.LinkByName("lo")
 	if err != nil {
 		return nil, err
@@ -23,36 +23,36 @@ func setupNetwork(config helperConfig) (*os.File, error) {
 		return nil, fmt.Errorf("bring up lo: %w", err)
 	}
 
-	tap, err := openTap(config.TapName)
+	tap, err := openTap(tapName)
 	if err != nil {
 		return nil, err
 	}
 
-	link, err := netlink.LinkByName(config.TapName)
+	link, err := netlink.LinkByName(tapName)
 	if err != nil {
 		tap.Close()
 		return nil, err
 	}
 
 	steps := []func() error{
-		func() error { return netlink.LinkSetMTU(link, config.MTU) },
+		func() error { return netlink.LinkSetMTU(link, options.MTU) },
 		func() error {
 			return netlink.AddrAdd(link, &netlink.Addr{IPNet: &net.IPNet{
-				IP:   config.Address.Addr().AsSlice(),
-				Mask: net.CIDRMask(config.Address.Bits(), 32),
+				IP:   options.Address.Addr().AsSlice(),
+				Mask: net.CIDRMask(options.Address.Bits(), 32),
 			}})
 		},
 		func() error { return netlink.LinkSetUp(link) },
 		func() error {
 			return netlink.RouteAdd(
-				&netlink.Route{LinkIndex: link.Attrs().Index, Gw: config.Gateway.AsSlice()},
+				&netlink.Route{LinkIndex: link.Attrs().Index, Gw: options.Gateway.AsSlice()},
 			)
 		},
 	}
 	for _, step := range steps {
 		if err := step(); err != nil {
 			tap.Close()
-			return nil, fmt.Errorf("configure %s: %w", config.TapName, err)
+			return nil, fmt.Errorf("configure %s: %w", tapName, err)
 		}
 	}
 

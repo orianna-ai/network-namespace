@@ -142,7 +142,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 		return nil, fmt.Errorf("take the TAP device: %w", err)
 	}
 
-	d.stack, err = netstack.Start(tap, netstack.Config{
+	d.stack, err = netstack.Start(tap, netstack.Options{
 		Gateway:   netip.PrefixFrom(d.gateway, subnet.Bits()),
 		Addresses: []netip.Addr{d.localhost, d.dns},
 		MTU:       uint32(spec.MTU),

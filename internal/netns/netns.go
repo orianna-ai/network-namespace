@@ -26,28 +26,28 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
 
-// Options configure a namespace.
+// Options configure a namespace. The daemon passes them to the helper as JSON.
 type Options struct {
 	// Address is the namespace's address on its TAP device.
-	Address netip.Prefix
+	Address netip.Prefix `json:"address"`
 
 	// Gateway is the address the namespace routes through.
-	Gateway netip.Addr
+	Gateway netip.Addr `json:"gateway"`
 
 	// MTU is the TAP device's MTU.
-	MTU int
+	MTU int `json:"mtu"`
 
 	// LocalhostFallback is where connections to 127.0.0.1 inside go, while the fallback is on,
 	// when nothing inside listens on their port: an address on the gateway's side of the link.
-	LocalhostFallback netip.Addr
+	LocalhostFallback netip.Addr `json:"localhost_fallback"`
 
 	// Resolvers are the host's DNS resolvers on loopback addresses, which inside are the
 	// namespace's own.
-	Resolvers []netip.Addr
+	Resolvers []netip.Addr `json:"resolvers"`
 
 	// DNS is where DNS queries to Resolvers inside go: an address on the gateway's side of the
 	// link.
-	DNS netip.Addr
+	DNS netip.Addr `json:"dns"`
 }
 
 // dialTimeout is how long Dial waits for a connection inside.
@@ -70,15 +70,7 @@ type Namespace struct {
 
 // Start starts the helper in new namespaces, and waits until it has set up the network.
 func Start(options Options) (*Namespace, error) {
-	config, err := json.Marshal(helperConfig{
-		Address:   options.Address,
-		Gateway:   options.Gateway,
-		MTU:       options.MTU,
-		TapName:   "tap0",
-		Fallback:  options.LocalhostFallback,
-		Resolvers: options.Resolvers,
-		DNS:       options.DNS,
-	})
+	arg, err := json.Marshal(options)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +92,7 @@ func Start(options Options) (*Namespace, error) {
 	}
 
 	n := &Namespace{
-		helper: helperCommand(self, config, child),
+		helper: helperCommand(self, arg, child),
 		conn:   conn,
 		done:   make(chan struct{}),
 	}
@@ -118,12 +110,12 @@ func Start(options Options) (*Namespace, error) {
 	return n, nil
 }
 
-// helperCommand runs the helper, `self` with `config`, in new user, network, IPC and UTS
-// namespaces, with `child` as its first extra file. The user namespace maps only the caller's uid
-// and gid, and the helper gets SIGTERM, which ends the namespace, if the thread that starts it
-// exits.
-func helperCommand(self string, config []byte, child *os.File) *exec.Cmd {
-	helper := exec.Command(self, HelperCommand, string(config))
+// helperCommand runs the helper, `self` with `arg`, its options as JSON, in new user, network, IPC
+// and UTS namespaces, with `child` as its first extra file. The user namespace maps only the
+// caller's uid and gid, and the helper gets SIGTERM, which ends the namespace, if the thread that
+// starts it exits.
+func helperCommand(self string, arg []byte, child *os.File) *exec.Cmd {
+	helper := exec.Command(self, HelperCommand, string(arg))
 	helper.Stdout, helper.Stderr = os.Stderr, os.Stderr
 	helper.ExtraFiles = []*os.File{child}
 	helper.SysProcAttr = &syscall.SysProcAttr{
