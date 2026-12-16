@@ -22,7 +22,13 @@ as get prints it, and [] if none are running:
       "name": "web",
       "routes": [
         {
-          "to_internet": {}
+          "to_internet": {
+            "blocked_cidrs": [
+              "0.0.0.0/8",
+              "10.0.0.0/8",
+              ...
+            ]
+          }
         }
       ],
       "subnet": "192.168.127.0/24",

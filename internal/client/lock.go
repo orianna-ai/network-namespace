@@ -12,9 +12,9 @@ import (
 )
 
 // Lock takes the namespace's lock, waiting for it if it's taken, and returns the function that
-// lets it go. create holds it while it checks whether the namespace is running and starts it, and
-// delete while it removes the namespace's folder. A lock taken on a file delete removed meanwhile
-// is let go and taken again, on the new file.
+// lets it go. create and replace hold it while they check whether the namespace is running and
+// start it, and delete while it removes the namespace's folder. A lock taken on a file delete
+// removed meanwhile is let go and taken again, on the new file.
 func Lock(root, name string) (func(), error) {
 	for {
 		lock, err := namespaceLock(root, name)

@@ -261,7 +261,7 @@ func TestInboundRoutesClash(t *testing.T) {
 	}
 }
 
-// route parses `s` as route add takes it, and fails the test if it can't.
+// route parses `s` as route takes it, and fails the test if it can't.
 func route(t *testing.T, s string) Route {
 	t.Helper()
 

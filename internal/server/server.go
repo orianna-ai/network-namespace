@@ -1,8 +1,8 @@
 //go:build linux
 
-// Package server serves a running namespace's API on Unix sockets in its directory. Get, update and
-// delete are HTTP on api.sock; exec passes the caller's stdin, stdout and stderr over the packet
-// socket exec.sock.
+// Package server serves a running namespace's API on Unix sockets in its directory. Get, replace
+// (PUT), adding routes (PATCH), removing routes (DELETE /v1/namespace/routes) and delete are HTTP
+// on api.sock; exec passes the caller's stdin, stdout and stderr over the packet socket exec.sock.
 package server
 
 import (
@@ -33,7 +33,8 @@ const maxBody = 16 << 20
 var requestTimeout = 10 * time.Second
 
 // Serve serves `d`'s API for the namespace `name` in `root` until the returned function is called.
-// create holds the namespace's lock while the daemon starts, so nothing else serves it at once.
+// create and replace hold the namespace's lock while the daemon starts, so nothing else serves it
+// at once.
 func Serve(root, name string, d *daemon.Daemon) (func(), error) {
 	if err := os.MkdirAll(paths.NamespaceDir(root, name), 0o700); err != nil {
 		return nil, err
@@ -190,7 +191,7 @@ func updateNamespace(w http.ResponseWriter, r *http.Request, d *daemon.Daemon) {
 }
 
 // removeRoutes removes routes: DELETE removes the routes that match the route it's given, as
-// [api.Route.Matches] has it, and answers 404 if none does.
+// [api.Route.MatchesKey] has it, answers 404 if none does, and 422 if a setting it gives differs.
 func removeRoutes(d *daemon.Daemon) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
@@ -246,7 +247,7 @@ func replyError(w http.ResponseWriter, status int, err error) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 
-// replyDecodeError says why the request's spec couldn't be read: 413 if it's too large, and 400
+// replyDecodeError says why the request's body couldn't be read: 413 if it's too large, and 400
 // otherwise.
 func replyDecodeError(w http.ResponseWriter, err error) {
 	tooLarge, isTooLarge := errors.AsType[*http.MaxBytesError](err)
@@ -256,12 +257,12 @@ func replyDecodeError(w http.ResponseWriter, err error) {
 		replyError(
 			w,
 			http.StatusRequestEntityTooLarge,
-			fmt.Errorf("the spec is over %d bytes", tooLarge.Limit),
+			fmt.Errorf("the request body is over %d bytes", tooLarge.Limit),
 		)
 	case errors.Is(err, api.ErrEmpty):
-		replyError(w, http.StatusBadRequest, errors.New("the request has no spec"))
+		replyError(w, http.StatusBadRequest, errors.New("the request has no body"))
 	default:
-		replyError(w, http.StatusBadRequest, fmt.Errorf("the spec: %w", err))
+		replyError(w, http.StatusBadRequest, fmt.Errorf("the request body: %w", err))
 	}
 }
 

@@ -92,8 +92,8 @@ func List(ctx context.Context, root string) ([]Listed, error) {
 	return listed, nil
 }
 
-// removeStale removes the sockets of a namespace that isn't running, unless create is starting
-// it.
+// removeStale removes the sockets of a namespace that isn't running, unless create or replace is
+// starting it.
 func removeStale(ctx context.Context, root, name string) {
 	lock, err := namespaceLock(root, name)
 	if err != nil {
