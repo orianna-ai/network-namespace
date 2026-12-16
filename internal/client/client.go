@@ -1,4 +1,5 @@
-// Package client calls a running namespace's API, and lists the namespaces running.
+// Package client starts namespaces, calls a running namespace's API, and lists the namespaces
+// running.
 package client
 
 import (
