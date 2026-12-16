@@ -220,6 +220,8 @@ func (s *NamespaceSpec) AddRoute(route Route) {
 		return
 	}
 
+	route = route.withDefaultBlocks()
+
 	clashes := func(existing Route) bool { return existing.Clashes(route) }
 	if i := slices.IndexFunc(s.Routes, clashes); i >= 0 {
 		s.Routes[i] = route
@@ -227,6 +229,17 @@ func (s *NamespaceSpec) AddRoute(route Route) {
 	}
 
 	s.Routes = append(s.Routes, route)
+}
+
+// WithDefaultBlocks gives each route to the internet that names no blocked_cidrs
+// DefaultBlockedCIDRs, and leaves the others as they are.
+func (s NamespaceSpec) WithDefaultBlocks() NamespaceSpec {
+	s.Routes = slices.Clone(s.Routes)
+	for i, route := range s.Routes {
+		s.Routes[i] = route.withDefaultBlocks()
+	}
+
+	return s
 }
 
 // Docker is the spec's route to Docker, if any.

@@ -232,7 +232,7 @@ func TestResolvers(t *testing.T) {
 // the addresses 127.0.0.1, 198.51.99.2, 2600::2 and ::1, can't tell whether 198.51.99.9 is its,
 // and has the resolvers 169.254.20.10 and either 203.0.113.53 or, with `loopbackResolver`,
 // 127.0.0.53.
-func policy(t *testing.T, routes []string, loopbackResolver bool) Policy {
+func policy(t *testing.T, routes []string, loopbackResolver bool) *Policy {
 	t.Helper()
 
 	resolvers := addresses("169.254.20.10", "203.0.113.53")
@@ -242,7 +242,7 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) Policy {
 
 	host := addresses("127.0.0.1", "198.51.99.2", "2600::2", "::1")
 
-	p := Policy{
+	p := &Policy{
 		Gateway:   netip.MustParseAddr("192.168.127.1"),
 		Localhost: netip.MustParseAddr("192.168.127.3"),
 		DNS:       netip.MustParseAddr("192.168.127.4"),
@@ -256,14 +256,18 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) Policy {
 		},
 	}
 
+	var spec api.NamespaceSpec
+
 	for _, s := range routes {
 		route, err := api.ParseRoute(strings.Fields(s))
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		p.Routes = append(p.Routes, route)
+		spec.AddRoute(route)
 	}
+
+	p.Routes = spec.Routes
 
 	return p
 }
@@ -276,4 +280,55 @@ func addresses(s ...string) []netip.Addr {
 	}
 
 	return result
+}
+
+// TestDefaultBlockedCIDRs checks that a new route to the internet blocks the ranges that aren't on
+// the internet, that removing one, or giving an empty list, reaches it, and that the host's own
+// addresses and its resolvers are handled the same whatever is blocked.
+func TestDefaultBlockedCIDRs(t *testing.T) {
+	internet := func(blocked ...string) api.Route {
+		return api.Route{ToInternet: &api.ToInternet{BlockedCIDRs: append([]string{}, blocked...)}}
+	}
+
+	var spec api.NamespaceSpec
+
+	spec.AddRoute(api.Route{ToInternet: &api.ToInternet{}})
+	defaults := spec.Routes[0]
+	withoutTen := defaults.WithoutValues(internet("10.0.0.0/8"))
+
+	tests := []struct {
+		name        string
+		route       api.Route
+		destination string
+		want        string
+	}{
+		{"the metadata server", defaults, "169.254.169.254:80", ""},
+		{"a private address", defaults, "10.1.2.3:443", ""},
+		{"a private address in a NAT64 one", defaults, "[64:ff9b::a01:203]:443", ""},
+		{"a public address", defaults, "8.8.8.8:443", "8.8.8.8:443"},
+		{"a removed default", withoutTen, "10.1.2.3:443", "10.1.2.3:443"},
+		{"another default still blocked", withoutTen, "172.16.0.1:443", ""},
+		{"no blocks: private", internet(), "10.1.2.3:443", "10.1.2.3:443"},
+		{"no blocks: the metadata server", internet(), "169.254.169.254:80", "169.254.169.254:80"},
+		{"no blocks: public", internet(), "8.8.8.8:443", "8.8.8.8:443"},
+		{"no blocks: the host's own address", internet(), "198.51.99.2:443", ""},
+		{"a resolver in a blocked range, on 53", defaults, "169.254.20.10:53", "169.254.20.10:53"},
+		{"a resolver in a blocked range, on 80", defaults, "169.254.20.10:80", ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p := policy(t, nil, false)
+			p.Routes = []api.Route{test.route}
+
+			got := ""
+			if target, err := p.Target(netip.MustParseAddrPort(test.destination)); err == nil {
+				got = target.String()
+			}
+
+			if got != test.want {
+				t.Errorf("Target(%s) = %q, want %q", test.destination, got, test.want)
+			}
+		})
+	}
 }

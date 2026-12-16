@@ -14,8 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gofrs/flock"
-
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
 	"github.com/orianna-ai/network-namespace/internal/firewall"
@@ -94,9 +92,9 @@ type Daemon struct {
 	// dockerRoute is the route docker serves.
 	dockerRoute api.ToDocker
 
-	// ipLock reserves dockerRoute's external IP for this namespace, or is nil without a route to
-	// Docker.
-	ipLock *flock.Flock
+	// heldIP is the external IP the route to Docker uses, which the namespace holds, or nil
+	// without a route to Docker.
+	heldIP *heldIP
 
 	// fallback is whether the localhost fallback is on.
 	fallback bool
@@ -104,7 +102,7 @@ type Daemon struct {
 
 // Start starts the namespace `name` in `root` as `spec` describes.
 func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
-	spec = spec.WithDefaults().WithoutDuplicates()
+	spec = spec.WithDefaults().WithoutDuplicates().WithDefaultBlocks()
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}

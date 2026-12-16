@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -30,17 +29,17 @@ type Route struct {
 	ToDocker *ToDocker `json:"to_docker,omitempty"`
 }
 
-// DefaultExternalIP is the host address a from_host route listens on if it names none: only the
-// host, and other namespaces through their gateways, reach it.
-const DefaultExternalIP = "127.0.0.1"
+// DefaultFromHostExternalIP is the host address a from_host route listens on if it names none:
+// only the host, and other namespaces through their gateways, reach it.
+const DefaultFromHostExternalIP = "127.0.0.1"
 
 // Localhost is 127.0.0.1, the address of the host's localhost and of the namespace's own.
-var Localhost = netip.MustParseAddr(DefaultExternalIP)
+var Localhost = netip.MustParseAddr("127.0.0.1")
 
 // FromHost listens on a host port and carries each connection to a port inside.
 type FromHost struct {
-	// ExternalIP is the host address it listens on, DefaultExternalIP if empty. 0.0.0.0 or ::
-	// listens on every address, which the network can reach.
+	// ExternalIP is the host address it listens on, DefaultFromHostExternalIP if empty. 0.0.0.0
+	// or :: listens on every address, which the network can reach.
 	ExternalIP string `json:"external_ip,omitempty"`
 
 	// ExternalPort is the host port it listens on. If 0, it takes a free port, which status shows.
@@ -73,9 +72,9 @@ type ToInternet struct {
 	// ExternalPort is the only port they may reach, or every port if 0.
 	ExternalPort uint16 `json:"external_port,omitempty"`
 
-	// BlockedCIDRs are address ranges they may not reach even though they're on the internet, such
-	// as a Kubernetes cluster's service range. A bare IP is a range of one address.
-	BlockedCIDRs []string `json:"blocked_cidrs,omitempty"`
+	// BlockedCIDRs are address ranges they may not reach, a bare IP being a range of one address:
+	// exactly these, or DefaultBlockedCIDRs if a new route names none. An empty list blocks none.
+	BlockedCIDRs []string `json:"blocked_cidrs"`
 
 	// BlockedDomains are DNS names they may not resolve, each with every name under it: the
 	// namespace answers queries for them with NXDOMAIN.
@@ -120,12 +119,60 @@ func notInLabel(c rune) bool {
 	return (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_'
 }
 
-// Blocks reports whether the route keeps commands from reaching `address`.
-func (t ToInternet) Blocks(address netip.Addr) bool {
-	return slices.ContainsFunc(t.BlockedCIDRs, func(cidr string) bool {
-		prefix, err := ParseCIDR(cidr)
-		return err == nil && prefix.Contains(address.Unmap())
-	})
+// DefaultBlockedCIDRs are the ranges a new route to the internet blocks: addresses that aren't on
+// the internet, so that only a route to the host reaches the host and its networks.
+var DefaultBlockedCIDRs = []string{
+	"0.0.0.0/8",       // "this network"
+	"10.0.0.0/8",      // private (RFC 1918), such as a Kubernetes pod network
+	"100.64.0.0/10",   // carrier-grade NAT
+	"127.0.0.0/8",     // loopback
+	"169.254.0.0/16",  // link-local, including the cloud's metadata server
+	"172.16.0.0/12",   // private (RFC 1918)
+	"192.0.0.0/24",    // IETF protocol assignments
+	"192.0.2.0/24",    // documentation (TEST-NET-1)
+	"192.168.0.0/16",  // private (RFC 1918)
+	"198.18.0.0/15",   // benchmarking
+	"198.51.100.0/24", // documentation (TEST-NET-2)
+	"203.0.113.0/24",  // documentation (TEST-NET-3)
+	"224.0.0.0/4",     // multicast
+	"240.0.0.0/4",     // reserved, and broadcast
+	"::/128",          // unspecified
+	"::1/128",         // loopback
+	"100::/64",        // discard
+	"2001:db8::/32",   // documentation
+	"fc00::/7",        // unique local
+	"fe80::/10",       // link-local
+	"ff00::/8",        // multicast
+}
+
+// withDefaultBlocks is `r`, a route to the internet that's new to a namespace, blocking
+// DefaultBlockedCIDRs if it names no ranges. A route that names some, or an empty list, blocks
+// exactly those.
+func (r Route) withDefaultBlocks() Route {
+	if r.ToInternet == nil || r.ToInternet.BlockedCIDRs != nil {
+		return r
+	}
+
+	to := *r.ToInternet
+	to.BlockedCIDRs = union(DefaultBlockedCIDRs, nil)
+	r.ToInternet = &to
+
+	return r
+}
+
+// AlsoBlockingDefaults is `r`, if it's a route to the internet that names ranges, blocking
+// DefaultBlockedCIDRs as well, as route's --blocked-cidr flags add to them. JSON's blocked_cidrs
+// is the whole list.
+func (r Route) AlsoBlockingDefaults() Route {
+	if r.ToInternet == nil || len(r.ToInternet.BlockedCIDRs) == 0 {
+		return r
+	}
+
+	to := *r.ToInternet
+	to.BlockedCIDRs = union(DefaultBlockedCIDRs, to.BlockedCIDRs)
+	r.ToInternet = &to
+
+	return r
 }
 
 // ParseCIDR parses `cidr`, an address range as 10.0.0.0/8, or a bare IP as a range of one address.
@@ -173,7 +220,7 @@ type ToDocker struct {
 	DockerHost string `json:"docker_host,omitempty"`
 
 	// ExternalIP is the host loopback address containers publish their ports on. If empty, the
-	// namespace picks a free one, which status.routes shows.
+	// namespace picks a free one, which get's routes show.
 	ExternalIP string `json:"external_ip,omitempty"`
 }
 
@@ -335,20 +382,20 @@ func (r Route) Clashes(other Route) bool {
 		return false
 	}
 
-	ipA, ipB := r.FromHost.hostIP(), other.FromHost.hostIP()
+	ipA, ipB := r.FromHost.HostAddress().Addr(), other.FromHost.HostAddress().Addr()
 
 	return ipA == ipB || ipA.IsUnspecified() || ipB.IsUnspecified()
 }
 
-// hostIP is the host address the route listens on, with an IPv4-mapped IPv6 address as the IPv4
-// address it is, or the zero address if ExternalIP isn't one.
-func (f FromHost) hostIP() netip.Addr {
-	ip, err := netip.ParseAddr(cmp.Or(f.ExternalIP, DefaultExternalIP))
+// HostAddress is the host address and port the route listens on, with an IPv4-mapped IPv6 address
+// as the IPv4 address it is. Its address is the zero address if ExternalIP isn't one.
+func (f FromHost) HostAddress() netip.AddrPort {
+	ip, err := netip.ParseAddr(cmp.Or(f.ExternalIP, DefaultFromHostExternalIP))
 	if err != nil {
-		return netip.Addr{}
+		return netip.AddrPort{}
 	}
 
-	return ip.Unmap()
+	return netip.AddrPortFrom(ip.Unmap(), f.ExternalPort)
 }
 
 // ParseRoute parses a route as String writes it and route add takes it: its kind, as from-host,

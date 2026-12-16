@@ -3,7 +3,6 @@ module github.com/orianna-ai/network-namespace
 go 1.27.4
 
 require (
-	github.com/c-robinson/iplib/v2 v2.0.5
 	github.com/gofrs/flock v0.13.2
 	github.com/google/nftables v0.3.0
 	github.com/spf13/cobra v1.10.2
@@ -24,5 +23,4 @@ require (
 	golang.org/x/exp v0.0.0-20250711185948-6ae5c78190dc // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	lukechampine.com/uint128 v1.3.0 // indirect
 )

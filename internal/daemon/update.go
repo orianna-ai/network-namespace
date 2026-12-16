@@ -21,7 +21,7 @@ func (d *Daemon) Replace(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	return d.change(spec)
+	return d.change(spec.WithDefaultBlocks())
 }
 
 // Add adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does. `spec`'s other

@@ -114,7 +114,7 @@ func (p *Inbound) plan(routes []api.FromHost) *inboundPlan {
 	kept := map[netip.AddrPort]bool{}
 
 	for i, route := range routes {
-		route.ExternalIP = cmp.Or(route.ExternalIP, api.DefaultExternalIP)
+		route.ExternalIP = cmp.Or(route.ExternalIP, api.DefaultFromHostExternalIP)
 
 		existing := p.match(route, kept)
 		if existing == nil {
@@ -124,7 +124,7 @@ func (p *Inbound) plan(routes []api.FromHost) *inboundPlan {
 			continue
 		}
 
-		key := hostAddress(existing.route)
+		key := existing.route.HostAddress()
 		kept[key] = true
 		plan.retarget[key] = route.InternalPort
 		plan.listening[i] = existing.route
@@ -212,7 +212,7 @@ func (p *Inbound) commit(plan *inboundPlan, opened []*inboundPort) {
 	}
 
 	for _, o := range opened {
-		key := hostAddress(o.route)
+		key := o.route.HostAddress()
 		p.ports[key] = o
 
 		go serve(o.listener, o.handler(p.dialer(key)))
@@ -276,18 +276,11 @@ func onPort(ports map[netip.AddrPort]*inboundPort, port uint16) bool {
 	return false
 }
 
-// hostAddress is the host address and port `route` listens on.
-func hostAddress(route api.FromHost) netip.AddrPort {
-	address, _ := netip.ParseAddr(route.ExternalIP)
-
-	return netip.AddrPortFrom(address, route.ExternalPort)
-}
-
 // match finds the existing port `route` describes that isn't already kept: the one on its host
 // address and port, or with no host port, one on its address to the same port.
 func (p *Inbound) match(route api.FromHost, kept map[netip.AddrPort]bool) *inboundPort {
 	if route.ExternalPort != 0 {
-		key := hostAddress(route)
+		key := route.HostAddress()
 		if existing, ok := p.ports[key]; ok && !kept[key] {
 			return existing
 		}
@@ -296,7 +289,7 @@ func (p *Inbound) match(route api.FromHost, kept map[netip.AddrPort]bool) *inbou
 	}
 
 	for key, existing := range p.ports {
-		if !kept[key] && key.Addr() == hostAddress(route).Addr() &&
+		if !kept[key] && key.Addr() == route.HostAddress().Addr() &&
 			existing.route.InternalPort == route.InternalPort {
 			return existing
 		}
