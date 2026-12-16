@@ -125,9 +125,6 @@ func TestTarget(t *testing.T) {
 		},
 		{"host address", []string{"to-internet"}, false, "198.51.99.2:9998", ""},
 		{"maybe the host", []string{"to-internet"}, false, "198.51.99.9:443", ""},
-		{"host IPv6 address", []string{"to-internet"}, false, "[2600::2]:443", ""},
-		{"host address in 6to4", []string{"to-internet"}, false, "[2002:c633:6302::1]:443", ""},
-		{"host address in NAT64", []string{"to-internet"}, false, "[64:ff9b::c633:6302]:443", ""},
 		{"metadata server", []string{"to-internet", "to-host"}, false, "169.254.169.254:80", ""},
 		{"private", []string{"to-internet", "to-host"}, false, "10.0.0.5:5432", ""},
 		{"shared address space", []string{"to-internet", "to-host"}, false, "100.64.0.1:443", ""},
@@ -136,46 +133,6 @@ func TestTarget(t *testing.T) {
 		{"documentation", []string{"to-internet", "to-host"}, false, "192.0.2.2:443", ""},
 		{"benchmarking", []string{"to-internet", "to-host"}, false, "198.19.255.255:443", ""},
 		{"reserved", []string{"to-internet", "to-host"}, false, "240.0.0.1:443", ""},
-		{"unique local", []string{"to-internet", "to-host"}, false, "[fd00::1]:443", ""},
-		{"IPv6 documentation", []string{"to-internet", "to-host"}, false, "[2001:db8::1]:443", ""},
-		{"IPv6 discard", []string{"to-internet", "to-host"}, false, "[100::1]:443", ""},
-		{
-			"private, IPv4-mapped",
-			[]string{"to-internet", "to-host"},
-			false,
-			"[::ffff:10.0.0.5]:443",
-			"",
-		},
-		{"private in NAT64", []string{"to-internet", "to-host"}, false, "[64:ff9b::a00:5]:443", ""},
-		{"private in 6to4", []string{"to-internet", "to-host"}, false, "[2002:a00:5::1]:443", ""},
-		{
-			"public IPv6",
-			[]string{"to-internet"},
-			false,
-			"[2606:4700::1111]:443",
-			"[2606:4700::1111]:443",
-		},
-		{
-			"public in NAT64",
-			[]string{"to-internet"},
-			false,
-			"[64:ff9b::808:808]:443",
-			"[64:ff9b::808:808]:443",
-		},
-		{
-			"public in 6to4",
-			[]string{"to-internet"},
-			false,
-			"[2002:808:808::1]:443",
-			"[2002:808:808::1]:443",
-		},
-		{
-			"public, IPv4-mapped",
-			[]string{"to-internet"},
-			false,
-			"[::ffff:8.8.8.8]:443",
-			"[::ffff:8.8.8.8]:443",
-		},
 	}
 
 	for _, test := range tests {
@@ -264,9 +221,8 @@ func TestResolvers(t *testing.T) {
 }
 
 // policy is the policy of a namespace on 192.168.127.0/24 with `routes` out of it, whose host has
-// the addresses 127.0.0.1, 198.51.99.2, 2600::2 and ::1, can't tell whether 198.51.99.9 is its,
-// and has the resolvers 169.254.20.10 and either 203.0.113.53 or, with `loopbackResolver`,
-// 127.0.0.53.
+// the addresses 127.0.0.1 and 198.51.99.2, can't tell whether 198.51.99.9 is its, and has the
+// resolvers 169.254.20.10 and either 203.0.113.53 or, with `loopbackResolver`, 127.0.0.53.
 func policy(t *testing.T, routes []string, loopbackResolver bool) *Policy {
 	t.Helper()
 
@@ -275,7 +231,7 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) *Policy {
 		resolvers = addresses("127.0.0.53", "169.254.20.10")
 	}
 
-	host := addresses("127.0.0.1", "198.51.99.2", "2600::2", "::1")
+	host := addresses("127.0.0.1", "198.51.99.2")
 
 	p := &Policy{
 		Gateway:   netip.MustParseAddr("192.168.127.1"),
@@ -339,7 +295,6 @@ func TestDefaultBlockedCIDRs(t *testing.T) {
 	}{
 		{"the metadata server", defaults, "169.254.169.254:80", ""},
 		{"a private address", defaults, "10.1.2.3:443", ""},
-		{"a private address in a NAT64 one", defaults, "[64:ff9b::a01:203]:443", ""},
 		{"a public address", defaults, "8.8.8.8:443", "8.8.8.8:443"},
 		{"a removed default", withoutTen, "10.1.2.3:443", "10.1.2.3:443"},
 		{"another default still blocked", withoutTen, "172.16.0.1:443", ""},

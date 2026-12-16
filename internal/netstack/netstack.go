@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"gvisor.dev/gvisor/pkg/tcpip"
@@ -32,7 +33,7 @@ const (
 	// nicID is the stack's one NIC, the TAP device.
 	nicID = 1
 
-	// udpIdle is how long a UDP flow lasts with no packets either way.
+	// udpIdle is how long a UDP flow lasts with no datagrams either way.
 	udpIdle = time.Minute
 
 	// udpLifetime is how long a UDP flow lasts however busy it is. The namespace's next packet
@@ -209,60 +210,113 @@ func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 		return false
 	}
 
-	conn := gonet.NewUDPConn(&queue, endpoint)
-
-	go func() {
-		defer conn.Close()
-		defer upstream.Close()
-
-		expired := time.AfterFunc(udpLifetime, func() {
-			conn.Close()
-			upstream.Close()
-		})
-		defer expired.Stop()
-
-		done := make(chan struct{}, 2)
-
-		relay := func(dst, src net.Conn, answer func([]byte) []byte) {
-			buffer := make([]byte, 65535)
-
-			for {
-				_ = src.SetReadDeadline(time.Now().Add(udpIdle))
-
-				n, err := src.Read(buffer)
-				if err != nil {
-					break
-				}
-
-				out, to := buffer[:n], dst
-				if reply := answer(out); reply != nil {
-					out, to = reply, src
-				}
-
-				if _, err := to.Write(out); err != nil {
-					break
-				}
-			}
-
-			done <- struct{}{}
-		}
-		go relay(upstream, conn, s.answer(id.Local))
-		go relay(conn, upstream, func([]byte) []byte { return nil })
-
-		<-done
-	}()
+	go s.carryUDP(gonet.NewUDPConn(&queue, endpoint), upstream, id.Local)
 
 	return true
 }
 
-// answer is how the stack answers the namespace's datagrams to `destination` itself, as
-// Config.Answer says.
-func (s *Stack) answer(destination netip.AddrPort) func([]byte) []byte {
-	return func(datagram []byte) []byte {
-		if s.config.Answer == nil {
-			return nil
+// carryUDP carries the datagrams of a flow to `destination` between `inside`, the namespace's
+// end, and `upstream`, until it's idle or old. It relays the namespace's datagrams itself, and
+// answers those Config.Answer answers in place of forwarding them.
+func (s *Stack) carryUDP(inside, upstream net.Conn, destination netip.AddrPort) {
+	flow := newUDPFlow(inside, upstream, udpIdle)
+
+	expired := time.AfterFunc(udpLifetime, flow.close)
+	defer expired.Stop()
+
+	var answer func([]byte) []byte
+	if s.config.Answer != nil {
+		answer = func(datagram []byte) []byte { return s.config.Answer(destination, datagram) }
+	}
+
+	go flow.relayDatagrams(inside, upstream, nil)
+
+	flow.relayDatagrams(upstream, inside, answer)
+}
+
+// udpFlow is a UDP flow between the namespace and a destination, which ends once no datagram has
+// gone either way for its idle time.
+type udpFlow struct {
+	// inside is the namespace's end of the flow.
+	inside net.Conn
+
+	// upstream is the destination's end of the flow.
+	upstream net.Conn
+
+	// idle is how long the flow lasts with no datagrams either way.
+	idle time.Duration
+
+	// lastActive is when a datagram last went either way, in Unix nanoseconds.
+	lastActive atomic.Int64
+}
+
+// newUDPFlow is a flow between `inside` and `upstream` that ends once it's `idle` that long.
+func newUDPFlow(inside, upstream net.Conn, idle time.Duration) *udpFlow {
+	f := &udpFlow{inside: inside, upstream: upstream, idle: idle}
+	f.lastActive.Store(time.Now().UnixNano())
+
+	return f
+}
+
+// close ends the flow, which stops both relays.
+func (f *udpFlow) close() {
+	f.inside.Close()
+	f.upstream.Close()
+}
+
+// relayDatagrams copies datagrams from `src` to `dst` until the flow ends, and then ends it. If
+// `answer` is set and returns a reply to a datagram, the reply goes back to `src` in its place.
+func (f *udpFlow) relayDatagrams(dst, src net.Conn, answer func([]byte) []byte) {
+	defer f.close()
+
+	if err := src.SetReadDeadline(time.Now().Add(f.idle)); err != nil {
+		return
+	}
+
+	buffer := make([]byte, 65535)
+
+	for {
+		n, err := f.read(src, buffer)
+		if err != nil {
+			return
 		}
 
-		return s.config.Answer(destination, datagram)
+		out, to := buffer[:n], dst
+		if answer != nil {
+			if reply := answer(out); reply != nil {
+				out, to = reply, src
+			}
+		}
+
+		if _, err := to.Write(out); err != nil {
+			return
+		}
+	}
+}
+
+// read reads a datagram from `src`, waiting as long as the flow has carried a datagram either way
+// within its idle time. When `src`'s read deadline passes, it moves it on to the flow's idle time
+// after it was last active, rather than setting one for each datagram.
+func (f *udpFlow) read(src net.Conn, buffer []byte) (int, error) {
+	for {
+		n, err := src.Read(buffer)
+		if err == nil {
+			f.lastActive.Store(time.Now().UnixNano())
+			return n, nil
+		}
+
+		var netErr net.Error
+		if !errors.As(err, &netErr) || !netErr.Timeout() {
+			return 0, err
+		}
+
+		deadline := time.Unix(0, f.lastActive.Load()).Add(f.idle)
+		if !time.Now().Before(deadline) {
+			return 0, err
+		}
+
+		if err := src.SetReadDeadline(deadline); err != nil {
+			return 0, err
+		}
 	}
 }

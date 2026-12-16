@@ -98,7 +98,9 @@ Kinds and their fields:
       --docker-host is the daemon, written as DOCKER_HOST is: unix:///var/run/docker.sock or
       tcp://127.0.0.1:2375, route's own DOCKER_HOST by default, or unix:///var/run/docker.sock.
       Containers publish their ports on --external-ip, a loopback address other than 127.0.0.1,
-      a free one by default, which get shows. Those ports reach localhost inside.
+      a free one by default, which get shows. Those ports reach localhost inside. Removing the
+      route, or giving it another --docker-host, removes the containers, volumes and networks the
+      namespace created on its daemon.
 A GKE cluster's service range is public address space: block it with --blocked-cidr. The host's
 DNS resolvers stay reachable on port 53 whatever is blocked.
 
