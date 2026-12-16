@@ -70,13 +70,13 @@ func RunHelper(arg string) int {
 		return 125
 	}
 
-	tap, err := setUpNetwork(config)
+	tap, err := setupNetwork(config)
 	if err != nil {
 		slog.Error("set up the network", "err", err)
 		return 125
 	}
 
-	if err := setUpDNS(config.TapName, config.Resolvers, config.DNS); err != nil {
+	if err := setupDNS(config.TapName, config.Resolvers, config.DNS); err != nil {
 		slog.Warn("send DNS queries to the host's resolver", "err", err)
 	}
 
@@ -396,9 +396,9 @@ func (h *helper) setFallback(enable bool) error {
 	return nil
 }
 
-// setUpNetwork brings up loopback and a TAP device with a default route through the gateway, and
+// setupNetwork brings up loopback and a TAP device with a default route through the gateway, and
 // returns the TAP device for the daemon to serve.
-func setUpNetwork(config helperConfig) (*os.File, error) {
+func setupNetwork(config helperConfig) (*os.File, error) {
 	lo, err := netlink.LinkByName("lo")
 	if err != nil {
 		return nil, err
