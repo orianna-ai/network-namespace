@@ -102,6 +102,7 @@ the namespace: `create` does.
 - `--remove` removes the routes of the kind that have every field given: with no fields, every
   route of the kind. A `from-host` route whose host port was picked matches that port too. It's an
   error if no route matches.
+- Port flags take 1 to 65535: leave one out for any port, or a free one.
 - The subnet and MTU can't change: delete the namespace first.
 - Creates and routes of one name at once are safe: one create creates the namespace, and the
   routes are all added to it.

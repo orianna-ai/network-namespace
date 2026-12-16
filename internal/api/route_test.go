@@ -35,6 +35,9 @@ func TestParseRoute(t *testing.T) {
 		{"a field of another kind", "to-internet --internal-port 3000", ""},
 		{"a port that isn't one", "from-host --internal-port http", ""},
 		{"a port too big", "from-host --internal-port 65536", ""},
+		{"port 0 inside", "to-host --internal-port 0", ""},
+		{"port 0 on the host", "from-host --internal-port 3000 --external-port 0", ""},
+		{"port 0 on the internet", "to-internet --external-port=0", ""},
 		{"a flag without a value", "to-internet --external-port", ""},
 		{"a value without a flag", "to-internet 443", ""},
 	}
