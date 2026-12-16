@@ -1,5 +1,3 @@
-//go:build linux
-
 // Package dockerproxy gives a namespace its own view of a shared Docker daemon. It serves the
 // Docker API inside the namespace and passes requests through, except that:
 //
