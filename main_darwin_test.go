@@ -247,8 +247,9 @@ func TestShimStaysThroughShells(t *testing.T) {
 func TestProtectedProgramsRunWithoutShim(t *testing.T) {
 	needs(t, "python3")
 
-	if out, _ := exec.Command("csrutil", "status").Output(); !strings.Contains(string(out), "enabled") {
-		t.Skipf("System Integrity Protection is off: %s", out)
+	status, _ := exec.Command("csrutil", "status").Output()
+	if !strings.Contains(string(status), "enabled") {
+		t.Skipf("System Integrity Protection is off: %s", status)
 	}
 
 	c := newCLI(t)
