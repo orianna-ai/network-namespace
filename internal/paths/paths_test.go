@@ -1,28 +1,6 @@
 package paths
 
-import (
-	"strings"
-	"testing"
-)
-
-// TestCheckSocketLengths checks that socket paths are too long only when the namespaces' folder
-// makes them so, as every name hashes to the same length.
-func TestCheckSocketLengths(t *testing.T) {
-	tests := []struct {
-		name, root string
-		ok         bool
-	}{
-		{"a home folder", "/home/user/.network-namespace", true},
-		{"a long folder", "/" + strings.Repeat("d", 70), false},
-	}
-
-	for _, test := range tests {
-		err := CheckSocketLengths(Dir(test.root, "web"))
-		if (err == nil) != test.ok {
-			t.Errorf("%s: %v, want ok %v", test.name, err, test.ok)
-		}
-	}
-}
+import "testing"
 
 // TestDir checks that names that differ get files of their own, even when one name extends the
 // other.

@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
 // namespacesDir is where namespaces serve their APIs and write their logs.
@@ -22,6 +24,28 @@ var namespacesDir = func() string {
 }()
 
 var version = "dev"
+
+// maxSocketPath is the longest path a Unix socket can have on Linux, without its trailing NUL.
+const maxSocketPath = 107
+
+// checkSocketLengths reports whether namespaces' sockets in namespacesDir would be too long for
+// Unix sockets, which fail with "invalid argument" when they are. Every name hashes to a folder
+// of the same length, so one name's sockets stand for every name's.
+func checkSocketLengths() error {
+	dir := paths.Dir(namespacesDir, "")
+	for _, path := range []string{paths.APISocket(dir), paths.ExecSocket(dir)} {
+		if len(path) > maxSocketPath {
+			return fmt.Errorf(
+				"%s is %d bytes, and a Unix socket's path can be at most %d: use a shorter HOME",
+				path,
+				len(path),
+				maxSocketPath,
+			)
+		}
+	}
+
+	return nil
+}
 
 var rootCmd = &cobra.Command{
 	Use:   "network-namespace",
@@ -56,7 +80,10 @@ fails, as when the namespace isn't running, it exits 125. The other commands exi
 error.`,
 	SilenceErrors: true,
 	SilenceUsage:  true,
-	Version:       version,
+	PersistentPreRunE: func(*cobra.Command, []string) error {
+		return checkSocketLengths()
+	},
+	Version: version,
 }
 
 // exitError is the status exec exits with.
