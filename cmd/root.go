@@ -49,7 +49,8 @@ A typical session:
   network-namespace route web to-internet               # let it reach the internet
   network-namespace route web from-host --internal-port 3000
                                                         # reach its port 3000 from the host
-  network-namespace exec web -- npm run dev             # run a command inside
+  network-namespace exec web -- npm run dev &           # run a command inside, in the background
+  network-namespace wait web --port 3000                # wait until it listens on 3000
   network-namespace get web                             # see its routes and host ports
   network-namespace delete web                          # stop everything in it
 
@@ -65,8 +66,8 @@ host's files and processes as the same user.
 
 A NAME is up to 63 letters, digits, '.', '_' and '-', starting with a letter or digit.
 
-get and list print JSON on stdout. create, route and delete print nothing on success: run get to
-see what they did. exec's stdout and stderr are its command's. Errors go to stderr, each line
+get and list print JSON on stdout. create, route, wait and delete print nothing on success: run
+get to see what they did. exec's stdout and stderr are its command's. Errors go to stderr, each line
 starting with "network-namespace: ".
 
 Exit status: exec exits with its command's status, or 128+N if signal N ended it. If the command
