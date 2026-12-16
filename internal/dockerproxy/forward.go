@@ -69,11 +69,11 @@ func (p *Proxy) forwardContainer(id string) {
 
 		for _, binding := range bindings {
 			n, err := strconv.ParseUint(binding.HostPort, 10, 16)
-			if err != nil || binding.HostIP != p.Address.String() {
+			if err != nil || binding.HostIP != p.ExternalIP.String() {
 				continue
 			}
 
-			target := netip.AddrPortFrom(p.Address, uint16(n))
+			target := netip.AddrPortFrom(p.ExternalIP, uint16(n))
 			if _, err := p.Outbound.Add(uint16(n), target, inspect.ID); err != nil {
 				slog.Warn(
 					"forward a container's port",
