@@ -287,6 +287,13 @@ func TestAddRouteUpdatesSettings(t *testing.T) {
 			[]string{"to-internet --blocked-cidr 1.1.1.1/32 --blocked-cidr 10.0.0.0/8"},
 		},
 		{
+			"to-internet's blocked names merge",
+			[]string{"to-internet --blocked-domain b.test --blocked-cidr 1.1.1.1"},
+			"to-internet --blocked-domain a.test",
+			[]string{"to-internet --blocked-cidr 1.1.1.1/32 --blocked-domain a.test " +
+				"--blocked-domain b.test"},
+		},
+		{
 			"a block it has is added once",
 			[]string{"to-internet --blocked-cidr 1.1.1.1"},
 			"to-internet --blocked-cidr 1.1.1.1/32",

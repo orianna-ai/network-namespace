@@ -150,6 +150,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 		Addresses: []netip.Addr{d.localhost, d.dns},
 		MTU:       uint32(spec.MTU),
 		Dial:      d.dial,
+		Answer:    d.answer,
 	})
 	if err != nil {
 		ns.Close()

@@ -54,6 +54,10 @@ type Config struct {
 	// Dial opens the connection the namespace opened to a destination, over "tcp" or "udp", or
 	// fails if it may not.
 	Dial func(network string, destination netip.AddrPort) (net.Conn, error)
+
+	// Answer answers a UDP datagram the namespace sends to a destination itself, in place of
+	// forwarding it, if it returns a reply. It may be nil.
+	Answer func(destination netip.AddrPort, datagram []byte) []byte
 }
 
 // Stack carries a namespace's outbound connections.
@@ -216,7 +220,7 @@ func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 
 		done := make(chan struct{}, 2)
 
-		relay := func(dst, src net.Conn) {
+		relay := func(dst, src net.Conn, answer func([]byte) []byte) {
 			buffer := make([]byte, 65535)
 
 			for {
@@ -227,20 +231,37 @@ func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 					break
 				}
 
-				if _, err := dst.Write(buffer[:n]); err != nil {
+				out, to := buffer[:n], dst
+				if reply := answer(out); reply != nil {
+					out, to = reply, src
+				}
+
+				if _, err := to.Write(out); err != nil {
 					break
 				}
 			}
 
 			done <- struct{}{}
 		}
-		go relay(upstream, conn)
-		go relay(conn, upstream)
+		go relay(upstream, conn, s.answer(id.Local))
+		go relay(conn, upstream, func([]byte) []byte { return nil })
 
 		<-done
 	}()
 
 	return true
+}
+
+// answer is how the stack answers the namespace's datagrams to `destination` itself, as
+// Config.Answer says.
+func (s *Stack) answer(destination netip.AddrPort) func([]byte) []byte {
+	return func(datagram []byte) []byte {
+		if s.config.Answer == nil {
+			return nil
+		}
+
+		return s.config.Answer(destination, datagram)
+	}
 }
 
 // Pipe copies between a and b until both directions finish, passing each half-close on.

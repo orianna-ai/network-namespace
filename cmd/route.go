@@ -41,6 +41,10 @@ var routeListFields = []routeField{
 		"refuse connections to this range, a `CIDR` or an IP, even though it's on the internet, " +
 			"e.g. a cluster's service range",
 	},
+	{
+		"blocked-domain",
+		"answer DNS queries for this `NAME`, and every name under it, with NXDOMAIN",
+	},
 }
 
 var (
@@ -69,9 +73,12 @@ Kinds and their fields:
       Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
       every address), and carry each connection to --internal-port inside. Without
       --external-port, it takes a free port, which get shows.
-  to-internet [--external-port PORT] [--blocked-cidr CIDR]...
+  to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--blocked-domain NAME]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
       resolvers, but not the --blocked-cidr ranges. The host's own addresses aren't public.
+      DNS queries over UDP for a --blocked-domain, or a name under it, get NXDOMAIN; a command
+      that uses an IP, its own resolver, DNS over TCP or HTTPS gets past that, so pair it with
+      --blocked-cidr where that matters.
       Blocks apply to commands exec runs, not to Docker containers, and a block on the route for
       every port doesn't cover a route for one port.
   to-host [--internal-port PORT [--external-port PORT]]
@@ -119,6 +126,7 @@ forwarded across restarts of the containers and of the daemon.`,
   network-namespace route web to-internet --blocked-cidr 34.118.224.0/20   # add a block
   network-namespace route web to-internet --blocked-cidr 34.118.224.0/20 --remove
                                                      # remove the block, keep the route
+  network-namespace route web to-internet --blocked-domain metadata.google.internal
   network-namespace route web to-host --internal-port 5432 --external-port 15432
   network-namespace route web to-host --internal-port 5432 --external-port 25432   # remap it
   network-namespace route web to-docker

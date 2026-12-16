@@ -244,3 +244,16 @@ func IsHost(address netip.Addr) (bool, error) {
 		func(route netlink.Route) bool { return route.Type == unix.RTN_LOCAL },
 	), nil
 }
+
+// BlockedDomains are the DNS names the routes to the internet block.
+func (p *Policy) BlockedDomains() []string {
+	var domains []string
+
+	for _, route := range p.Routes {
+		if route.ToInternet != nil {
+			domains = append(domains, route.ToInternet.BlockedDomains...)
+		}
+	}
+
+	return domains
+}
