@@ -2,6 +2,7 @@ package netns
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -27,21 +28,36 @@ const insideMark = 0x6e6e
 // side, unless something inside listens on the port. It keeps an nftables set of the ports
 // listening inside, which the NAT rule leaves alone.
 type fallback struct {
-	conn   *nftables.Conn
-	table  *nftables.Table
-	set    *nftables.Set
+	// conn is the nftables connection the fallback changes its table through.
+	conn *nftables.Conn
+
+	// table holds the fallback's NAT rules and set.
+	table *nftables.Table
+
+	// set holds the ports listening inside, which the NAT rule leaves alone.
+	set *nftables.Set
+
+	// inside are the ports in the set.
 	inside map[uint16]bool
 
-	done    chan struct{}
+	// keepLocalnet keeps the namespace routing loopback addresses after stop, for the DNS rules.
+	keepLocalnet bool
+
+	// done is closed to stop keeping the set.
+	done chan struct{}
+
+	// stopped is closed once the set is no longer kept.
 	stopped chan struct{}
 }
 
-// startFallback installs the fallback and keeps its set in step until stop.
-func startFallback(tapName string, target netip.Addr) (*fallback, error) {
-	f, err := setUpFallback(tapName, target)
+// startFallback installs the fallback `config` describes and keeps its set in step until stop.
+func startFallback(config helperConfig) (*fallback, error) {
+	f, err := setUpFallback(config.TapName, config.Fallback)
 	if err != nil {
 		return nil, err
 	}
+
+	f.keepLocalnet = len(config.Resolvers) > 0
 
 	if err := f.sync(); err != nil {
 		_ = f.remove()
@@ -61,20 +77,110 @@ func (f *fallback) stop() error {
 	return f.remove()
 }
 
+// remove removes the NAT rules, and stops routing loopback addresses unless DNS needs them.
 func (f *fallback) remove() error {
 	f.conn.DelTable(f.table)
 
-	return f.conn.Flush()
+	err := f.conn.Flush()
+	if f.keepLocalnet {
+		return err
+	}
+
+	return errors.Join(err, setRouteLocalnet(false))
+}
+
+// setRouteLocalnet lets packets from 127.0.0.1 leave through another interface, and their replies
+// come back, or stops them.
+func setRouteLocalnet(on bool) error {
+	const path = "/proc/sys/net/ipv4/conf/all/route_localnet"
+
+	value := "0"
+	if on {
+		value = "1"
+	}
+
+	if err := os.WriteFile(path, []byte(value), 0); err != nil {
+		return fmt.Errorf("route loopback addresses: %w", err)
+	}
+
+	return nil
+}
+
+// setUpDNS sends DNS queries over TCP and UDP to `resolvers`, the host's resolvers on loopback
+// addresses, out through `tapName` to `target`. Inside, those addresses are the namespace's own,
+// where nothing answers.
+func setUpDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
+	if len(resolvers) == 0 {
+		return nil
+	}
+
+	if err := setRouteLocalnet(true); err != nil {
+		return err
+	}
+
+	conn, err := nftables.New()
+	if err != nil {
+		return err
+	}
+
+	table := conn.AddTable(
+		&nftables.Table{Family: nftables.TableFamilyIPv4, Name: "network-namespace-dns"},
+	)
+
+	// Ahead of the fallback's chain, which would send queries to 127.0.0.1 to the host's
+	// localhost.
+	output := conn.AddChain(&nftables.Chain{
+		Name:     "output",
+		Table:    table,
+		Type:     nftables.ChainTypeNAT,
+		Hooknum:  nftables.ChainHookOutput,
+		Priority: nftables.ChainPriorityRef(*nftables.ChainPriorityNATDest - 1),
+	})
+
+	for _, resolver := range resolvers {
+		for _, protocol := range []byte{unix.IPPROTO_TCP, unix.IPPROTO_UDP} {
+			// ip daddr resolver meta l4proto protocol th dport 53 dnat to target
+			conn.AddRule(&nftables.Rule{Table: table, Chain: output, Exprs: []expr.Any{
+				&expr.Payload{
+					DestRegister: 1,
+					Base:         expr.PayloadBaseNetworkHeader,
+					Offset:       16,
+					Len:          4,
+				},
+				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: resolver.AsSlice()},
+				&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{protocol}},
+				&expr.Payload{
+					DestRegister: 1,
+					Base:         expr.PayloadBaseTransportHeader,
+					Offset:       2,
+					Len:          2,
+				},
+				&expr.Cmp{
+					Op:       expr.CmpOpEq,
+					Register: 1,
+					Data:     binary.BigEndian.AppendUint16(nil, 53),
+				},
+				&expr.Immediate{Register: 1, Data: target.AsSlice()},
+				&expr.NAT{Type: expr.NATTypeDestNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1},
+			}})
+		}
+	}
+
+	addMasquerade(conn, table, tapName)
+
+	if err := conn.Flush(); err != nil {
+		return fmt.Errorf("install the DNS rules: %w", err)
+	}
+
+	return nil
 }
 
 // setUpFallback lets connections to 127.0.0.1 leave through `tapName` and installs the NAT rules
 // that send them to `target`.
 func setUpFallback(tapName string, target netip.Addr) (*fallback, error) {
-	// A packet from 127.0.0.1 may not leave through another interface, nor its reply come back,
-	// unless the namespace routes loopback addresses.
-	const routeLocalnet = "/proc/sys/net/ipv4/conf/all/route_localnet"
-	if err := os.WriteFile(routeLocalnet, []byte("1"), 0); err != nil {
-		return nil, fmt.Errorf("route loopback addresses: %w", err)
+	if err := setRouteLocalnet(true); err != nil {
+		return nil, err
 	}
 
 	conn, err := nftables.New()
@@ -117,6 +223,25 @@ func setUpFallback(tapName string, target netip.Addr) (*fallback, error) {
 		&expr.NAT{Type: expr.NATTypeDestNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1},
 	}})
 
+	addMasquerade(conn, table, tapName)
+
+	if err := conn.Flush(); err != nil {
+		return nil, fmt.Errorf("install the NAT rules: %w", err)
+	}
+
+	return &fallback{
+		conn:    conn,
+		table:   table,
+		set:     set,
+		inside:  map[uint16]bool{},
+		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
+	}, nil
+}
+
+// addMasquerade gives packets from loopback addresses that leave through `tapName` the namespace's
+// address, so that their replies come back to it.
+func addMasquerade(conn *nftables.Conn, table *nftables.Table, tapName string) {
 	postrouting := conn.AddChain(&nftables.Chain{
 		Name:     "postrouting",
 		Table:    table,
@@ -140,19 +265,6 @@ func setUpFallback(tapName string, target netip.Addr) (*fallback, error) {
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{127, 0, 0, 0}},
 		&expr.Masq{},
 	}})
-
-	if err := conn.Flush(); err != nil {
-		return nil, fmt.Errorf("install the NAT rules: %w", err)
-	}
-
-	return &fallback{
-		conn:    conn,
-		table:   table,
-		set:     set,
-		inside:  map[uint16]bool{},
-		done:    make(chan struct{}),
-		stopped: make(chan struct{}),
-	}, nil
 }
 
 // ifname is an interface name as nftables compares it, padded to IFNAMSIZ.

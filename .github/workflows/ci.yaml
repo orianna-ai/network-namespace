@@ -26,8 +26,10 @@ jobs:
       # integration tests need, as the sandbox pods allow.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: sudo chmod 666 /dev/net/tun
+      # TestLoopbackResolver serves DNS on port 53 of a loopback address as the runner's user.
+      - run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
       - run: go build ./...
-      - run: go test -race ./...
+      - run: go test -race -v ./...
   pre-commit:
     permissions:
       contents: write

@@ -29,6 +29,10 @@ import (
 const (
 	nicID   = 1
 	udpIdle = time.Minute
+
+	// udpLifetime is how long a UDP flow lasts however busy it is. The namespace's next packet
+	// starts a new one, which the routes are checked against again.
+	udpLifetime = 10 * time.Minute
 )
 
 // Config describes the namespace side of the link.
@@ -190,6 +194,12 @@ func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 	go func() {
 		defer conn.Close()
 		defer upstream.Close()
+
+		expired := time.AfterFunc(udpLifetime, func() {
+			conn.Close()
+			upstream.Close()
+		})
+		defer expired.Stop()
 
 		done := make(chan struct{}, 2)
 

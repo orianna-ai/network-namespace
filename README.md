@@ -56,17 +56,21 @@ SIGQUIT on to it. The other commands exit 0, or 125 on an error.
 
 `INTERNAL_PORT` is a port inside the namespace. `EXTERNAL_PORT` and `EXTERNAL_IP` are on the host.
 
-- **`from_host`** listens on every address unless `EXTERNAL_IP` names one. A lone port is the same
-  port on both sides. `EXTERNAL_PORT` 0 takes a free port, which `status.routes` shows.
-- **`to_internet`** allows every port, or only `EXTERNAL_PORT`. Names resolve either way.
+- **`from_host`** listens on every address unless `EXTERNAL_IP` names one, so the network can reach
+  it unless `EXTERNAL_IP` is `127.0.0.1`. A lone port is the same port on both sides.
+  `EXTERNAL_PORT` 0 takes a free port, which `status.routes` shows.
+- **`to_internet`** allows every port, or only `EXTERNAL_PORT`. Names resolve either way, also when
+  the host's resolver is on a loopback address, as systemd-resolved's is. The host's own addresses
+  aren't on the internet: only `to_host` reaches the host.
 - **`to_host`** allows every port, or only `INTERNAL_PORT`, which reaches the host's
-  `EXTERNAL_PORT` (the same port by default). Inside, `127.0.0.1:PORT` reaches the host unless a
-  command inside listens on `PORT`, and the gateway address always does.
+  `EXTERNAL_PORT` (the same port by default). Inside, TCP to `127.0.0.1:PORT` reaches the host
+  unless a command inside listens on `PORT`, and TCP and UDP to the gateway address always do. That
+  includes other namespaces' `from_host` ports and ports Docker publishes on the host's localhost.
 - **`to_docker`** serves the Docker API inside, at `DOCKER_HOST`. See [Docker](#docker).
 
-Private and link-local addresses, such as the cloud's metadata server, are never reachable.
-Refused connections fail at once, and are logged to `~/.network-namespace/NAME.log`, once a minute
-for each destination.
+Private, link-local and other special-purpose addresses, such as the cloud's metadata server, are
+never reachable. Refused connections fail at once, and are logged to
+`~/.network-namespace/NAME.log`, once a minute for each destination.
 
 ### Changing routes
 
@@ -79,7 +83,7 @@ for each destination.
 - The subnet and MTU can't change: delete the namespace first.
 
 Inbound routes that stay keep their host ports and their connections. Outbound changes apply to new
-connections.
+connections: open ones keep working after their route is removed, UDP flows for up to 10 minutes.
 
 ```sh
 network-namespace configure web --overwrite --inbound 32001:3000  # only this route
@@ -128,12 +132,28 @@ inbound routes listen on, and `status.listening_ports` the ports commands inside
 
 `to_docker` serves the Docker API on `localhost:INTERNAL_PORT` inside (2375 by default) and sets
 `DOCKER_HOST` to it for commands `exec` starts. Requests pass through to the host's daemon at
-`external_address`. Ports containers publish on the host's wildcard or loopback addresses are
-published on `external_ip` instead, and reach `localhost` inside. So two namespaces with different
-`external_ip`s can each run a container on port 5432.
+`external_address`, except that:
+
+- Containers created inside are labelled `network-namespace.name=NAME`.
+- TCP ports they publish on a wildcard or loopback address, or with `-P`, are published on
+  `external_ip` instead, and reach `localhost` inside. So two namespaces with different
+  `external_ip`s can each run a container on port 5432. UDP ports are published on `external_ip`
+  but don't reach `localhost` inside.
+- Publishing on any other address, `--network host`, the network of a container created elsewhere,
+  and swarm services are refused.
+
+`external_ip` is a loopback address other than `127.0.0.1`, such as `127.0.0.2`, and each namespace
+needs its own. The ports of the namespace's running containers stay forwarded however the
+containers start, across changes to the route to Docker, and across restarts of the daemon. A port
+that can't be forwarded, because something inside already listens on it, is logged as a warning to
+`~/.network-namespace/NAME.log`.
 
 A namespace has at most one route to Docker. The containers run in the host's daemon, so the
 namespace's routes don't limit them.
+
+**`to_docker` gives commands inside full control of the host's Docker daemon, which is equivalent
+to root on the host.** A container can mount the host's files or run privileged. The namespace keeps
+containers' ports apart, but it isn't a security boundary between namespaces with routes to Docker.
 
 ## How it works
 
@@ -148,10 +168,18 @@ helper and every process in the namespace end with it.
   ordinary socket.
 - **Localhost.** With `to_host`, an nftables rule inside sends connections to `127.0.0.1` out
   through the TAP device when nothing inside listens on their port.
+- **DNS.** When the host's resolver is on a loopback address, which inside is the namespace's own,
+  an nftables rule inside sends DNS queries to it out through the TAP device, and the daemon carries
+  them on to the host's resolver.
 - **Inbound.** `from_host` routes listen on host ports and carry each connection to
   `localhost:INTERNAL_PORT` inside.
 - **Exec** passes the caller's stdin, stdout and stderr to the helper, which starts the command on
   them and passes back its exit status.
+
+Only the network is private. Commands inside see the host's filesystem as the same user, so Unix
+sockets and other filesystem IPC aren't isolated. They reach the host's Docker socket if the user is
+in the docker group, the systemd user bus, ssh-agent, and this tool's own API sockets, so they can
+run `network-namespace` too.
 
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside on the
 daemon's behalf and passes them back over a Unix socket.

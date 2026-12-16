@@ -16,8 +16,9 @@ type Spec struct {
 	Routes []Route `json:"routes"`
 
 	// Subnet is the IPv4 subnet of the link between the namespace and its gateway, 192.168.127.0/24
-	// if empty. The gateway takes its first host address, the namespace the second, and the
-	// localhost fallback the third.
+	// if empty. The gateway takes its first host address, the namespace the second, the
+	// localhost fallback the third, and the address DNS queries to a loopback resolver go to the
+	// fourth.
 	Subnet string `json:"subnet,omitempty"`
 
 	// MTU is the largest packet, in bytes, the link between the namespace and its gateway carries,
@@ -122,8 +123,15 @@ func (r Route) validate() error {
 		}
 
 	case r.ToDocker != nil:
-		if _, err := netip.ParseAddr(r.ToDocker.ExternalIP); err != nil {
-			return fmt.Errorf("docker external_ip: %w", err)
+		localhost := netip.AddrFrom4([4]byte{127, 0, 0, 1})
+
+		ip, err := netip.ParseAddr(r.ToDocker.ExternalIP)
+		if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == localhost {
+			return fmt.Errorf(
+				"docker external_ip %q isn't a loopback address other than 127.0.0.1, "+
+					"such as 127.0.0.2",
+				r.ToDocker.ExternalIP,
+			)
 		}
 	}
 
