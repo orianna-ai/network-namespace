@@ -8,12 +8,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
-	"github.com/vishvananda/netlink"
-	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
@@ -23,10 +22,6 @@ import (
 // listening on. The set it keeps is only a fast path: a connection to a port the command just
 // started listening on goes to the daemon, which finds the listener and carries it back in.
 const fallbackInterval = 250 * time.Millisecond
-
-// routeLocalnet is IPV4_DEVCONF_ROUTE_LOCALNET, the index of route_localnet in a device's IPv4
-// settings.
-const routeLocalnet = 26
 
 // insideMark marks the helper's own connections inside, which the NAT rule leaves alone.
 const insideMark = 0x6e6e
@@ -38,8 +33,8 @@ type fallback struct {
 	// conn is the nftables connection the fallback changes its table through.
 	conn *nftables.Conn
 
-	// tap names the TAP device the fallback's connections leave through.
-	tap string
+	// tapName names the TAP device the fallback's connections leave through.
+	tapName string
 
 	// table holds the fallback's NAT rules and set.
 	table *nftables.Table
@@ -47,8 +42,8 @@ type fallback struct {
 	// set holds the ports listening inside, which the NAT rule leaves alone.
 	set *nftables.Set
 
-	// inside are the ports in the set.
-	inside map[uint16]bool
+	// ports are the ports in the set.
+	ports map[uint16]bool
 
 	// keepLocalnet keeps the namespace routing loopback addresses after stop, for the DNS rules.
 	keepLocalnet bool
@@ -96,40 +91,7 @@ func (f *fallback) remove() error {
 		return err
 	}
 
-	return errors.Join(err, setRouteLocalnet(f.tap, false))
-}
-
-// setRouteLocalnet lets packets from 127.0.0.1 leave through the device `name`, and their replies
-// come back, or stops them. It sets the device's own route_localnet over netlink, because
-// /proc/sys is read-only in containers such as Kubernetes pods.
-func setRouteLocalnet(name string, on bool) error {
-	link, err := netlink.LinkByName(name)
-	if err != nil {
-		return fmt.Errorf("route loopback addresses: %w", err)
-	}
-
-	var value uint32
-	if on {
-		value = 1
-	}
-
-	request := nl.NewNetlinkRequest(unix.RTM_SETLINK, unix.NLM_F_ACK)
-
-	message := nl.NewIfInfomsg(unix.AF_UNSPEC)
-	message.Index = int32(link.Attrs().Index)
-	request.AddData(message)
-
-	spec := nl.NewRtAttr(unix.IFLA_AF_SPEC, nil)
-	spec.AddRtAttr(unix.AF_INET, nil).
-		AddRtAttr(unix.IFLA_INET_CONF, nil).
-		AddRtAttr(routeLocalnet, nl.Uint32Attr(value))
-	request.AddData(spec)
-
-	if _, err := request.Execute(unix.NETLINK_ROUTE, 0); err != nil {
-		return fmt.Errorf("route loopback addresses through %s: %w", name, err)
-	}
-
-	return nil
+	return errors.Join(err, setRouteLocalnet(f.tapName, false))
 }
 
 // setupFallback lets connections to 127.0.0.1 leave through `tapName` and installs the NAT rules
@@ -170,28 +132,14 @@ func setupFallback(tapName string, target netip.Addr) (*fallback, error) {
 	}
 
 	return &fallback{
-		tap:     tapName,
+		tapName: tapName,
 		conn:    conn,
 		table:   table,
 		set:     set,
-		inside:  map[uint16]bool{},
+		ports:   map[uint16]bool{},
 		done:    make(chan struct{}),
 		stopped: make(chan struct{}),
 	}, nil
-}
-
-// addMasquerade gives packets from loopback addresses that leave through `tapName` the namespace's
-// address, so that their replies come back to it.
-func addMasquerade(conn *nftables.Conn, table *nftables.Table, tapName string) {
-	postrouting := conn.AddChain(&nftables.Chain{
-		Name:     "postrouting",
-		Table:    table,
-		Type:     nftables.ChainTypeNAT,
-		Hooknum:  nftables.ChainHookPostrouting,
-		Priority: nftables.ChainPriorityNATSource,
-	})
-
-	conn.AddRule(masqueradeRule(table, postrouting, tapName))
 }
 
 // fallbackRule sends TCP connections to 127.0.0.1 whose port isn't in `set` to `target`, unless
@@ -222,35 +170,6 @@ func fallbackRule(
 	}}
 }
 
-// masqueradeRule gives packets from loopback addresses that leave through `tapName` the
-// namespace's address:
-//
-//	oifname tapName ip saddr 127.0.0.0/8 masquerade
-func masqueradeRule(table *nftables.Table, chain *nftables.Chain, tapName string) *nftables.Rule {
-	return &nftables.Rule{Table: table, Chain: chain, Exprs: []expr.Any{
-		&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(tapName)},
-		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4},
-		&expr.Bitwise{
-			SourceRegister: 1,
-			DestRegister:   1,
-			Len:            4,
-			Mask:           []byte{255, 0, 0, 0},
-			Xor:            []byte{0, 0, 0, 0},
-		},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{127, 0, 0, 0}},
-		&expr.Masq{},
-	}}
-}
-
-// ifname is an interface name as nftables compares it, padded to IFNAMSIZ.
-func ifname(name string) []byte {
-	b := make([]byte, unix.IFNAMSIZ)
-	copy(b, name)
-
-	return b
-}
-
 // sync puts the ports listening inside on 127.0.0.1 or a wildcard address in the set, and takes
 // out the ones that stopped.
 func (f *fallback) sync() error {
@@ -267,32 +186,19 @@ func (f *fallback) sync() error {
 		}
 	}
 
-	var added, removed []nftables.SetElement
-
-	for port := range listening {
-		if !f.inside[port] {
-			added = append(added, element(port))
-		}
-	}
-
-	for port := range f.inside {
-		if !listening[port] {
-			removed = append(removed, element(port))
-		}
-	}
-
+	added, removed := diff(f.ports, listening)
 	if len(added) == 0 && len(removed) == 0 {
 		return nil
 	}
 
 	if len(added) > 0 {
-		if err := f.conn.SetAddElements(f.set, added); err != nil {
+		if err := f.conn.SetAddElements(f.set, elements(added)); err != nil {
 			return err
 		}
 	}
 
 	if len(removed) > 0 {
-		if err := f.conn.SetDeleteElements(f.set, removed); err != nil {
+		if err := f.conn.SetDeleteElements(f.set, elements(removed)); err != nil {
 			return err
 		}
 	}
@@ -301,14 +207,40 @@ func (f *fallback) sync() error {
 		return err
 	}
 
-	f.inside = listening
+	f.ports = listening
 
 	return nil
 }
 
-// element is `port` as an element of the set.
-func element(port uint16) nftables.SetElement {
-	return nftables.SetElement{Key: binary.BigEndian.AppendUint16(nil, port)}
+// diff returns the ports in `new` that aren't in `old`, and those in `old` that aren't in `new`,
+// each sorted.
+func diff(old, new map[uint16]bool) (added, removed []uint16) {
+	for port := range new {
+		if !old[port] {
+			added = append(added, port)
+		}
+	}
+
+	for port := range old {
+		if !new[port] {
+			removed = append(removed, port)
+		}
+	}
+
+	slices.Sort(added)
+	slices.Sort(removed)
+
+	return added, removed
+}
+
+// elements are `ports` as elements of the set.
+func elements(ports []uint16) []nftables.SetElement {
+	result := make([]nftables.SetElement, 0, len(ports))
+	for _, port := range ports {
+		result = append(result, nftables.SetElement{Key: binary.BigEndian.AppendUint16(nil, port)})
+	}
+
+	return result
 }
 
 // run keeps the set in step with the ports listening inside, until stop.
