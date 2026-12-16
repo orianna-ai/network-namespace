@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package netstack gives a network namespace its outbound connections. The namespace routes
 // everything through a TAP device; gVisor's TCP/IP stack terminates each TCP connection and UDP
 // flow on the other side of it, and this package carries them on over ordinary sockets in the
