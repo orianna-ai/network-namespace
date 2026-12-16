@@ -9,6 +9,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
+// execCmd is the exec command.
 var execCmd = &cobra.Command{
 	Use:   "exec NAME [--] COMMAND [ARG...]",
 	Short: "Run a command in a network namespace",

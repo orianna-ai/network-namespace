@@ -11,11 +11,17 @@ import (
 )
 
 var (
-	createFile   string
+	// createFile is create's -f: a file of the namespace as JSON, or - for stdin.
+	createFile string
+
+	// createSubnet is create's --subnet.
 	createSubnet string
-	createMTU    int
+
+	// createMTU is create's --mtu.
+	createMTU int
 )
 
+// createCmd is the create command.
 var createCmd = &cobra.Command{
 	Use:   "create NAME [-f FILE] [--subnet SUBNET] [--mtu MTU]",
 	Short: "Create a network namespace",

@@ -40,19 +40,32 @@ import (
 // Label is the label on each container a namespace creates, set to the namespace's name.
 const Label = "network-namespace.name"
 
+// The paths of the Docker API calls the proxy checks or rewrites, with or without a version.
 var (
+	// createPath creates a container.
 	createPath = regexp.MustCompile(`^(/v[0-9.]+)?/containers/create$`)
-	buildPath  = regexp.MustCompile(`^(/v[0-9.]+)?/build$`)
-	startPath  = regexp.MustCompile(`^(/v[0-9.]+)?/containers/([^/]+)/start$`)
-	swarmPath  = regexp.MustCompile(
+
+	// buildPath builds an image.
+	buildPath = regexp.MustCompile(`^(/v[0-9.]+)?/build$`)
+
+	// startPath starts a container, whose ID or name it captures.
+	startPath = regexp.MustCompile(`^(/v[0-9.]+)?/containers/([^/]+)/start$`)
+
+	// swarmPath sets up swarm, or creates or updates a service.
+	swarmPath = regexp.MustCompile(
 		`^(/v[0-9.]+)?/(swarm/init|swarm/join|services/create|services/[^/]+/update)$`,
 	)
 )
 
 // Outbound carries ports inside the namespace to the host.
 type Outbound interface {
+	// Add carries `port` inside to `target` on the host, for the container `owner`.
 	Add(port uint16, target netip.AddrPort, owner string) (tcpproxy.OutboundPort, error)
+
+	// RemoveOwner closes the ports carried for the container `owner`.
 	RemoveOwner(owner string)
+
+	// List lists the ports carried.
 	List() []tcpproxy.OutboundPort
 }
 
@@ -103,6 +116,8 @@ func (p *Proxy) Start(listener net.Listener) {
 	}()
 }
 
+// handler serves the Docker API through `reverse`: it refuses swarm, rewrites container creates
+// and checks builds before they pass, and tunnels upgraded connections.
 func (p *Proxy) handler(reverse *httputil.ReverseProxy) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clean := path.Clean(r.URL.Path)
@@ -212,6 +227,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	pipe(client, buffered.Reader, upstream, reader)
 }
 
+// rewriteCreate rewrites the body of the container create request `r` with rewriteBody.
 func (p *Proxy) rewriteCreate(r *http.Request) error {
 	body, err := io.ReadAll(r.Body)
 	r.Body.Close()
@@ -611,6 +627,7 @@ func fold(key string) string {
 	return strings.Map(func(r rune) rune { return unicode.ToUpper(unicode.ToLower(r)) }, key)
 }
 
+// imagePorts are the ports `image` exposes, as "80/tcp", or none if it can't be inspected.
 func (p *Proxy) imagePorts(image string) []string {
 	var inspect struct {
 		Config struct{ ExposedPorts map[string]json.RawMessage }
@@ -831,6 +848,7 @@ func (p *Proxy) Close() {
 // a container's start forever.
 var upstreamClient = &http.Client{Timeout: 30 * time.Second}
 
+// get calls the Docker daemon's GET `path`, and decodes its JSON answer into `v`.
 func (p *Proxy) get(path string, v any) error {
 	request, err := http.NewRequestWithContext(
 		p.ctx,
@@ -877,6 +895,7 @@ func pipe(client net.Conn, clientReader io.Reader, upstream net.Conn, upstreamRe
 	<-done
 }
 
+// closeWrite closes `conn`'s writing side, if it's a TCP connection, so the other end reads EOF.
 func closeWrite(conn net.Conn) {
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		_ = tcp.CloseWrite()

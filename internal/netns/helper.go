@@ -276,6 +276,7 @@ func (h *helper) reap() {
 	}
 }
 
+// serve answers the daemon's requests until the daemon goes away, and returns why it stopped.
 func (h *helper) serve() error {
 	for {
 		var r request
@@ -302,6 +303,8 @@ func (h *helper) serve() error {
 	}
 }
 
+// handle carries out the request `r`, which passed `files`, and returns the files and response to
+// send back. Only an exec keeps the files passed.
 func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, error) {
 	if r.Op != opExec {
 		seqpacket.Close(files)
@@ -496,6 +499,7 @@ func setupNetwork(config helperConfig) (*os.File, error) {
 	return tap, nil
 }
 
+// openTap creates the TAP device `name` and returns it open.
 func openTap(name string) (*os.File, error) {
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {

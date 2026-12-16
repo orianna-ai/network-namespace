@@ -372,6 +372,7 @@ func (f *fallback) sync() error {
 	return nil
 }
 
+// element is `port` as an element of the set.
 func element(port uint16) nftables.SetElement {
 	return nftables.SetElement{Key: binary.BigEndian.AppendUint16(nil, port)}
 }
