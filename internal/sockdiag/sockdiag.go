@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package sockdiag lists the listening TCP sockets in the caller's network namespace, over the
 // kernel's sock_diag netlink interface.
 package sockdiag

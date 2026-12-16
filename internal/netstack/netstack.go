@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package netstack gives a network namespace its outbound connections. The namespace routes
 // everything through a TAP device; gVisor's TCP/IP stack terminates each TCP connection and UDP
 // flow on the other side of it, and this package carries them on over ordinary sockets in the
@@ -5,9 +7,7 @@
 package netstack
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -233,28 +233,4 @@ func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 	}()
 
 	return true
-}
-
-// Pipe copies between a and b until both directions finish, passing each half-close on.
-func Pipe(a, b net.Conn) {
-	done := make(chan struct{}, 2)
-
-	copyHalf := func(dst, src net.Conn) {
-		if _, err := io.Copy(dst, src); err != nil && !errors.Is(err, net.ErrClosed) {
-			slog.Debug("copy", "err", err)
-		}
-
-		if closer, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = closer.CloseWrite()
-		} else {
-			dst.Close()
-		}
-
-		done <- struct{}{}
-	}
-	go copyHalf(a, b)
-	go copyHalf(b, a)
-
-	<-done
-	<-done
 }

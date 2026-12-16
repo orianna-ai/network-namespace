@@ -1,13 +1,12 @@
+//go:build linux
+
 // Package server serves a running namespace's API on Unix sockets in its directory. Get, update and
 // delete are HTTP on api.sock; exec passes the caller's stdin, stdout and stderr over the packet
 // socket exec.sock.
 package server
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -19,15 +18,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/netns"
 	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
-	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
-
-// maxBody is the largest request body the API reads.
-const maxBody = 16 << 20
-
-// requestTimeout is how long a caller has to send its request once it connects: an HTTP request's
-// header, or an exec's request. One that sends nothing doesn't hold its connection forever.
-var requestTimeout = 10 * time.Second
 
 // Serve serves `d`'s API for the namespace `name` in `root` until the returned function is called.
 // create holds the namespace's lock while the daemon starts, so nothing else serves it at once.
@@ -66,46 +57,6 @@ func Serve(root, name string, d *daemon.Daemon) (func(), error) {
 	}, nil
 }
 
-// removeStale removes the sockets at `path` and `execPath` that a namespace that stopped left
-// behind, or reports that the namespace `name` is running.
-func removeStale(name, path, execPath string) error {
-	if conn, err := unixsocket.Dial(context.Background(), "unix", path); err == nil {
-		conn.Close()
-		return fmt.Errorf("a namespace called %s is already running", name)
-	}
-
-	_ = os.Remove(path)
-	_ = os.Remove(execPath)
-
-	return nil
-}
-
-// listen listens on a new Unix socket at `path`, and returns the socket as it is on disk. The
-// listener leaves the socket when it closes: Serve removes its sockets first, and only those it
-// made, so that a namespace started under the same name once they're gone keeps its own. exec.sock
-// goes before api.sock, as create starts a new daemon only once api.sock is gone.
-func listen(network, path string) (*net.UnixListener, os.FileInfo, error) {
-	listener, err := unixsocket.Listen(network, path)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	info, err := os.Stat(path)
-	if err != nil {
-		listener.Close()
-		return nil, nil, err
-	}
-
-	return listener, info, nil
-}
-
-// removeIfSame removes the file at `path` if it's still `info`.
-func removeIfSame(path string, info os.FileInfo) {
-	if current, err := os.Stat(path); err == nil && os.SameFile(current, info) {
-		_ = os.Remove(path)
-	}
-}
-
 // serveExecs serves each exec that connects to `listener`, until it closes.
 func serveExecs(listener *net.UnixListener, d *daemon.Daemon) {
 	for {
@@ -116,135 +67,6 @@ func serveExecs(listener *net.UnixListener, d *daemon.Daemon) {
 
 		go serveExec(conn, d)
 	}
-}
-
-// handler serves the HTTP API. Every error is JSON: {"error": "..."}.
-func handler(d *daemon.Daemon) http.Handler {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("/v1/namespace", func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			reply(w, d.Get())
-		case http.MethodPut, http.MethodPatch:
-			update(w, r, d)
-		case http.MethodDelete:
-			reply(w, struct{}{})
-
-			go d.Close()
-		default:
-			methodNotAllowed(w, r, "GET, PUT, PATCH, DELETE")
-		}
-	})
-
-	mux.HandleFunc("/v1/namespace/routes", handleRoutes(d))
-
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		replyError(w, http.StatusNotFound, fmt.Errorf("no %s in the API", r.URL.Path))
-	})
-
-	return mux
-}
-
-// update changes the namespace to the spec in the request: PUT replaces its routes with the
-// spec's, and PATCH adds the spec's routes to its own.
-func update(w http.ResponseWriter, r *http.Request, d *daemon.Daemon) {
-	var spec api.NamespaceSpec
-	if err := api.Decode(http.MaxBytesReader(w, r.Body, maxBody), &spec); err != nil {
-		replyDecodeError(w, err)
-		return
-	}
-
-	if err := d.Update(spec, r.Method == http.MethodPatch); err != nil {
-		replyError(w, http.StatusUnprocessableEntity, err)
-		return
-	}
-
-	reply(w, d.Get())
-}
-
-// handleRoutes removes routes: DELETE removes the routes that match the route it's given, as
-// [api.Route.Matches] has it, and answers 404 if none does.
-func handleRoutes(d *daemon.Daemon) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodDelete {
-			methodNotAllowed(w, r, "DELETE")
-			return
-		}
-
-		var filter api.Route
-		if err := api.Decode(http.MaxBytesReader(w, r.Body, maxBody), &filter); err != nil {
-			replyDecodeError(w, err)
-			return
-		}
-
-		if filter.Kind() == "" {
-			replyError(w, http.StatusUnprocessableEntity, errors.New("give one kind of route"))
-			return
-		}
-
-		err := d.RemoveRoutes(filter)
-		if errors.Is(err, daemon.ErrNoRoute) {
-			replyError(w, http.StatusNotFound, err)
-			return
-		}
-
-		if err != nil {
-			replyError(w, http.StatusUnprocessableEntity, err)
-			return
-		}
-
-		reply(w, d.Get())
-	}
-}
-
-// reply writes `v` as JSON.
-func reply(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-
-	data, err := json.Marshal(v)
-	if err != nil {
-		replyError(w, http.StatusInternalServerError, err)
-		return
-	}
-
-	_, _ = w.Write(append(data, '\n'))
-}
-
-// replyError writes `err` as JSON, {"error": "..."}, with `status`.
-func replyError(w http.ResponseWriter, status int, err error) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-}
-
-// replyDecodeError says why the request's spec couldn't be read: 413 if it's too large, and 400
-// otherwise.
-func replyDecodeError(w http.ResponseWriter, err error) {
-	var tooLarge *http.MaxBytesError
-
-	switch {
-	case errors.As(err, &tooLarge):
-		replyError(
-			w,
-			http.StatusRequestEntityTooLarge,
-			fmt.Errorf("the spec is over %d bytes", tooLarge.Limit),
-		)
-	case errors.Is(err, api.ErrEmpty):
-		replyError(w, http.StatusBadRequest, errors.New("the request has no spec"))
-	default:
-		replyError(w, http.StatusBadRequest, fmt.Errorf("the spec: %w", err))
-	}
-}
-
-// methodNotAllowed says `r`'s method isn't one of `allowed`.
-func methodNotAllowed(w http.ResponseWriter, r *http.Request, allowed string) {
-	w.Header().Set("Allow", allowed)
-	replyError(
-		w,
-		http.StatusMethodNotAllowed,
-		fmt.Errorf("%s %s isn't allowed: use %s", r.Method, r.URL.Path, allowed),
-	)
 }
 
 // serveExec runs the command one exec asks for, on the stdin, stdout and stderr it passes, and

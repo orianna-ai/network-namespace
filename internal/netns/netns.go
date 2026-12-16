@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package netns runs network namespaces. The calling process, the daemon, stays in its own
 // namespaces; a helper it starts as pid 1 of new ones sets up the network, runs commands, and opens
 // sockets inside for the daemon on request. A multithreaded Go process can't enter a user
