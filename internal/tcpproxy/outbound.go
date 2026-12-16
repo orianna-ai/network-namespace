@@ -3,7 +3,6 @@
 package tcpproxy
 
 import (
-	"cmp"
 	"fmt"
 	"net"
 	"net/netip"
@@ -12,17 +11,14 @@ import (
 	"sync"
 )
 
-// OutboundPort is a port inside the namespace that reaches a port on the host, such as a
+// outboundPort is a port inside the namespace that reaches a port on the host, such as a
 // container's port the Docker proxy carries in.
-type OutboundPort struct {
-	// Port is the port inside the namespace.
-	Port uint16
+type outboundPort struct {
+	// target is the address on the host that the port reaches.
+	target netip.AddrPort
 
-	// Target is the address on the host that the port reaches.
-	Target string
-
-	// Owner is who added the port: the ID of the container it forwards.
-	Owner string
+	// owner is who added the port: the ID of the container it forwards.
+	owner string
 
 	// port listens on the port inside, and holds the connections open through it.
 	port *port
@@ -37,46 +33,42 @@ type Outbound struct {
 	mu sync.Mutex
 
 	// ports are the ports listening inside, by port.
-	ports map[uint16]*OutboundPort
+	ports map[uint16]*outboundPort
 }
 
 // NewOutbound returns an outbound proxy out of `network`.
 func NewOutbound(network Network) *Outbound {
-	return &Outbound{network: network, ports: map[uint16]*OutboundPort{}}
+	return &Outbound{network: network, ports: map[uint16]*outboundPort{}}
 }
 
 // Add listens on `port` on localhost inside the namespace, and carries each connection to `target`
-// on the host, for `owner`. A port another owner has can't be taken.
-func (p *Outbound) Add(port uint16, target netip.AddrPort, owner string) (OutboundPort, error) {
+// on the host, for `owner`. Adding a port its owner has already does nothing, and a port another
+// owner has can't be taken.
+func (p *Outbound) Add(port uint16, target netip.AddrPort, owner string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if existing, ok := p.ports[port]; ok {
-		if existing.Owner == owner {
-			return *existing, nil
+		if existing.owner == owner {
+			return nil
 		}
 
-		return OutboundPort{}, fmt.Errorf("port %d already reaches %s", port, existing.Target)
+		return fmt.Errorf("port %d already reaches %s", port, existing.target)
 	}
 
 	listener, err := p.network.Listen(net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
 	if err != nil {
-		return OutboundPort{}, err
+		return err
 	}
 
-	proxied := &OutboundPort{
-		Port:   port,
-		Target: target.String(),
-		Owner:  owner,
-		port:   newPort(listener),
-	}
+	proxied := &outboundPort{target: target, owner: owner, port: newPort(listener)}
 	p.ports[port] = proxied
 
 	dial := func() (net.Conn, error) { return net.Dial("tcp", target.String()) }
 
 	go serve(listener, proxied.port.handler(dial))
 
-	return *proxied, nil
+	return nil
 }
 
 // RemoveOwner closes every port of `owner`, with its connections.
@@ -85,7 +77,7 @@ func (p *Outbound) RemoveOwner(owner string) {
 	defer p.mu.Unlock()
 
 	for port, existing := range p.ports {
-		if existing.Owner == owner {
+		if existing.owner == owner {
 			existing.port.close()
 			delete(p.ports, port)
 		}
@@ -103,17 +95,17 @@ func (p *Outbound) RemoveAll() {
 	}
 }
 
-// List lists the ports, by port number.
-func (p *Outbound) List() []OutboundPort {
+// Owners lists the owners of the ports, each once, in order.
+func (p *Outbound) Owners() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	ports := make([]OutboundPort, 0, len(p.ports))
-	for _, port := range p.ports {
-		ports = append(ports, *port)
+	owners := make([]string, 0, len(p.ports))
+	for _, existing := range p.ports {
+		owners = append(owners, existing.owner)
 	}
 
-	slices.SortFunc(ports, func(a, b OutboundPort) int { return cmp.Compare(a.Port, b.Port) })
+	slices.Sort(owners)
 
-	return ports
+	return slices.Compact(owners)
 }

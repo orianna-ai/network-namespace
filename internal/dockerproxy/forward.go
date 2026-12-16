@@ -96,7 +96,7 @@ func (p *Proxy) forwardContainer(id string) {
 			}
 
 			target := netip.AddrPortFrom(p.externalIP, uint16(n))
-			if _, err := p.outbound.Add(uint16(n), target, inspected.ID); err != nil {
+			if err := p.outbound.Add(uint16(n), target, inspected.ID); err != nil {
 				slog.Warn(
 					"forward a container's port",
 					"container", inspected.ID,
@@ -137,15 +137,13 @@ func (p *Proxy) sync() {
 		p.forwardContainer(listed.ID)
 	}
 
-	for _, port := range p.outbound.List() {
-		if checked[port.Owner] {
+	for _, owner := range p.outbound.Owners() {
+		if checked[owner] {
 			continue
 		}
 
-		checked[port.Owner] = true
-
-		if inspected, err := p.inspectContainer(port.Owner); err != nil || !inspected.Running {
-			p.outbound.RemoveOwner(port.Owner)
+		if inspected, err := p.inspectContainer(owner); err != nil || !inspected.Running {
+			p.outbound.RemoveOwner(owner)
 		}
 	}
 }

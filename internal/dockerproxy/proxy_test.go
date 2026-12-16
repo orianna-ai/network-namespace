@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,8 +18,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
 // TestRefusals checks that requests the proxy refuses never reach the daemon.
@@ -199,21 +198,28 @@ type fakeOutbound struct {
 	mu sync.Mutex
 
 	// ports are the forwards, by port.
-	ports map[uint16]tcpproxy.OutboundPort
+	ports map[uint16]fakeForward
 }
 
-func (f *fakeOutbound) Add(
-	port uint16,
-	target netip.AddrPort,
-	owner string,
-) (tcpproxy.OutboundPort, error) {
+// fakeForward is a forward fakeOutbound records.
+type fakeForward struct {
+	// Port is the port inside.
+	Port uint16
+
+	// Target is the address on the host it reaches.
+	Target netip.AddrPort
+
+	// Owner is the container it forwards.
+	Owner string
+}
+
+func (f *fakeOutbound) Add(port uint16, target netip.AddrPort, owner string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	forward := tcpproxy.OutboundPort{Port: port, Target: target.String(), Owner: owner}
-	f.ports[port] = forward
+	f.ports[port] = fakeForward{Port: port, Target: target, Owner: owner}
 
-	return forward, nil
+	return nil
 }
 
 func (f *fakeOutbound) RemoveOwner(owner string) {
@@ -227,20 +233,28 @@ func (f *fakeOutbound) RemoveOwner(owner string) {
 	}
 }
 
-func (f *fakeOutbound) List() []tcpproxy.OutboundPort {
+func (f *fakeOutbound) Owners() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	ports := make([]tcpproxy.OutboundPort, 0, len(f.ports))
+	owners := make([]string, 0, len(f.ports))
 	for _, forward := range f.ports {
-		ports = append(ports, forward)
+		owners = append(owners, forward.Owner)
 	}
 
-	slices.SortFunc(ports, func(a, b tcpproxy.OutboundPort) int {
+	slices.Sort(owners)
+
+	return slices.Compact(owners)
+}
+
+// forwards lists the forwards, by port.
+func (f *fakeOutbound) forwards() []fakeForward {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.SortedFunc(maps.Values(f.ports), func(a, b fakeForward) int {
 		return cmp.Compare(a.Port, b.Port)
 	})
-
-	return ports
 }
 
 // testContainers are the fake daemon's containers: one of namespace a's, one of b's, and one the
@@ -273,7 +287,7 @@ func newProxy(t *testing.T) (*Proxy, *fakeDocker, *fakeOutbound) {
 	server := httptest.NewServer(docker)
 	t.Cleanup(server.Close)
 
-	outbound := &fakeOutbound{ports: map[uint16]tcpproxy.OutboundPort{}}
+	outbound := &fakeOutbound{ports: map[uint16]fakeForward{}}
 
 	proxy, err := New(
 		"a",
