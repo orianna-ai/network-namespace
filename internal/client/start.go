@@ -33,7 +33,12 @@ const startTimeout = 30 * time.Second
 // Create adds `spec`'s routes to the running namespace `name` in `root`, or starts the namespace
 // with `spec` if it isn't running. It holds the namespace's lock while it checks again and starts
 // it, so when another create is starting it, this one waits, then adds `spec`'s routes to it.
-func Create(ctx context.Context, root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
+func Create(
+	ctx context.Context,
+	root paths.Root,
+	name string,
+	spec api.NamespaceSpec,
+) (api.Namespace, error) {
 	change := New(root, name).AddRoutes
 
 	namespace, err := change(ctx, spec)
@@ -41,7 +46,7 @@ func Create(ctx context.Context, root, name string, spec api.NamespaceSpec) (api
 		return namespace, err
 	}
 
-	unlock, err := lock(root, name)
+	unlock, err := lock(root.Namespace(name))
 	if err != nil {
 		return api.Namespace{}, err
 	}
@@ -58,8 +63,13 @@ func Create(ctx context.Context, root, name string, spec api.NamespaceSpec) (api
 // start starts the namespace's daemon in the background, waits until it serves its API or says why
 // it can't, and returns the namespace. If the daemon ends without saying why, the error is what it
 // logged.
-func start(ctx context.Context, root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
-	logPath := paths.LogFile(root, name)
+func start(
+	ctx context.Context,
+	root paths.Root,
+	name string,
+	spec api.NamespaceSpec,
+) (api.Namespace, error) {
+	logPath := root.Namespace(name).LogFile()
 
 	log, logStart, err := openLog(logPath, name)
 	if err != nil {

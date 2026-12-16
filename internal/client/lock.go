@@ -15,9 +15,9 @@ import (
 // lets it go. create holds it while it checks whether the namespace is running and starts it, and
 // delete while it removes the namespace's folder. A lock taken on a file delete
 // removed meanwhile is let go and taken again, on the new file.
-func lock(root, name string) (func(), error) {
+func lock(dir paths.NamespaceDir) (func(), error) {
 	for {
-		lock, err := namespaceLock(root, name)
+		lock, err := namespaceLock(dir)
 		if err != nil {
 			return nil, err
 		}
@@ -41,10 +41,10 @@ func lock(root, name string) (func(), error) {
 }
 
 // namespaceLock is the namespace's lock file, in its folder.
-func namespaceLock(root, name string) (*flock.Flock, error) {
-	if err := os.MkdirAll(paths.NamespaceDir(root, name), 0o700); err != nil {
+func namespaceLock(dir paths.NamespaceDir) (*flock.Flock, error) {
+	if err := os.MkdirAll(string(dir), 0o700); err != nil {
 		return nil, err
 	}
 
-	return flock.New(paths.LockFile(root, name)), nil
+	return flock.New(dir.LockFile()), nil
 }

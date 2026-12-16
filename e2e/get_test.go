@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
-	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
 // TestStatusDir checks that status.dir is the namespace's folder, which holds its log.
@@ -21,7 +20,7 @@ func TestStatusDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := paths.NamespaceDir(c.dir(), "dir"); namespace.Status.Dir != want {
+	if want := string(c.dir().Namespace("dir")); namespace.Status.Dir != want {
 		t.Errorf("status.dir = %q, want %q", namespace.Status.Dir, want)
 	}
 

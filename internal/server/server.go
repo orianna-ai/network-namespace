@@ -37,12 +37,13 @@ var requestTimeout = 10 * time.Second
 // returned function removes the sockets first, and only those Serve made, so that a namespace
 // started under the same name once they're gone keeps its own; exec.sock goes before api.sock, as
 // create starts a new daemon only once api.sock is gone.
-func Serve(root, name string, d *daemon.Daemon) (func(), error) {
-	if err := os.MkdirAll(paths.NamespaceDir(root, name), 0o700); err != nil {
+func Serve(root paths.Root, name string, d *daemon.Daemon) (func(), error) {
+	dir := root.Namespace(name)
+	if err := os.MkdirAll(string(dir), 0o700); err != nil {
 		return nil, err
 	}
 
-	path, execPath := paths.APISocket(root, name), paths.ExecSocket(root, name)
+	path, execPath := dir.APISocket(), dir.ExecSocket()
 	if err := removeStale(name, path, execPath); err != nil {
 		return nil, err
 	}

@@ -15,7 +15,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
 
@@ -62,7 +61,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("api", "to-internet")
 
-	socket := paths.APISocket(c.dir(), "api")
+	socket := c.dir().Namespace("api").APISocket()
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return unixsocket.Dial(ctx, "unix", socket)
