@@ -193,9 +193,10 @@ func (r Route) validate() error {
 	}
 }
 
-// clash reports whether `a` and `b` can't both be routes: two inbound routes listening on the same
-// host port and address, or two routes to Docker.
-func clash(a, b Route) bool {
+// Clash reports whether `a` and `b` can't both be routes: two inbound routes listening on the same
+// host port and address, or two routes to Docker. An inbound route with host port 0 clashes with
+// none.
+func Clash(a, b Route) bool {
 	if a.ToDocker != nil && b.ToDocker != nil {
 		return true
 	}

@@ -1082,3 +1082,30 @@ func TestDockerExternalIPInUse(t *testing.T) {
 	c.namespace("a", "--outbound", "docker:127.0.0.3")
 	c.namespace("b", "--outbound", "docker:127.0.0.2")
 }
+
+// An inbound route on the host port a picked port listens on replaces that route.
+func TestConfigureReplacesPickedPort(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3", "curl")
+
+	ports := inboundPorts(t, c.namespace("picked", "--inbound", "127.0.0.1:0:3000"))
+	if len(ports) != 1 {
+		t.Fatalf("configure gave inbound routes on %v, want one", ports)
+	}
+
+	c.start("exec", "picked", "--", "python3", "-c",
+		strings.Replace(serve, "3000", "4000", 1), "four")
+
+	route := fmt.Sprintf("127.0.0.1:%d:4000", ports[0])
+
+	out, code := c.run("configure", "picked", "--inbound", route)
+	if code != 0 {
+		t.Fatalf("configure on the picked port exited %d", code)
+	}
+
+	if got := inboundPorts(t, out); !slices.Equal(got, ports) {
+		t.Errorf("inbound routes on %v, want only %v", got, ports)
+	}
+
+	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", ports[0]), "four")
+}
