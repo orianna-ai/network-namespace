@@ -10,11 +10,14 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gofrs/flock"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
@@ -86,8 +89,9 @@ type Daemon struct {
 	// dockerRoute is the route docker serves.
 	dockerRoute api.ToDocker
 
-	// ipLock reserves dockerRoute's external IP, or is nil without a route to Docker.
-	ipLock *ipLock
+	// ipLock reserves dockerRoute's external IP for this namespace, or is nil without a route to
+	// Docker.
+	ipLock *flock.Flock
 
 	// fallback is whether the localhost fallback is on.
 	fallback bool
@@ -285,16 +289,9 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 		return nil
 	}
 
-	var lock *ipLock
-
-	if route != nil {
-		ip := netip.MustParseAddr(route.ExternalIP)
-		if d.ipLock == nil || d.ipLock.ip != ip {
-			var err error
-			if lock, err = lockIP(d.dir, ip, d.name); err != nil {
-				return err
-			}
-		}
+	lock, err := d.lockExternalIP(route)
+	if err != nil {
+		return err
 	}
 
 	if d.docker != nil {
@@ -311,16 +308,14 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.InternalPort))
 	if err != nil {
-		if lock != nil {
-			lock.unlock()
+		if lock != d.ipLock {
+			_ = lock.Close()
 		}
 
 		return fmt.Errorf("listen for Docker inside: %w", err)
 	}
 
-	if lock != nil {
-		d.setIPLock(lock)
-	}
+	d.setIPLock(lock)
 
 	d.docker = &dockerproxy.Proxy{
 		Name:     d.name,
@@ -334,11 +329,45 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	return nil
 }
 
-// setIPLock replaces the reservation of the Docker route's external IP with `lock`, which may be
-// nil.
-func (d *Daemon) setIPLock(lock *ipLock) {
-	if d.ipLock != nil {
-		d.ipLock.unlock()
+// lockExternalIP reserves `route`'s external IP for this namespace, unless it holds it already,
+// and returns the lock to hold while `route` is the route to Docker, or nil without one. Docker,
+// not the daemon, binds the ports containers publish on the external IP, so two namespaces sharing
+// one would never see a bind fail. The lock is the file IP.lock in the state folder.
+func (d *Daemon) lockExternalIP(route *api.ToDocker) (*flock.Flock, error) {
+	if route == nil {
+		return nil, nil
+	}
+
+	path := filepath.Join(d.dir, route.ExternalIP+".lock")
+	if d.ipLock != nil && d.ipLock.Path() == path {
+		return d.ipLock, nil
+	}
+
+	lock := flock.New(path)
+
+	locked, err := lock.TryLock()
+	if err != nil || !locked {
+		_ = lock.Close()
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("lock %s: %w", route.ExternalIP, err)
+	}
+
+	if !locked {
+		return nil, fmt.Errorf(
+			"docker external_ip %s is another namespace's: give each namespace its own",
+			route.ExternalIP,
+		)
+	}
+
+	return lock, nil
+}
+
+// setIPLock holds `lock`, which may be nil, and releases the lock it held before if that's another.
+func (d *Daemon) setIPLock(lock *flock.Flock) {
+	if d.ipLock != nil && d.ipLock != lock {
+		_ = d.ipLock.Close()
 	}
 
 	d.ipLock = lock
