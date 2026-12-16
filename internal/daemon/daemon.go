@@ -151,7 +151,10 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 		Answer:    d.answer,
 	})
 	if err != nil {
+		_ = tap.Close()
+
 		ns.Close()
+
 		return nil, fmt.Errorf("start the network stack: %w", err)
 	}
 
