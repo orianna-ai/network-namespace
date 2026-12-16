@@ -508,9 +508,9 @@ func (n *names) scopeNamePattern(pattern string) string {
 	return scoped.String()
 }
 
-// unscopeResponse translates the names in the daemon's answer to a request that lists or inspects
-// containers, networks or volumes, creates a volume, or streams events, back to the names the
-// commands gave.
+// unscopeResponse translates the names in the daemon's answer to a request that lists, inspects
+// or prunes containers, networks or volumes, creates a volume, or streams events, back to the
+// names the commands gave.
 func (n *names) unscopeResponse(response *http.Response) error {
 	request := response.Request
 	if request.Method == http.MethodGet && eventsPath.MatchString(path.Clean(request.URL.Path)) &&
@@ -558,6 +558,10 @@ func (n *names) responseEdit(request *http.Request) func(any) {
 		return n.unscopeVolumes
 	case clean == "/volumes/create":
 		return n.unscopeVolume
+	case clean == "/networks/prune":
+		return n.unscopeDeleted("NetworksDeleted")
+	case clean == "/volumes/prune":
+		return n.unscopeDeleted("VolumesDeleted")
 	}
 
 	match := objectPath.FindStringSubmatch(clean)
@@ -697,6 +701,15 @@ func (n *names) unscopeVolume(v any) {
 func (n *names) unscopeKey(m map[string]any, key string) {
 	if s, ok := m[key].(string); ok {
 		m[key] = n.unscope(s)
+	}
+}
+
+// unscopeDeleted translates the names in the list member `key` of a prune's answer, which lists
+// what it deleted.
+func (n *names) unscopeDeleted(key string) func(any) {
+	return func(v any) {
+		answer, _ := v.(map[string]any)
+		n.unscopeList(answer, key)
 	}
 }
 

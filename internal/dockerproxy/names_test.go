@@ -262,6 +262,20 @@ func TestUnscopeResponse(t *testing.T) {
 				`{"Actor":{"Attributes":{"name":"x.a"},"ID":"x.a"},"Type":"image"}` + "\n",
 		},
 		{
+			name:   "a network prune",
+			method: http.MethodPost,
+			target: "/v1.47/networks/prune",
+			body:   `{"NetworksDeleted":["app.a","other"]}`,
+			want:   `{"NetworksDeleted":["app","other"]}`,
+		},
+		{
+			name:   "a volume prune",
+			method: http.MethodPost,
+			target: "/volumes/prune",
+			body:   `{"SpaceReclaimed":12345678901234,"VolumesDeleted":["data.a"]}`,
+			want:   `{"SpaceReclaimed":12345678901234,"VolumesDeleted":["data"]}`,
+		},
+		{
 			name:   "a container's logs",
 			method: http.MethodGet,
 			target: "/containers/db.a/logs",
