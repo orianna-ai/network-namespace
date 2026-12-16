@@ -41,6 +41,9 @@ network-namespace exec b -- npm run dev &
 | `list` | Lists the running namespaces |
 | `delete NAME...` | Ends every command in each namespace, and the namespace |
 
+A `NAME` can be any string that isn't empty and has no control characters, such as `my app` or
+`pr:123`. Put `--` before one that starts with `-`, as in `network-namespace get -- -x`.
+
 A namespace runs in the background until it's deleted, and doesn't survive a reboot. `exec` exits
 with its command's status, or 128+N if signal N ended it, and passes SIGINT, SIGTERM, SIGHUP and
 SIGQUIT on to it. If the command doesn't start, `exec` says why and exits 127 if it wasn't found,
@@ -71,8 +74,8 @@ SIGQUIT on to it. If the command doesn't start, `exec` says why and exits 127 if
 - **`to_docker`** serves the Docker API inside, at `DOCKER_HOST`. See [Docker](#docker).
 
 Private, link-local and other special-purpose addresses, such as the cloud's metadata server, are
-never reachable. Refused connections fail at once, and are logged to
-`~/.network-namespace/NAME/log`, once a minute for each destination.
+never reachable. Refused connections fail at once, and are logged to the
+namespace's `log` (see [How it works](#how-it-works)), once a minute for each destination.
 
 ### Changing routes
 
@@ -156,8 +159,8 @@ inbound routes listen on, and `status.listening_ports` the ports commands inside
 needs its own: a namespace locks it while it uses it, with a file in `~/.network-namespace`. The
 ports of the namespace's running containers stay forwarded however the containers start, across
 changes to the route to Docker, and across restarts of the daemon. A port that can't be forwarded,
-because something inside already listens on it, is logged as a warning to
-`~/.network-namespace/NAME.log`.
+because something inside already listens on it, is logged as a warning to the namespace's `log`
+(see [How it works](#how-it-works)).
 
 A namespace has at most one route to Docker. The containers run in the host's daemon, so the
 namespace's routes don't limit them.
@@ -195,12 +198,13 @@ run `network-namespace` too.
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside on the
 daemon's behalf and passes them back over a Unix socket.
 
-Each namespace has a directory, `~/.network-namespace/NAME`. It serves its API on `api.sock`
-there, and exec on `exec.sock`, and logs to `log`, which each start of the namespace appends to.
-`configure` locks `lock` while it checks whether the namespace runs and starts it, so concurrent
-configures start it once. Sockets left behind by a namespace that stopped are removed the next
-time `list` finds them. The API times out after 30 seconds, and `list` shows a namespace that
-doesn't answer as `?`.
+Each namespace has a directory in `~/.network-namespace`, named for the first 32 hex digits of the
+SHA-256 of its name, so any name fits and its sockets' paths depend only on `$HOME`. It holds the
+name in `name`, serves the API on `api.sock` and exec on `exec.sock`, and logs to `log`, which each
+start of the namespace appends to. `configure` locks `lock` while it checks whether the namespace
+runs and starts it, so concurrent configures start it once. Sockets left behind by a namespace that
+stopped are removed the next time `list` finds them. The API times out after 30 seconds, and
+`list` shows a namespace that doesn't answer as `?`.
 
 ## Requirements
 

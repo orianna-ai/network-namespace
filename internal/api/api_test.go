@@ -241,7 +241,7 @@ func TestCheckSocketPaths(t *testing.T) {
 		t.Error(err)
 	}
 
-	err := CheckSocketPaths("/"+strings.Repeat("d", 60), strings.Repeat("n", 40))
+	err := CheckSocketPaths("/"+strings.Repeat("d", 70), "web")
 	if err == nil || !strings.Contains(err.Error(), "Unix socket") {
 		t.Errorf("a long path: %v", err)
 	}
@@ -316,5 +316,19 @@ func TestAddRoute(t *testing.T) {
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("routes = %q, want %q", got, want)
+	}
+}
+
+func TestValidateName(t *testing.T) {
+	for _, name := range []string{"web", "my app", "pr:123", "café", "../x", "-x", "x.exec"} {
+		if err := ValidateName(name); err != nil {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+
+	for _, name := range []string{"", "a\nb", "a\tb", "a\x00b", "a\u0085b"} {
+		if ValidateName(name) == nil {
+			t.Errorf("%q validated", name)
+		}
 	}
 }

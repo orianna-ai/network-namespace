@@ -32,7 +32,10 @@ routes, nothing gets in or out.
 
 Create a namespace with configure and run commands in it with exec. A namespace runs in the
 background until it's deleted, and doesn't survive a reboot. Each namespace's sockets, log and lock
-are in ~/.network-namespace/NAME.
+are in a directory of ~/.network-namespace named for a hash of its name.
+
+A NAME can be any string that isn't empty and has no control characters. Put -- before a NAME
+that starts with -, as in get -- -x.
 
 configure and get print the namespace as JSON on stdout. Errors go to stderr.
 
