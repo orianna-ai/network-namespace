@@ -9,13 +9,15 @@ import (
 	"testing"
 )
 
+// TestLongPaths checks that a stream and a seqpacket socket listen and connect at a path over
+// the kernel's limit, and that closing the listener leaves the socket on disk.
 func TestLongPaths(t *testing.T) {
 	tests := []struct {
 		name    string
 		network string
 	}{
-		{"stream", "unix"},
-		{"seqpacket", "unixpacket"},
+		{name: "stream", network: "unix"},
+		{name: "seqpacket", network: "unixpacket"},
 	}
 
 	for _, test := range tests {
@@ -64,6 +66,8 @@ func TestLongPaths(t *testing.T) {
 	}
 }
 
+// TestMissingFolder checks that dialing a socket in a missing folder fails with an error that
+// names the socket's path.
 func TestMissingFolder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "api.sock")
 
