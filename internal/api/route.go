@@ -49,7 +49,10 @@ func (f FromHost) validate() error {
 
 	if f.ExternalIP != "" {
 		if _, err := netip.ParseAddr(f.ExternalIP); err != nil {
-			return err
+			return fmt.Errorf(
+				"external_ip %q isn't an IP address, such as 127.0.0.1 or 0.0.0.0",
+				f.ExternalIP,
+			)
 		}
 	}
 
