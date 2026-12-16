@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
-	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
 // TestDeleteEndsEverything checks that nothing started inside outlives the namespace, whether it
@@ -121,13 +120,13 @@ func TestDeleteRemovesFolder(t *testing.T) {
 	c.namespace("logged")
 	c.run("delete", "logged")
 
-	if _, err := os.Stat(paths.NamespaceDir(c.dir(), "logged")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(string(c.dir().Namespace("logged"))); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the folder after delete: %v, want it gone", err)
 	}
 
 	c.namespace("logged")
 
-	log, err := os.ReadFile(paths.LogFile(c.dir(), "logged"))
+	log, err := os.ReadFile(c.dir().Namespace("logged").LogFile())
 	if err != nil {
 		t.Fatal(err)
 	}

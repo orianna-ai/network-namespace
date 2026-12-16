@@ -41,8 +41,8 @@ func (l ListEntry) MarshalJSON() ([]byte, error) {
 
 // List lists the namespaces running in `root`, by name, and removes the sockets of ones that
 // aren't. A namespace that can't be read is listed with the error.
-func List(ctx context.Context, root string) ([]ListEntry, error) {
-	entries, err := os.ReadDir(paths.NamespacesDir(root))
+func List(ctx context.Context, root paths.Root) ([]ListEntry, error) {
+	entries, err := os.ReadDir(root.Namespaces())
 	if errors.Is(err, os.ErrNotExist) {
 		return []ListEntry{}, nil
 	}
@@ -67,7 +67,7 @@ func List(ctx context.Context, root string) ([]ListEntry, error) {
 			continue
 		}
 
-		if _, err := os.Lstat(paths.APISocket(root, name)); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(root.Namespace(name).APISocket()); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 
@@ -94,8 +94,10 @@ func List(ctx context.Context, root string) ([]ListEntry, error) {
 
 // removeStale removes the sockets of a namespace that isn't running, unless create is
 // starting it.
-func removeStale(ctx context.Context, root, name string) {
-	lock, err := namespaceLock(root, name)
+func removeStale(ctx context.Context, root paths.Root, name string) {
+	dir := root.Namespace(name)
+
+	lock, err := namespaceLock(dir)
 	if err != nil {
 		return
 	}
@@ -108,7 +110,7 @@ func removeStale(ctx context.Context, root, name string) {
 	}
 
 	if _, err := New(root, name).Get(ctx); errors.Is(err, errNotRunning) {
-		_ = os.Remove(paths.APISocket(root, name))
-		_ = os.Remove(paths.ExecSocket(root, name))
+		_ = os.Remove(dir.APISocket())
+		_ = os.Remove(dir.ExecSocket())
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/firewall"
 	"github.com/orianna-ai/network-namespace/internal/netns"
+	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
 
@@ -64,7 +65,7 @@ func TestChangeAfterClose(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			spec := api.NamespaceSpec{Routes: map[string]api.Route{"web": fromHost}}
 
-			d, err := Start(t.TempDir(), "closed", spec)
+			d, err := Start(paths.Root(t.TempDir()), "closed", spec)
 			if err != nil {
 				t.Skipf("can't start a namespace here: %v", err)
 			}
@@ -119,7 +120,7 @@ func TestChangeRoutesByName(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			spec := api.NamespaceSpec{Routes: map[string]api.Route{"db": toHost, "web": internet}}
 
-			d, err := Start(t.TempDir(), "named", spec)
+			d, err := Start(paths.Root(t.TempDir()), "named", spec)
 			if err != nil {
 				t.Skipf("can't start a namespace here: %v", err)
 			}
@@ -353,7 +354,7 @@ func TestLockExternalIP(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
+			root := paths.Root(t.TempDir())
 
 			for _, ip := range test.others {
 				other := &Daemon{root: root}
@@ -411,7 +412,7 @@ func TestDockerRollback(t *testing.T) {
 
 	spec := api.NamespaceSpec{Routes: map[string]api.Route{"docker": route}}
 
-	d, err := Start(t.TempDir(), "rollback", spec)
+	d, err := Start(paths.Root(t.TempDir()), "rollback", spec)
 	if err != nil {
 		t.Skipf("can't start a namespace here: %v", err)
 	}
@@ -487,7 +488,7 @@ func TestRemoveDocker(t *testing.T) {
 
 			spec := api.NamespaceSpec{Routes: map[string]api.Route{"docker": route}}
 
-			d, err := Start(t.TempDir(), "removes", spec)
+			d, err := Start(paths.Root(t.TempDir()), "removes", spec)
 			if err != nil {
 				t.Skipf("can't start a namespace here: %v", err)
 			}

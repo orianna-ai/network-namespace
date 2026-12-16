@@ -32,8 +32,8 @@ const callTimeout = 30 * time.Second
 
 // Client calls a running namespace's API.
 type Client struct {
-	// root is the folder that holds every namespace.
-	root string
+	// dir is the namespace's folder.
+	dir paths.NamespaceDir
 
 	// name names the namespace.
 	name string
@@ -43,10 +43,11 @@ type Client struct {
 }
 
 // New returns a client for the namespace `name` in `root`.
-func New(root, name string) *Client {
-	socket := paths.APISocket(root, name)
+func New(root paths.Root, name string) *Client {
+	dir := root.Namespace(name)
+	socket := dir.APISocket()
 
-	return &Client{root: root, name: name, httpClient: &http.Client{
+	return &Client{dir: dir, name: name, httpClient: &http.Client{
 		Timeout: callTimeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -83,7 +84,7 @@ func (c *Client) RemoveRoutes(ctx context.Context, names []string) (api.Namespac
 // A create of the same name can start a new namespace meanwhile, with a new socket at the same
 // path, which doesn't count.
 func (c *Client) Delete(ctx context.Context) error {
-	path := paths.APISocket(c.root, c.name)
+	path := c.dir.APISocket()
 
 	socket, err := os.Stat(path)
 	if err != nil {
@@ -97,7 +98,7 @@ func (c *Client) Delete(ctx context.Context) error {
 	deadline := time.Now().Add(deleteTimeout)
 	for time.Now().Before(deadline) {
 		if !unixsocket.IsSame(path, socket) {
-			return removeDir(c.root, c.name)
+			return removeDir(c.dir)
 		}
 
 		select {
@@ -113,18 +114,18 @@ func (c *Client) Delete(ctx context.Context) error {
 // removeDir removes the namespace's folder, with its log and lock, once the namespace has ended,
 // unless a create has started it again meanwhile. It holds the namespace's lock, so no create
 // starts it while it does.
-func removeDir(root, name string) error {
-	unlock, err := lock(root, name)
+func removeDir(dir paths.NamespaceDir) error {
+	unlock, err := lock(dir)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	if _, err := os.Lstat(paths.APISocket(root, name)); err == nil {
+	if _, err := os.Lstat(dir.APISocket()); err == nil {
 		return nil
 	}
 
-	return os.RemoveAll(paths.NamespaceDir(root, name))
+	return os.RemoveAll(string(dir))
 }
 
 // call sends `body` as JSON with `method` to `path` on the namespace's API, and decodes the reply
@@ -156,7 +157,7 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 				"%s didn't answer within %s; see %s",
 				c.name,
 				callTimeout,
-				paths.LogFile(c.root, c.name),
+				c.dir.LogFile(),
 			)
 		}
 
@@ -217,7 +218,7 @@ func notRunning(name string, err error) error {
 // caller's signals, and returns its exit code. If the command doesn't start, the error is a
 // [*StartError].
 func (c *Client) Exec(ctx context.Context, command []string) (int, error) {
-	socket := paths.ExecSocket(c.root, c.name)
+	socket := c.dir.ExecSocket()
 
 	conn, err := unixsocket.Dial(ctx, "unixpacket", socket)
 	if err != nil {

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
-	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
 
@@ -58,11 +57,11 @@ func TestListBrokenNamespace(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fine")
 
-	if err := os.MkdirAll(paths.NamespaceDir(c.dir(), "broken"), 0o700); err != nil {
+	if err := os.MkdirAll(string(c.dir().Namespace("broken")), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	l, err := unixsocket.Listen("unix", paths.APISocket(c.dir(), "broken"))
+	l, err := unixsocket.Listen("unix", c.dir().Namespace("broken").APISocket())
 	if err != nil {
 		t.Fatal(err)
 	}

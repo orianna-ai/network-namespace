@@ -65,7 +65,7 @@ type Daemon struct {
 
 	// root is the folder that holds every namespace, and the locks on the addresses their
 	// containers publish on.
-	root string
+	root paths.Root
 
 	// closeOnce makes Close end the namespace once.
 	closeOnce sync.Once
@@ -110,7 +110,7 @@ type Daemon struct {
 }
 
 // Start starts the namespace `name` in `root` as `spec` describes.
-func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
+func Start(root paths.Root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	spec = spec.WithDefaults()
 	if err := spec.Validate(); err != nil {
 		return nil, err
@@ -196,7 +196,7 @@ func (d *Daemon) Get() api.Namespace {
 			PID:            d.ns.PID(),
 			IP:             d.ip.String(),
 			GatewayIP:      d.gatewayIP.String(),
-			Dir:            paths.NamespaceDir(d.root, d.name),
+			Dir:            string(d.root.Namespace(d.name)),
 			ListeningPorts: d.listening(),
 		},
 	}
@@ -723,11 +723,12 @@ func (d *Daemon) tryLockIP(ip netip.Addr) (*heldIP, error) {
 		return d.heldIP, nil
 	}
 
-	if err := os.MkdirAll(paths.IPDir(d.root, ip.String()), 0o700); err != nil {
+	dir := d.root.IP(ip)
+	if err := os.MkdirAll(string(dir), 0o700); err != nil {
 		return nil, err
 	}
 
-	lock := flock.New(paths.IPLockFile(d.root, ip.String()))
+	lock := flock.New(dir.LockFile())
 
 	locked, err := lock.TryLock()
 	if err != nil {

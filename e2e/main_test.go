@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
 // These tests run the real binary, so they need what it needs from the kernel: unprivileged user
@@ -91,8 +93,8 @@ func newCLI(t *testing.T) cli {
 }
 
 // dir is where the binary keeps namespaces.
-func (c cli) dir() string {
-	return filepath.Join(c.home, ".network-namespace")
+func (c cli) dir() paths.Root {
+	return paths.Root(filepath.Join(c.home, ".network-namespace"))
 }
 
 // with is `c` reporting to `t`, such as a subtest's.

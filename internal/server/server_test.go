@@ -21,7 +21,7 @@ import (
 func TestSilentConnectionsClose(t *testing.T) {
 	requestTimeout = 100 * time.Millisecond
 
-	root := t.TempDir()
+	root := paths.Root(t.TempDir())
 
 	closeAPI, err := Serve(root, "web", nil)
 	if err != nil {
@@ -35,8 +35,8 @@ func TestSilentConnectionsClose(t *testing.T) {
 		network string
 		path    string
 	}{
-		{name: "api", network: "unix", path: paths.APISocket(root, "web")},
-		{name: "exec", network: "unixpacket", path: paths.ExecSocket(root, "web")},
+		{name: "api", network: "unix", path: root.Namespace("web").APISocket()},
+		{name: "exec", network: "unixpacket", path: root.Namespace("web").ExecSocket()},
 	}
 
 	for _, test := range tests {
