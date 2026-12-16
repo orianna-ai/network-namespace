@@ -212,7 +212,8 @@ func (d *Daemon) apply(spec api.Spec) error {
 }
 
 // setDocker serves the Docker API inside as `route` says, or stops serving it if `route` is nil. A
-// proxy that stays the same keeps serving.
+// proxy that stays the same keeps serving. A proxy that replaces another keeps its forwards, so the
+// ports of running containers stay forwarded across a change, or a failed update's rollback.
 func (d *Daemon) setDocker(route *api.ToDocker) error {
 	if route != nil && d.docker != nil && *route == d.dockerRoute {
 		return nil
@@ -220,11 +221,11 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	if d.docker != nil {
 		d.docker.Close()
-		d.outbound.Close()
 		d.docker, d.dockerRoute = nil, api.ToDocker{}
 	}
 
 	if route == nil {
+		d.outbound.Close()
 		return nil
 	}
 
@@ -234,6 +235,7 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	}
 
 	d.docker = &dockerproxy.Proxy{
+		Name:     d.name,
 		Address:  netip.MustParseAddr(route.ExternalIP),
 		Upstream: route.ExternalAddress,
 		Outbound: d.outbound,
