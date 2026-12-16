@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 // Package cmd is network-namespace's command line.
 package cmd
 
@@ -31,9 +33,6 @@ func setNamespacesDir(*cobra.Command, []string) error {
 	return nil
 }
 
-// version is the version --version prints, which a release build sets.
-var version = "dev"
-
 // rootCmd is the network-namespace command, which the others are under.
 var rootCmd = &cobra.Command{
 	Use:   "network-namespace",
@@ -65,7 +64,7 @@ host's files and processes as the same user.
 
 A NAME is up to 63 letters, digits, '.', '_' and '-', starting with a letter or digit.
 
-create, route and get print the namespace as JSON on stdout. Errors go to stderr, each line
+create, replace, route and get print the namespace as JSON on stdout. Errors go to stderr, each line
 starting with "network-namespace: ".
 
 Exit status: exec exits with its command's status, or 128+N if signal N ended it. If the command
@@ -74,7 +73,7 @@ fails, as when the namespace isn't running, it exits 125. The other commands exi
 error.`,
 	SilenceErrors:     true,
 	SilenceUsage:      true,
-	Version:           version,
+	Version:           api.Version(),
 	PersistentPreRunE: setNamespacesDir,
 }
 

@@ -23,6 +23,19 @@ func TestParseRoute(t *testing.T) {
 			"to-internet --external-port 443",
 			"to-internet --external-port 443",
 		},
+		{
+			"to the internet but some ranges",
+			"to-internet --blocked-cidr 34.118.224.1/20 --blocked-cidr 2001:db8::1 " +
+				"--blocked-cidr 34.118.224.0/20",
+			"to-internet --blocked-cidr 2001:db8::1/128 --blocked-cidr 34.118.224.0/20",
+		},
+		{"a blocked range that isn't one", "to-internet --blocked-cidr 10.0.0.0/33", ""},
+		{
+			"to the internet but some names",
+			"to-internet --blocked-domain Example.COM. --blocked-domain a.example.org",
+			"to-internet --blocked-domain a.example.org --blocked-domain example.com",
+		},
+		{"a blocked name that isn't one", "to-internet --blocked-domain bad!name.test", ""},
 		{"to the host", "to-host", "to-host"},
 		{
 			"to a host port",
@@ -51,56 +64,6 @@ func TestParseRoute(t *testing.T) {
 
 			if got != test.want {
 				t.Errorf("ParseRoute(%q) = %q, want %q", test.args, got, test.want)
-			}
-		})
-	}
-}
-
-func TestMatches(t *testing.T) {
-	tests := []struct {
-		name    string
-		route   string
-		filter  string
-		matches bool
-	}{
-		{"the same route", "to-host --internal-port 5432", "to-host --internal-port 5432", true},
-		{"only its kind", "to-host --internal-port 5432", "to-host", true},
-		{
-			"one field of two",
-			"from-host --external-port 8080 --internal-port 3000",
-			"from-host --external-port 8080",
-			true,
-		},
-		{"another kind", "to-host", "to-internet", false},
-		{"another port", "to-host --internal-port 5432", "to-host --internal-port 6379", false},
-		{"a field it doesn't set", "to-internet", "to-internet --external-port 443", false},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := route(t, test.route).Matches(route(t, test.filter)); got != test.matches {
-				t.Errorf("%s matches %s = %v", test.route, test.filter, got)
-			}
-		})
-	}
-}
-
-func TestEqual(t *testing.T) {
-	tests := []struct {
-		name  string
-		a, b  string
-		equal bool
-	}{
-		{"the same fields", "to-host --internal-port 5432", "to-host --internal-port 5432", true},
-		{"empty routes of one kind", "to-internet", "to-internet", true},
-		{"another field", "to-host --internal-port 5432", "to-host --internal-port 6379", false},
-		{"another kind", "to-internet", "to-host", false},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := route(t, test.a).Equal(route(t, test.b)); got != test.equal {
-				t.Errorf("%s equal to %s = %v", test.a, test.b, got)
 			}
 		})
 	}

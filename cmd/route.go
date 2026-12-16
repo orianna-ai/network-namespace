@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package cmd
 
 import (
@@ -31,37 +33,54 @@ var routeFields = []routeField{
 	},
 }
 
+// routeListFields are the flags that add values to a route's list fields. Each can be given more
+// than once.
+var routeListFields = []routeField{
+	{
+		"blocked-cidr",
+		"refuse connections to this range, a `CIDR` or an IP, even though it's on the internet, " +
+			"e.g. a cluster's service range",
+	},
+	{
+		"blocked-domain",
+		"answer DNS queries for this `NAME`, and every name under it, with NXDOMAIN",
+	},
+}
+
 var (
 	// routeRemove is route's --remove.
 	routeRemove bool
 
 	// routeFile is route's -f: a file of the namespace as JSON, or - for stdin.
 	routeFile string
-
-	// routeOverwrite is route's --overwrite.
-	routeOverwrite bool
 )
 
 // routeCmd is the route command.
 var routeCmd = &cobra.Command{
-	Use:   "route NAME (KIND [--FIELD VALUE]... [--remove] | -f FILE [--overwrite])",
+	Use:   "route NAME (KIND [--FIELD VALUE]... [--remove] | -f FILE)",
 	Short: "Add routes to a running network namespace, or remove routes from it",
 	Long: `Add a route of the kind KIND to the running namespace NAME, or, with --remove, remove
 the routes of that kind that have every field given. Then print the namespace as JSON. Commands
 running in it keep running. list shows routes in the same form this command takes them.
 
--f FILE is a namespace as JSON, in the form get prints, or - for stdin. route adds its routes, or,
-with --overwrite, replaces all of the namespace's routes with them. -f doesn't go with a KIND or
---remove. route doesn't create a namespace: create does.
+-f FILE is a namespace as JSON, in the form get prints, or - for stdin, and route adds its
+routes. -f doesn't go with a KIND or --remove. To make the namespace exactly what a file says,
+removing the routes it doesn't have, use replace. route doesn't create a namespace: create and
+replace do.
 
 Kinds and their fields:
   from-host --internal-port PORT [--external-port PORT] [--external-ip IP]
       Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
       every address), and carry each connection to --internal-port inside. Without
-      --external-port, it takes a free port, which status.routes shows.
-  to-internet [--external-port PORT]
+      --external-port, it takes a free port, which get shows.
+  to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--blocked-domain NAME]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
-      resolvers. The host's own addresses aren't public.
+      resolvers, but not the --blocked-cidr ranges. The host's own addresses aren't public.
+      DNS queries over UDP for a --blocked-domain, or a name under it, get NXDOMAIN; a command
+      that uses an IP, its own resolver, DNS over TCP or HTTPS gets past that, so pair it with
+      --blocked-cidr where that matters.
+      Blocks apply to commands exec runs, not to Docker containers, and a block on the route for
+      every port doesn't cover a route for one port.
   to-host [--internal-port PORT [--external-port PORT]]
       Reach the host's localhost, on every port or only one. TCP to 127.0.0.1:--internal-port
       inside reaches the host's --external-port (the same port by default), unless a command
@@ -72,20 +91,26 @@ Kinds and their fields:
       --docker-host is the daemon, written as DOCKER_HOST is: unix:///var/run/docker.sock or
       tcp://127.0.0.1:2375, route's own DOCKER_HOST by default, or unix:///var/run/docker.sock.
       Containers publish their ports on --external-ip, a loopback address other than 127.0.0.1,
-      a free one by default, which status.routes shows. Those ports reach localhost inside.
-Private, link-local and special-purpose addresses, such as the cloud's metadata server, are
-never reachable.
+      a free one by default, which get shows. Those ports reach localhost inside.
+Private (RFC 1918), link-local and special-purpose addresses, such as the cloud's metadata
+server, are never reachable. Everything else is the internet, a GKE cluster's service range too.
 
-On macOS, routes are kept by a library loaded into each command, not by the kernel: they keep
-ports apart, but a program that doesn't load it, such as one under /usr/bin, isn't held to them.
-to-docker isn't supported on macOS yet.
+On macOS, a library loaded into each command keeps routes, not the kernel: they keep ports apart,
+but don't limit what commands reach, and a program that doesn't load the library, such as one
+under /usr/bin, isn't held to them. blocked_cidrs, blocked_domains and to-docker aren't supported
+there yet.
 
-Adding a route the namespace has changes nothing. A from-host route on a host port the namespace
-already listens on replaces that route, and a to-docker route replaces the one it has. A
-from-host route on a host port something else uses is an error, and changes nothing.
+A kind's key fields say which route it is, and its other fields are settings: from-host's key is
+all three of its fields, to-internet's --external-port, to-host's --internal-port, and to-docker
+has none, as a namespace has one. Adding a route whose key a route has updates that route's
+settings: a value given replaces the old one, and list values are added. A from-host route on a
+host port the namespace already listens on replaces that route. A from-host route on a host port
+something else uses is an error, and changes nothing.
 
---remove with no fields removes every route of the kind. A from-host route whose host port was
-picked matches that port too. It's an error if no route matches.
+--remove with only key fields, or none, removes the routes of the kind that have them. With list
+values, it removes just those values, and the route stays. A setting given with --remove that the
+route doesn't have is an error. A from-host route whose host port was picked matches that port
+too. It's an error if no route matches.
 
 Ports are from 1 to 65535: leave a port's flag out for any port, or a free one.
 
@@ -103,11 +128,16 @@ forwarded across restarts of the containers and of the daemon.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web to-internet
+  network-namespace route web to-internet --blocked-cidr 34.118.224.0/20   # add a block
+  network-namespace route web to-internet --blocked-cidr 34.118.224.0/20 --remove
+                                                     # remove the block, keep the route
+  network-namespace route web to-internet --blocked-domain metadata.google.internal
   network-namespace route web to-host --internal-port 5432 --external-port 15432
+  network-namespace route web to-host --internal-port 5432 --external-port 25432   # remap it
   network-namespace route web to-docker
+  network-namespace route web to-docker --external-ip 127.0.0.5   # update its settings
   network-namespace route web to-internet --remove
-  network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
-    network-namespace route web -f - --overwrite`,
+  network-namespace route web -f routes.json`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
@@ -142,19 +172,22 @@ func init() {
 		flags.String(field.name, "", field.usage)
 	}
 
+	for _, field := range routeListFields {
+		flags.StringArray(field.name, nil, field.usage)
+	}
+
 	flags.BoolVar(&routeRemove, "remove", false,
-		"remove the routes of the kind that have every field given, instead of adding one")
+		"remove the routes of the kind that have the key fields given, or just the list "+
+			"values given")
 	flags.StringVarP(&routeFile, "filename", "f", "",
 		"a namespace as JSON in `FILE`, or - for stdin")
-	flags.BoolVar(&routeOverwrite, "overwrite", false,
-		"replace the namespace's routes with -f's, instead of adding them")
 }
 
 // routeOne adds the route KIND [--FIELD VALUE]... to the namespace, or removes the routes it
 // matches.
 func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
-	if len(args) != 2 || routeOverwrite {
-		return api.Namespace{}, errors.New("give a KIND, or -f with --overwrite")
+	if len(args) != 2 {
+		return api.Namespace{}, errors.New("give a KIND, or -f FILE")
 	}
 
 	route, err := api.ParseRoute(append([]string{args[1]}, changedFields(cmd)...))
@@ -172,7 +205,7 @@ func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
 	return c.Add(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
 }
 
-// routeFromFile adds -f's routes to the namespace, or replaces its routes with them.
+// routeFromFile adds -f's routes to the namespace.
 func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 	if len(args) != 1 || routeRemove || len(changedFields(cmd)) > 0 {
 		return api.Namespace{}, errors.New("give -f or a KIND, not both, and -f without --remove")
@@ -185,12 +218,7 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 
 	spec = spec.WithDockerHost(os.Getenv("DOCKER_HOST"))
 
-	c := client.New(namespacesDir, args[0])
-	if routeOverwrite {
-		return c.Update(cmd.Context(), spec)
-	}
-
-	return c.Add(cmd.Context(), spec)
+	return client.New(namespacesDir, args[0]).Add(cmd.Context(), spec)
 }
 
 // changedFields are the field flags given on the command line, as --name VALUE pairs.
@@ -200,6 +228,13 @@ func changedFields(cmd *cobra.Command) []string {
 	for _, field := range routeFields {
 		if flag := cmd.Flags().Lookup(field.name); flag.Changed {
 			args = append(args, "--"+field.name, flag.Value.String())
+		}
+	}
+
+	for _, field := range routeListFields {
+		values, _ := cmd.Flags().GetStringArray(field.name)
+		for _, value := range values {
+			args = append(args, "--"+field.name, value)
 		}
 	}
 

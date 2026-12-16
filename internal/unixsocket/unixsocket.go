@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 // Package unixsocket listens on and dials Unix sockets at paths of any length. Linux refuses a
 // socket path over 107 bytes, so each call opens the socket's folder and passes the kernel a short
 // path through it, /proc/self/fd/N/NAME, which stays under 30 bytes wherever the folder is.

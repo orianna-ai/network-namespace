@@ -1,9 +1,12 @@
+//go:build linux || darwin
+
 // Package client starts namespaces, calls a running namespace's API, and lists the namespaces
 // running.
 package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -96,7 +99,7 @@ func (c *Client) Delete(ctx context.Context) error {
 	deadline := time.Now().Add(DeleteTimeout)
 	for time.Now().Before(deadline) {
 		if !sameSocket(path, socket) {
-			return nil
+			return removeDir(c.root, c.name)
 		}
 
 		select {
@@ -107,6 +110,23 @@ func (c *Client) Delete(ctx context.Context) error {
 	}
 
 	return fmt.Errorf("%s didn't end within %s", c.name, DeleteTimeout)
+}
+
+// removeDir removes the namespace's folder, with its log and lock, once the namespace has ended,
+// unless a create has started it again meanwhile. It holds the namespace's lock, so no create
+// starts it while it does.
+func removeDir(root, name string) error {
+	unlock, err := Lock(root, name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	if _, err := os.Lstat(paths.APISocket(root, name)); err == nil {
+		return nil
+	}
+
+	return os.RemoveAll(paths.NamespaceDir(root, name))
 }
 
 // sameSocket reports whether the file at `path` is still `socket`. A new socket can reuse the old
@@ -154,6 +174,22 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 	}
 	defer response.Body.Close()
 
+	err = decodeReply(response, result)
+	if other := response.Header.Get(api.VersionHeader); err != nil && other != api.Version() {
+		return fmt.Errorf(
+			"namespace %s runs network-namespace %s, not %s; delete and create it again: %w",
+			c.name,
+			cmp.Or(other, "of another version"),
+			api.Version(),
+			err,
+		)
+	}
+
+	return err
+}
+
+// decodeReply decodes the API's reply into `result`, or returns the error the API gave.
+func decodeReply(response *http.Response, result any) error {
 	if response.StatusCode != http.StatusOK {
 		var failure struct {
 			Error string `json:"error"`

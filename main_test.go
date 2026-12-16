@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
 	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
@@ -85,7 +87,7 @@ func TestFromHostDefaultIP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ip := namespace.Status.Routes[0].FromHost.ExternalIP; ip != "127.0.0.1" {
+	if ip := namespace.Routes[0].FromHost.ExternalIP; ip != "127.0.0.1" {
 		t.Errorf("from-host listens on %q, want 127.0.0.1", ip)
 	}
 }
@@ -728,8 +730,8 @@ func TestLargeSpec(t *testing.T) {
 	t.Cleanup(func() { _ = c.command("delete", "large").Run() })
 
 	out, _ := c.run("get", "large")
-	if n := strings.Count(out, "to_host"); n != 8000 {
-		t.Errorf("get large has %d routes to the host, want 4000 in spec and status", n)
+	if n := strings.Count(out, "to_host"); n != 4000 {
+		t.Errorf("get large has %d routes to the host, want 4000", n)
 	}
 }
 
@@ -941,12 +943,18 @@ func TestRouteFileChecksRangesFirst(t *testing.T) {
 	}
 }
 
-// TestLogAppends checks that recreating a namespace appends to its log.
-func TestLogAppends(t *testing.T) {
+// TestDeleteRemovesFolder checks that delete removes the namespace's folder, with its log, so a
+// namespace created again under the name starts a log of its own.
+func TestDeleteRemovesFolder(t *testing.T) {
 	c := newCLI(t)
 
 	c.namespace("logged")
 	c.run("delete", "logged")
+
+	if _, err := os.Stat(paths.NamespaceDir(c.dir(), "logged")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder after delete: %v, want it gone", err)
+	}
+
 	c.namespace("logged")
 
 	log, err := os.ReadFile(paths.LogFile(c.dir(), "logged"))
@@ -954,8 +962,8 @@ func TestLogAppends(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if n := strings.Count(string(log), ": starting logged ---"); n != 2 {
-		t.Errorf("the log has %d starts, want 2: %s", n, log)
+	if n := strings.Count(string(log), ": starting logged ---"); n != 1 {
+		t.Errorf("the log has %d starts, want 1: %s", n, log)
 	}
 }
 
@@ -1084,7 +1092,7 @@ func dockerRoute(t *testing.T, c cli, name string) api.ToDocker {
 		t.Fatalf("get %s: %q", name, out)
 	}
 
-	for _, route := range namespace.Status.Routes {
+	for _, route := range namespace.Routes {
 		if route.ToDocker != nil {
 			return *route.ToDocker
 		}
@@ -1093,6 +1101,237 @@ func dockerRoute(t *testing.T, c cli, name string) api.ToDocker {
 	t.Fatalf("%s has no route to Docker: %q", name, out)
 
 	return api.ToDocker{}
+}
+
+// TestManyPreviewsOnOneHost runs the preview service's sequence for three previews of one
+// repository on one host: create each with a route from its host port and to the host's build
+// cache, boot it on the same ports as the others, find it listening, restart one under the same
+// name, and delete them all.
+func TestManyPreviewsOnOneHost(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+
+	buildCache := strconv.Itoa(listenOnHost(t, "host"))
+	ports := map[string]int{}
+
+	start := func(name string) {
+		spec := fmt.Sprintf(
+			`{"routes":[{"from_host":{"internal_port":%[1]d,"external_port":%[1]d}},`+
+				`{"to_host":{"internal_port":%[2]s}}]}`,
+			ports[name], buildCache,
+		)
+		createFrom(t, c, name, spec)
+		c.start("exec", name, "--", "python3", "-c", boot, name, strconv.Itoa(ports[name]), "9999")
+		waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", ports[name]), name)
+	}
+
+	for _, name := range []string{"preview-1", "preview-2", "preview-3"} {
+		ports[name] = freePort(t)
+		start(name)
+
+		if _, code := c.run("exec", name, "--", "python3", "-c", probe, buildCache); code != 0 {
+			t.Errorf("%s didn't reach the host's build cache", name)
+		}
+
+		waitListening(t, c, name, ports[name], 9999)
+	}
+
+	if _, code := c.run("delete", "preview-1"); code != 0 {
+		t.Fatal("delete preview-1 failed")
+	}
+
+	start("preview-1")
+
+	if _, code := c.run("delete", "preview-1", "preview-2", "preview-3"); code != 0 {
+		t.Fatal("delete failed")
+	}
+
+	for name, port := range ports {
+		if _, err := get(fmt.Sprintf("http://127.0.0.1:%d", port)); err == nil {
+			t.Errorf("%s still answers after delete", name)
+		}
+	}
+}
+
+// TestManyPreviewsOnOneHostWithCompose runs two previews of one repository whose boots run the
+// same Compose file, from directories of the same name, publishing the same port: each reaches its
+// own container on localhost, and delete removes them.
+func TestManyPreviewsOnOneHostWithCompose(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "docker", "python3")
+
+	if out, err := exec.Command("docker", "compose", "version").CombinedOutput(); err != nil {
+		t.Skipf("needs Docker Compose: %v: %s", err, out)
+	}
+
+	names := []string{"compose-1", "compose-2"}
+
+	for _, name := range names {
+		dir := composeApp(t, name)
+
+		createFrom(t, c, name, `{"routes":[{"to_docker":{}}]}`)
+
+		up := c.command("exec", name, "--", "docker", "compose", "up", "-d", "--wait")
+		up.Dir = dir
+
+		if out, err := up.CombinedOutput(); err != nil {
+			t.Fatalf("%s: compose up: %v: %s", name, err, out)
+		}
+	}
+
+	for _, name := range names {
+		out, code := c.run("exec", name, "--", "python3", "-c", fetch, "http://127.0.0.1:5432/")
+		if code != 0 || strings.TrimSpace(out) != name {
+			t.Errorf("%s: localhost:5432 answered %q, want its own container", name, out)
+		}
+	}
+
+	if _, code := c.run(append([]string{"delete"}, names...)...); code != 0 {
+		t.Fatal("delete failed")
+	}
+
+	for _, name := range names {
+		label := "label=" + dockerproxy.Label + "=" + name
+
+		out, _ := exec.Command("docker", "ps", "-aq", "--filter", label).Output()
+		if len(strings.TrimSpace(string(out))) > 0 {
+			t.Errorf("%s's containers outlived it", name)
+		}
+	}
+}
+
+// composeApp writes a Compose project to a directory called app, of its own, whose one service
+// publishes port 5432 and answers with `reply`, and returns the directory.
+func composeApp(t *testing.T, reply string) string {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), "app")
+
+	files := map[string]string{
+		"compose.yaml": "services:\n  web:\n    image: busybox:1.36\n" +
+			"    command: httpd -f -p 80 -h /www\n" +
+			"    ports: [\"5432:80\"]\n    volumes: [\"./www:/www:ro\"]\n",
+		"www/index.html": reply + "\n",
+	}
+
+	for path, content := range files {
+		path = filepath.Join(dir, path)
+
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return dir
+}
+
+// TestManyBootsInOneSandbox runs the sequence for several stacks in one sandbox, one per phone:
+// boot each on the same ports, find the ports it opened, one of them late, and expose each stack
+// on a loopback address of its own at the same port numbers, where a device host's forward reaches
+// it.
+func TestManyBootsInOneSandbox(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+
+	stackPorts := []int{3000, 8081, 9999}
+
+	for i, name := range []string{"phone-1", "phone-2", "phone-3"} {
+		c.namespace(name)
+		c.start("exec", name, "--", "python3", "-c", boot, name, "3000", "8081", "9999@1")
+
+		waitListening(t, c, name, stackPorts...)
+
+		ip := fmt.Sprintf("127.0.0.%d", 11+i)
+		for _, port := range stackPorts {
+			route := fmt.Sprintf("from-host --internal-port %d --external-port %d --external-ip %s",
+				port, port, ip)
+			if _, code := c.route(name, route); code != 0 {
+				t.Fatalf("%s: route %s failed", name, route)
+			}
+		}
+
+		for _, port := range stackPorts {
+			waitFor(t, fmt.Sprintf("http://%s:%d", ip, port), name)
+		}
+	}
+}
+
+// createFrom creates the namespace `name` from `spec`, the namespace as JSON, and deletes it when
+// the test ends.
+func createFrom(t *testing.T, c cli, name, spec string) {
+	t.Helper()
+
+	create := c.command("create", name, "-f", "-")
+	create.Stdin = strings.NewReader(spec)
+
+	if out, err := create.CombinedOutput(); err != nil {
+		t.Fatalf("create %s: %v: %s", name, err, out)
+	}
+
+	t.Cleanup(func() { _ = c.command("delete", name).Run() })
+}
+
+// waitListening waits until the namespace `name` shows each of `ports` in listening_ports.
+func waitListening(t *testing.T, c cli, name string, ports ...int) {
+	t.Helper()
+
+	listening := func() bool {
+		out, _ := c.run("get", name)
+		got := listeningPorts(t, out)
+
+		return !slices.ContainsFunc(ports, func(p int) bool { return !slices.Contains(got, p) })
+	}
+
+	if !eventually(listening, 10*time.Second) {
+		out, _ := c.run("get", name)
+		t.Fatalf("%s listens on %v, want %v", name, listeningPorts(t, out), ports)
+	}
+}
+
+// TestBlockedDomains checks that DNS queries for a blocked name, or a name under it, get NXDOMAIN
+// from the namespace, while other names, a lookalike among them, go on to the resolver.
+func TestBlockedDomains(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+
+	udp, err := net.ListenPacket("udp", "127.0.0.154:53")
+	if err != nil {
+		t.Skipf("can't serve DNS on the host's loopback: %v", err)
+	}
+
+	echoUDP(t, udp)
+
+	resolvConf := filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.WriteFile(resolvConf, []byte("nameserver 127.0.0.154\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c.env = append(c.env, "NETWORK_NAMESPACE_RESOLV_CONF="+resolvConf)
+	c.namespace("dns", "to-internet --blocked-domain blocked.test")
+
+	out, code := c.run("exec", "dns", "--", "python3", "-c", lookup,
+		"blocked.test", "API.Blocked.Test", "allowed.test", "notblocked.test")
+	if code != 0 {
+		t.Fatalf("exec exited %d", code)
+	}
+
+	want := map[string]string{
+		"blocked.test":     "rcode-3",
+		"API.Blocked.Test": "rcode-3",
+		"allowed.test":     "forwarded",
+		"notblocked.test":  "forwarded",
+	}
+
+	got := results(out)
+	for name, result := range want {
+		if got[name] != result {
+			t.Errorf("%s: %q, want %q", name, got[name], result)
+		}
+	}
 }
 
 // TestExecNotRunning checks that exec exits 125 when it fails itself, as when the namespace isn't
@@ -1144,8 +1383,8 @@ func TestRouteRemove(t *testing.T) {
 	}
 }
 
-// TestRouteFile checks that route -f adds a file's routes, that --overwrite replaces the
-// namespace's routes with them, and that -f doesn't go with a KIND or --remove.
+// TestRouteFile checks that route -f adds a file's routes, and that -f doesn't go with a KIND or
+// --remove.
 func TestRouteFile(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("web", "to-host --internal-port 5432")
@@ -1161,14 +1400,9 @@ func TestRouteFile(t *testing.T) {
 			"adding", []string{"-f", "-"}, `{"routes": [{"to_internet": {}}]}`, 0,
 			[]string{"to_host", "to_internet"},
 		},
-		{
-			"overwriting", []string{"-f", "-", "--overwrite"},
-			`{"name": "web", "routes": [{"to_internet": {}}]}`, 0, []string{"to_internet"},
-		},
 		{"another name", []string{"-f", "-"}, `{"name": "api", "routes": []}`, 125, nil},
 		{"with a kind", []string{"to-internet", "-f", "-"}, `{"routes": []}`, 125, nil},
 		{"with --remove", []string{"-f", "-", "--remove"}, `{"routes": []}`, 125, nil},
-		{"--overwrite without -f", []string{"to-internet", "--overwrite"}, ``, 125, nil},
 	}
 
 	for _, test := range tests {
@@ -1431,6 +1665,48 @@ class H(http.server.BaseHTTPRequestHandler):
 socketserver.TCPServer(("127.0.0.1", 3000), H).serve_forever()
 `
 
+// boot is a Python program that stands in for a boot: it answers every GET with its first argument
+// on each port it's given after that, on every address, a port given as PORT@SECONDS only after
+// that long.
+const boot = `
+import http.server, socketserver, sys, threading, time
+reply = sys.argv[1].encode()
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(reply)
+    def log_message(self, *args): pass
+def serve(port, delay):
+    time.sleep(delay)
+    socketserver.TCPServer(("0.0.0.0", port), H).serve_forever()
+for spec in sys.argv[2:]:
+    port, _, delay = spec.partition("@")
+    threading.Thread(target=serve, args=(int(port), float(delay or 0)), daemon=True).start()
+threading.Event().wait()
+`
+
+// fetch is a Python program that prints what GET on the URL in its first argument answers.
+const fetch = `
+import sys, urllib.request
+print(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode())
+`
+
+// lookup is a Python program that sends a DNS query for each name it's given to 127.0.0.154:53,
+// and prints the name with "forwarded" if the resolver echoed it, or the answer's rcode.
+const lookup = `
+import socket, struct, sys
+def query(name):
+    labels = b"".join(bytes([len(l)]) + l.encode() for l in name.split("."))
+    header = struct.pack(">HHHHHH", 7, 0x0100, 1, 0, 0, 0)
+    message = header + labels + b"\x00" + struct.pack(">HH", 1, 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(2)
+    s.sendto(message, ("127.0.0.154", 53))
+    reply = s.recvfrom(512)[0]
+    return "forwarded" if reply.startswith(b"udp-") else "rcode-%d" % (reply[3] & 15)
+for name in sys.argv[1:]:
+    print(name, query(name))
+`
+
 // stuck is a Python program that listens on 127.0.0.1:3000 and never accepts.
 const stuck = `
 import socket, time
@@ -1634,13 +1910,11 @@ func inboundPorts(t *testing.T, out string) []int {
 	t.Helper()
 
 	var namespace struct {
-		Status struct {
-			Routes []struct {
-				FromHost *struct {
-					ExternalPort int `json:"external_port"`
-				} `json:"from_host"`
-			} `json:"routes"`
-		} `json:"status"`
+		Routes []struct {
+			FromHost *struct {
+				ExternalPort int `json:"external_port"`
+			} `json:"from_host"`
+		} `json:"routes"`
 	}
 
 	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
@@ -1649,7 +1923,7 @@ func inboundPorts(t *testing.T, out string) []int {
 
 	var ports []int
 
-	for _, route := range namespace.Status.Routes {
+	for _, route := range namespace.Routes {
 		if route.FromHost != nil {
 			ports = append(ports, route.FromHost.ExternalPort)
 		}
@@ -1708,4 +1982,88 @@ func eventually(done func() bool, timeout time.Duration) bool {
 	}
 
 	return false
+}
+
+// TestRouteFileTakesGetBack checks that get's output, routes with their picked values filled in,
+// can go back to route -f and replace -f without opening a second host port.
+func TestRouteFileTakesGetBack(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("back")
+
+	c.run("route", "back", "from-host", "--internal-port", "3000")
+
+	out, _ := c.run("get", "back")
+	before := inboundPorts(t, out)
+
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"added", []string{"route", "back", "-f", "-"}},
+		{"replaced", []string{"replace", "back", "-f", "-"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := c.with(t).command(test.args...)
+			command.Stdin = strings.NewReader(out)
+
+			if result, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, result)
+			}
+
+			after, _ := c.with(t).run("get", "back")
+			if got := inboundPorts(t, after); !slices.Equal(got, before) {
+				t.Errorf("host ports %v, want %v", got, before)
+			}
+		})
+	}
+}
+
+// TestReplace checks that replace creates a namespace that isn't running, makes a running one
+// exactly what the file says, and refuses a change to its subnet or another namespace's file.
+func TestReplace(t *testing.T) {
+	c := newCLI(t)
+
+	t.Cleanup(func() { _ = c.command("delete", "replaced").Run() })
+
+	tests := []struct {
+		name  string
+		stdin string
+		code  int
+		want  []string
+	}{
+		{"creating", `{"routes": [{"to_host": {"internal_port": 5432}}]}`, 0, []string{"to_host"}},
+		{
+			"replacing",
+			`{"name": "replaced", "routes": [{"to_internet": {}}]}`,
+			0,
+			[]string{"to_internet"},
+		},
+		{"another subnet", `{"routes": [], "subnet": "10.8.0.0/24"}`, 125, nil},
+		{"another name", `{"name": "other", "routes": []}`, 125, nil},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := c.with(t).command("replace", "replaced", "-f", "-")
+			command.Stdin = strings.NewReader(test.stdin)
+
+			out, _ := command.Output()
+			if code := command.ProcessState.ExitCode(); code != test.code {
+				t.Fatalf("exited %d, want %d: %s", code, test.code, out)
+			}
+
+			if test.code != 0 {
+				return
+			}
+
+			for _, kind := range []string{"to_host", "to_internet"} {
+				got, want := strings.Contains(string(out), kind), slices.Contains(test.want, kind)
+				if got != want {
+					t.Errorf("%s in %s is %v, want %v", kind, out, got, want)
+				}
+			}
+		})
+	}
 }

@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 // Package tcpproxy carries TCP connections across the namespace's boundary: Inbound listens on
 // host ports and connects to ports inside, and Outbound listens on ports inside and connects to the
 // host.

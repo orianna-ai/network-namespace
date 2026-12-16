@@ -42,7 +42,8 @@ network-namespace delete a b   # ends everything in them
 |---|---|
 | `create NAME [-f FILE]` | Starts the namespace, unless it's running, and prints it as JSON |
 | `route NAME KIND [--FIELD VALUE]... [--remove]` | Adds a route, or removes routes |
-| `route NAME -f FILE [--overwrite]` | Adds a file's routes, or replaces the routes with them |
+| `route NAME -f FILE` | Adds a file's routes |
+| `replace NAME -f FILE` | Makes the namespace what a file says, creating it if it isn't running |
 | `exec NAME [--] COMMAND...` | Runs a command inside, on exec's stdio, directory and environment |
 | `get NAME` | Prints the namespace as JSON |
 | `list` | Prints the running namespaces as a JSON array |
@@ -57,13 +58,27 @@ describes each command in full, including the JSON, the exit codes and the files
 | Kind | Lets |
 |---|---|
 | `from-host --internal-port PORT [--external-port PORT]` | the host reach a port inside, on its `127.0.0.1` |
-| `to-internet [--external-port PORT]` | commands inside reach public addresses, and DNS |
+| `to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--blocked-domain NAME]...` | commands inside reach public addresses, and DNS |
 | `to-host [--internal-port PORT [--external-port PORT]]` | commands inside reach the host's `localhost` |
 | `to-docker [--docker-host DOCKER_HOST] [--external-ip IP]` | commands inside use a Docker daemon |
 
-Internal ports are inside the namespace, external ports on the host. Private and link-local
-addresses, such as the cloud's metadata server, are never reachable. `route` changes a running
-namespace's routes without stopping the commands in it.
+Internal ports are inside the namespace, external ports on the host. Private (RFC 1918),
+link-local and other special-purpose addresses, such as the cloud's metadata server, are never
+reachable. Everything else is the internet, including a GKE cluster's service range, where the
+Kubernetes API answers. `--blocked-cidr` refuses a range anyway, for commands `exec` runs (Docker
+containers' traffic doesn't pass through the namespace):
+
+```sh
+network-namespace route web to-internet --blocked-cidr 34.118.224.0/20           # add a block
+network-namespace route web to-internet --blocked-cidr 34.118.224.0/20 --remove  # remove it
+network-namespace route web to-internet --blocked-domain example.com             # NXDOMAIN
+```
+
+`--blocked-domain` blocks a name and every name under it, in DNS only: a command that uses an IP,
+its own resolver, or DNS over TCP or HTTPS gets past it, so pair it with `--blocked-cidr`.
+
+`route` changes a running namespace's routes without stopping the commands in it. Adding a route
+the namespace has updates its settings, as `route --help` describes.
 
 With `to-docker`, `DOCKER_HOST` inside reaches a proxy of a Docker daemon: `--docker-host`, written
 as `DOCKER_HOST` is, by default the `DOCKER_HOST` of whoever runs `route`, or
@@ -73,6 +88,31 @@ namespaces can each run a container on port 5432. `exec` sets `COMPOSE_PROJECT_N
 namespace's name unless it's set, so two namespaces running Compose in same-named directories, or
 with the same `name:`, get containers of their own. `delete` removes the containers, volumes and
 networks the namespace created.
+
+## How it works
+
+The CLI (`cmd`) asks `client` to talk to a namespace's daemon over a Unix socket. `create` starts
+that daemon in the background; it serves an HTTP API (`server`) and starts a helper inside new
+user, network, IPC and UTS namespaces, which brings up loopback and a TAP device and runs
+commands. A userspace TCP/IP stack in the daemon (`netstack`) serves the TAP device: `firewall`
+decides where each connection a command opens may go, and the daemon carries it out over an
+ordinary socket. `tcpproxy` carries host ports in to ports inside, and `dockerproxy` serves the
+Docker API inside for `to-docker`.
+
+| Package | Does |
+|---|---|
+| `api` | The namespace and its routes as JSON, and their validation |
+| `client` | Starts a namespace's daemon, and calls its API |
+| `daemon` | Runs one namespace: its helper, network stack, routes and proxies |
+| `server` | Serves the daemon's HTTP API and exec socket |
+| `netns` | Starts the helper inside the namespaces, and asks it for sockets and commands |
+| `netstack` | gVisor's TCP/IP stack on the TAP device, for connections out |
+| `firewall` | Where a connection out may go, by the routes |
+| `tcpproxy` | Host ports to ports inside, and ports inside to containers on the host |
+| `dockerproxy` | The Docker API proxy: labels, publish addresses and port forwards |
+| `paths` | Where each namespace keeps its sockets, lock and log |
+| `seqpacket`, `unixsocket` | JSON messages with file descriptors, and Unix sockets with long paths |
+| `sockdiag` | The sockets listening inside, from the kernel's socket diagnostics |
 
 ## Limits
 
@@ -108,4 +148,4 @@ for i in 2 3 4 5; do sudo ifconfig lo0 alias 127.0.0.$i up; done
   `/usr/bin/python3`, and hardened-runtime programs that refuse `DYLD_` variables, run without it,
   with the host's `localhost`.
 - `exec` becomes its command, so a command a signal ends is reported as signalled, not as 128+N.
-- `to-docker` isn't supported yet.
+- `to-docker`, and `to-internet`'s `blocked_cidrs` and `blocked_domains`, aren't supported yet.

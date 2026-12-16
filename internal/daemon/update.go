@@ -64,7 +64,7 @@ func (d *Daemon) checkUpdate(spec api.NamespaceSpec) (api.NamespaceSpec, error) 
 
 	spec.Subnet, spec.MTU = d.spec.Subnet, d.spec.MTU
 
-	return spec.WithDefaults(), nil
+	return spec.WithDefaults().WithoutDuplicates(), nil
 }
 
 // ErrClosed is returned when the routes are changed once the namespace has begun to end.
@@ -73,8 +73,10 @@ var ErrClosed = errors.New("the namespace is ending")
 // ErrNoRoute is returned when no route matches the one RemoveRoutes is given.
 var ErrNoRoute = errors.New("no route matches")
 
-// RemoveRoutes removes the routes that match `filter`, as [api.Route.Matches] has it. An inbound
-// route whose host port was picked matches the port it picked, too.
+// RemoveRoutes removes the routes whose key fields match `filter`'s, as [api.Route.MatchesKey]
+// has it, or, if `filter` gives values of a list field, removes just those values from them. An
+// inbound route whose host port was picked matches the port it picked, too. It's an error if no
+// route matches, or if a matching route has a setting other than one `filter` gives.
 func (d *Daemon) RemoveRoutes(filter api.Route) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -83,16 +85,34 @@ func (d *Daemon) RemoveRoutes(filter api.Route) error {
 		return ErrClosed
 	}
 
-	spec := d.spec
+	spec, matched := d.spec, false
 	spec.Routes = []api.Route{}
 
 	for i, route := range d.spec.Routes {
-		if !route.Matches(filter) && (i >= len(d.routes) || !d.routes[i].Matches(filter)) {
+		running := route
+		if i < len(d.routes) {
+			running = d.routes[i]
+		}
+
+		if !route.MatchesKey(filter) && !running.MatchesKey(filter) {
 			spec.Routes = append(spec.Routes, route)
+			continue
+		}
+
+		if route.CheckSettings(filter) != nil {
+			if err := running.CheckSettings(filter); err != nil {
+				return err
+			}
+		}
+
+		matched = true
+
+		if filter.HasListValues() {
+			spec.Routes = append(spec.Routes, route.WithoutValues(filter))
 		}
 	}
 
-	if len(spec.Routes) == len(d.spec.Routes) {
+	if !matched {
 		return fmt.Errorf("%w %s", ErrNoRoute, filter)
 	}
 
@@ -122,7 +142,7 @@ func (d *Daemon) addRoute(spec *api.NamespaceSpec, route api.Route) {
 	clashes := func(running api.Route) bool { return running.Clashes(route) }
 
 	if i := slices.IndexFunc(d.routes, clashes); i >= 0 &&
-		!spec.Routes[i].Equal(route) {
+		spec.Routes[i].Key() != route.Key() {
 		spec.Routes[i] = route
 		return
 	}

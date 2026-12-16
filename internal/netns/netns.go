@@ -382,10 +382,29 @@ func (n *Namespace) call(r request, files ...*os.File) ([]*os.File, response, er
 	return passed, result, nil
 }
 
-// connect connects a copy of `socket`, an unconnected TCP socket, to `address`, waiting up to
-// `timeout`. The copy is non-blocking, so that the runtime's poller waits for it, and it connects
-// on the first call of Write's function, as Write forgets what was writable before it starts.
+// connect connects `socket`, a socket the helper opened inside, to `address`, giving up after
+// `timeout`. It connects a non-blocking copy through the runtime's poller, so a signal to the
+// process can't interrupt it as it would a blocking connect with a timeout.
 func connect(socket *os.File, address netip.AddrPort, timeout time.Duration) (net.Conn, error) {
+	file, err := nonblockingCopy(socket)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	if err := file.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, err
+	}
+
+	if err := connectPolled(file, sockaddr(address)); err != nil {
+		return nil, fmt.Errorf("dial %s: %w", address, err)
+	}
+
+	return net.FileConn(file)
+}
+
+// nonblockingCopy is a non-blocking duplicate of `socket`, closed on exec.
+func nonblockingCopy(socket *os.File) (*os.File, error) {
 	fd, err := unix.FcntlInt(socket.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -396,64 +415,66 @@ func connect(socket *os.File, address netip.AddrPort, timeout time.Duration) (ne
 		return nil, err
 	}
 
-	file := os.NewFile(uintptr(fd), "socket")
-	defer file.Close()
+	return os.NewFile(uintptr(fd), "socket"), nil
+}
 
-	var sockaddr unix.Sockaddr
+// sockaddr is `address` as the kernel takes it.
+func sockaddr(address netip.AddrPort) unix.Sockaddr {
 	if address.Addr().Is4() {
-		sockaddr = &unix.SockaddrInet4{Port: int(address.Port()), Addr: address.Addr().As4()}
-	} else {
-		sockaddr = &unix.SockaddrInet6{Port: int(address.Port()), Addr: address.Addr().As16()}
+		return &unix.SockaddrInet4{Port: int(address.Port()), Addr: address.Addr().As4()}
 	}
 
-	if err := file.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
-		return nil, err
-	}
+	return &unix.SockaddrInet6{Port: int(address.Port()), Addr: address.Addr().As16()}
+}
 
+// connectPolled starts a connect on `file`, a non-blocking socket, and waits on the runtime's
+// poller until it completes, fails, or passes the file's write deadline. It starts the connect
+// inside Write's function, as Write forgets what was writable before it starts.
+func connectPolled(file *os.File, address unix.Sockaddr) error {
 	raw, err := file.SyscallConn()
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	var (
-		started    bool
-		connectErr error
+		started bool
+		result  error
 	)
 
 	err = raw.Write(func(fd uintptr) bool {
 		if !started {
 			started = true
-			connectErr = unix.Connect(int(fd), sockaddr)
+			result = unix.Connect(int(fd), address)
 
-			return !errors.Is(connectErr, unix.EINPROGRESS)
+			return !errors.Is(result, unix.EINPROGRESS)
 		}
 
-		connectErr = nil
+		result = connectResult(int(fd))
 
-		code, err := unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_ERROR)
-		if err != nil {
-			connectErr = err
-			return true
-		}
-
-		if code != 0 {
-			connectErr = unix.Errno(code)
-			return true
-		}
-
-		_, err = unix.Getpeername(int(fd))
-
-		return !errors.Is(err, unix.ENOTCONN)
+		return !errors.Is(result, unix.ENOTCONN)
 	})
-	if err == nil {
-		err = connectErr
-	}
-
 	if err != nil {
-		return nil, fmt.Errorf("dial %s: %w", address, err)
+		return err
 	}
 
-	return net.FileConn(file)
+	return result
+}
+
+// connectResult is how a non-blocking connect on `fd` ended once the socket is writable: nil if it
+// connected, its error if it failed, and ENOTCONN if it hasn't finished.
+func connectResult(fd int) error {
+	code, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+	if err != nil {
+		return err
+	}
+
+	if code != 0 {
+		return unix.Errno(code)
+	}
+
+	_, err = unix.Getpeername(fd)
+
+	return err
 }
 
 // helperError is an error the helper reported, which wraps its errno if it has one.

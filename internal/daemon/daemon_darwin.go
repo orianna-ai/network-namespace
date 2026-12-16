@@ -123,7 +123,8 @@ func makeDirs(root, name string) error {
 // Get describes the namespace.
 func (d *Daemon) Get() api.Namespace {
 	d.mu.Lock()
-	spec, routes := d.spec, d.routes
+	spec := d.spec
+	spec.Routes = d.routes
 	d.mu.Unlock()
 
 	return api.Namespace{
@@ -133,7 +134,6 @@ func (d *Daemon) Get() api.Namespace {
 			PID:            os.Getpid(),
 			IP:             d.loopbackIP.String(),
 			GatewayIP:      gatewayIP,
-			Routes:         routes,
 			Dir:            paths.NamespaceDir(d.root, d.name),
 			ListeningPorts: listening(paths.ListeningPortsDir(d.root, d.name), d.loopbackIP),
 		},

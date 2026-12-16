@@ -7,8 +7,11 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/orianna-ai/network-namespace/internal/dnsfilter"
 )
 
 // Route is one way connections go into or out of the namespace. Exactly one field is set, and each
@@ -69,6 +72,74 @@ func (f FromHost) validate() error {
 type ToInternet struct {
 	// ExternalPort is the only port they may reach, or every port if 0.
 	ExternalPort uint16 `json:"external_port,omitempty"`
+
+	// BlockedCIDRs are address ranges they may not reach even though they're on the internet, such
+	// as a Kubernetes cluster's service range. A bare IP is a range of one address.
+	BlockedCIDRs []string `json:"blocked_cidrs,omitempty"`
+
+	// BlockedDomains are DNS names they may not resolve, each with every name under it: the
+	// namespace answers queries for them with NXDOMAIN.
+	BlockedDomains []string `json:"blocked_domains,omitempty"`
+}
+
+// validate reports what's wrong with the route, if anything.
+func (t ToInternet) validate() error {
+	for _, cidr := range t.BlockedCIDRs {
+		if _, err := ParseCIDR(cidr); err != nil {
+			return err
+		}
+	}
+
+	for _, domain := range t.BlockedDomains {
+		if !validDomain(dnsfilter.Normalize(domain)) {
+			return fmt.Errorf("blocked_domains: %q isn't a DNS name", domain)
+		}
+	}
+
+	return nil
+}
+
+// validDomain reports whether `name` is a DNS name: dot-separated labels of 1 to 63 letters,
+// digits, hyphens and underscores, 253 bytes at most.
+func validDomain(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+
+	for label := range strings.SplitSeq(name, ".") {
+		if label == "" || len(label) > 63 || strings.ContainsFunc(label, notInLabel) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// notInLabel reports whether `c` can't be in a DNS label as validDomain takes one.
+func notInLabel(c rune) bool {
+	return (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_'
+}
+
+// Blocks reports whether the route keeps commands from reaching `address`.
+func (t ToInternet) Blocks(address netip.Addr) bool {
+	return slices.ContainsFunc(t.BlockedCIDRs, func(cidr string) bool {
+		prefix, err := ParseCIDR(cidr)
+		return err == nil && prefix.Contains(address.Unmap())
+	})
+}
+
+// ParseCIDR parses `cidr`, an address range as 10.0.0.0/8, or a bare IP as a range of one address.
+func ParseCIDR(cidr string) (netip.Prefix, error) {
+	if ip, err := netip.ParseAddr(cidr); err == nil {
+		return netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()), nil
+	}
+
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("blocked_cidrs: %q isn't a CIDR or an IP", cidr)
+	}
+
+	return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()).Masked(), nil
 }
 
 // ToHost lets commands inside reach the host's localhost: at the gateway address, and at 127.0.0.1
@@ -213,7 +284,7 @@ func (r Route) String() string {
 
 	words := []string{commandKind(r.Kind())}
 	for _, f := range r.fields() {
-		if value := f.get(); value != "" {
+		for _, value := range f.get() {
 			words = append(words, "--"+f.name, value)
 		}
 	}
@@ -237,6 +308,9 @@ func (r Route) validate() error {
 	case r.FromHost != nil:
 		return r.FromHost.validate()
 
+	case r.ToInternet != nil:
+		return r.ToInternet.validate()
+
 	case r.ToHost != nil:
 		return r.ToHost.validate()
 
@@ -246,19 +320,6 @@ func (r Route) validate() error {
 	default:
 		return nil
 	}
-}
-
-// Equal reports whether `r` and `other` are the same route: of the same kind, with the same fields.
-func (r Route) Equal(other Route) bool {
-	return equalValues(r.FromHost, other.FromHost) &&
-		equalValues(r.ToInternet, other.ToInternet) &&
-		equalValues(r.ToHost, other.ToHost) &&
-		equalValues(r.ToDocker, other.ToDocker)
-}
-
-// equalValues reports whether `a` and `b` are both nil, or point to equal values.
-func equalValues[T comparable](a, b *T) bool {
-	return a == b || a != nil && b != nil && *a == *b
 }
 
 // Clashes reports whether `r` and `other` can't both be routes: two inbound routes listening on
@@ -317,36 +378,22 @@ func ParseRoute(args []string) (Route, error) {
 	return route, nil
 }
 
-// Matches reports whether the route is of `filter`'s kind and has each field `filter` sets.
-func (r Route) Matches(filter Route) bool {
-	if r.Kind() != filter.Kind() {
-		return false
-	}
-
-	values := map[string]string{}
-	for _, f := range r.fields() {
-		values[f.name] = f.get()
-	}
-
-	for _, f := range filter.fields() {
-		if value := f.get(); value != "" && value != values[f.name] {
-			return false
-		}
-	}
-
-	return true
-}
-
 // field is one of a route's fields, by its flag's name.
 type field struct {
 	// name is the field's flag, without its dashes: its JSON name, with - for _.
 	name string
 
-	// get writes the field's value, or "" if it's empty.
-	get func() string
+	// get writes the field's values: none if it's empty, and one unless it's a list.
+	get func() []string
 
-	// set parses `value` into the field.
+	// set parses `value` into the field, or adds it to a list.
 	set func(value string) error
+
+	// key reports whether the field says which route it is. A route's other fields are settings.
+	key bool
+
+	// list reports whether the field holds a list of values.
+	list bool
 }
 
 // fields are the route's fields, in the order String writes them.
@@ -354,15 +401,19 @@ func (r Route) fields() []field {
 	switch {
 	case r.FromHost != nil:
 		return []field{
-			stringField("external-ip", &r.FromHost.ExternalIP),
-			portField("external-port", &r.FromHost.ExternalPort),
-			portField("internal-port", &r.FromHost.InternalPort),
+			key(stringField("external-ip", &r.FromHost.ExternalIP)),
+			key(portField("external-port", &r.FromHost.ExternalPort)),
+			key(portField("internal-port", &r.FromHost.InternalPort)),
 		}
 	case r.ToInternet != nil:
-		return []field{portField("external-port", &r.ToInternet.ExternalPort)}
+		return []field{
+			key(portField("external-port", &r.ToInternet.ExternalPort)),
+			cidrsField("blocked-cidr", &r.ToInternet.BlockedCIDRs),
+			domainsField("blocked-domain", &r.ToInternet.BlockedDomains),
+		}
 	case r.ToHost != nil:
 		return []field{
-			portField("internal-port", &r.ToHost.InternalPort),
+			key(portField("internal-port", &r.ToHost.InternalPort)),
 			portField("external-port", &r.ToHost.ExternalPort),
 		}
 	case r.ToDocker != nil:
@@ -391,9 +442,62 @@ func (r Route) set(name, value string) error {
 func stringField(name string, p *string) field {
 	return field{
 		name: name,
-		get:  func() string { return *p },
+		get:  func() []string { return nonEmpty(*p) },
 		set:  func(value string) error { *p = value; return nil },
 	}
+}
+
+// cidrsField is the list field `name`, held in `p`, of address ranges. Each flag adds one.
+func cidrsField(name string, p *[]string) field {
+	return field{
+		name: name,
+		get:  func() []string { return *p },
+		set: func(value string) error {
+			prefix, err := ParseCIDR(value)
+			if err != nil {
+				return fmt.Errorf("--%s %q isn't a CIDR or an IP", name, value)
+			}
+
+			*p = union(*p, []string{prefix.String()})
+
+			return nil
+		},
+		list: true,
+	}
+}
+
+// domainsField is the list field `name`, held in `p`, of DNS names. Each flag adds one.
+func domainsField(name string, p *[]string) field {
+	return field{
+		name: name,
+		get:  func() []string { return *p },
+		set: func(value string) error {
+			domain := dnsfilter.Normalize(value)
+			if !validDomain(domain) {
+				return fmt.Errorf("--%s %q isn't a DNS name", name, value)
+			}
+
+			*p = union(*p, []string{domain})
+
+			return nil
+		},
+		list: true,
+	}
+}
+
+// key marks `f` as one of the fields that say which route it is.
+func key(f field) field {
+	f.key = true
+	return f
+}
+
+// nonEmpty is `value` alone, or nothing if it's empty.
+func nonEmpty(value string) []string {
+	if value == "" {
+		return nil
+	}
+
+	return []string{value}
 }
 
 // portField is the port field `name`, held in `p`. A port of 0 is empty, so a flag can't set it: a
@@ -401,12 +505,12 @@ func stringField(name string, p *string) field {
 func portField(name string, p *uint16) field {
 	return field{
 		name: name,
-		get: func() string {
+		get: func() []string {
 			if *p == 0 {
-				return ""
+				return nil
 			}
 
-			return strconv.Itoa(int(*p))
+			return []string{strconv.Itoa(int(*p))}
 		},
 		set: func(value string) error {
 			port, err := strconv.ParseUint(value, 10, 16)
