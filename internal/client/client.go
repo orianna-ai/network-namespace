@@ -19,6 +19,10 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
 
+// DeleteTimeout is how long Delete waits for the namespace to end, which includes removing its
+// Docker containers, volumes and networks.
+const DeleteTimeout = 90 * time.Second
+
 // Timeout is how long a call to a namespace's API can take. Exec has no timeout.
 const Timeout = 30 * time.Second
 
@@ -89,7 +93,7 @@ func (c *Client) Delete() error {
 		return err
 	}
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(DeleteTimeout)
 	for time.Now().Before(deadline) {
 		if !sameSocket(path, socket) {
 			return nil
@@ -98,7 +102,7 @@ func (c *Client) Delete() error {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	return fmt.Errorf("%s didn't end within 10s", c.name)
+	return fmt.Errorf("%s didn't end within %s", c.name, DeleteTimeout)
 }
 
 // sameSocket reports whether the file at `path` is still `socket`. A new socket can reuse the old

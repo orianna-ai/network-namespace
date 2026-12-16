@@ -3,7 +3,10 @@ package dockerproxy
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -260,5 +263,86 @@ func rewrite(t *testing.T, proxy *Proxy, body, key string, v any) {
 	_, raw := member(create, key)
 	if err := json.Unmarshal(raw, v); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestRewriteBodyLabelsVolumeMounts checks that a container's mounts of type volume label the
+// volumes they create, and that other mounts are left as they are.
+func TestRewriteBodyLabelsVolumeMounts(t *testing.T) {
+	proxy, _, _ := newProxy(t)
+
+	body := `{"HostConfig":{"Mounts":[
+		{"Type":"volume","Source":"data","Target":"/data","VolumeOptions":{"Labels":{"x":"y"}}},
+		{"Type":"volume","Target":"/cache"},
+		{"Type":"bind","Source":"/src","Target":"/src"}]}}`
+
+	var host struct {
+		Mounts []struct {
+			Type          string
+			VolumeOptions *struct{ Labels map[string]string }
+		}
+	}
+
+	rewrite(t, proxy, body, "HostConfig", &host)
+
+	want := []map[string]string{{"x": "y", Label: "a"}, {Label: "a"}, nil}
+
+	for i, mount := range host.Mounts {
+		var got map[string]string
+		if mount.VolumeOptions != nil {
+			got = mount.VolumeOptions.Labels
+		}
+
+		if !maps.Equal(got, want[i]) {
+			t.Errorf("mount %d (%s): labels %v, want %v", i, mount.Type, got, want[i])
+		}
+	}
+}
+
+// TestNamedVolumes checks which binds of a container create request are named volumes.
+func TestNamedVolumes(t *testing.T) {
+	tests := []struct {
+		name  string
+		binds string
+		want  []string
+	}{
+		{name: "named", binds: `["pgdata:/var/lib/postgresql/data"]`, want: []string{"pgdata"}},
+		{name: "with-mode", binds: `["cache:/cache:ro"]`, want: []string{"cache"}},
+		{name: "host-paths", binds: `["/src:/src","./app:/app","~/x:/x"]`, want: nil},
+		{name: "none", binds: `null`, want: nil},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := `{"HostConfig":{"Binds":` + test.binds + `}}`
+			if got := namedVolumes([]byte(body)); !slices.Equal(got, test.want) {
+				t.Errorf("namedVolumes = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// TestCreateLabelsNamedVolumes checks that a container create that mounts a named volume creates
+// it labelled first, so that Docker doesn't create it unlabelled.
+func TestCreateLabelsNamedVolumes(t *testing.T) {
+	proxy, docker, _ := newProxy(t)
+	address := startProxy(t, proxy)
+
+	body := `{"Image":"postgres","HostConfig":{"Binds":["pgdata:/var/lib/postgresql/data"]}}`
+
+	response, err := http.Post("http://"+address+"/containers/create", "application/json",
+		strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	response.Body.Close()
+
+	requests := docker.passed()
+	volume := `POST /volumes/create {"Labels":{"network-namespace.name":"a"},"Name":"pgdata"}`
+
+	if len(requests) != 2 || !strings.HasPrefix(requests[0], volume) ||
+		!strings.HasPrefix(requests[1], "POST /containers/create") {
+		t.Errorf("passed %q, want the volume created labelled, then the container", requests)
 	}
 }

@@ -199,7 +199,9 @@ to 65520.
 `DOCKER_HOST` to it for commands `exec` starts. Requests pass through to the host's daemon at
 `external_address`, except that:
 
-- Containers created inside are labelled `network-namespace.name=NAME`.
+- Containers, volumes and networks created inside are labelled `network-namespace.name=NAME`.
+  `delete` removes them, as `docker compose down --volumes` would, the containers' anonymous
+  volumes too.
 - TCP ports they publish on a wildcard or loopback address, or with `-P`, are published on
   `external_ip` instead, and reach `localhost` inside. So two namespaces with different
   `external_ip`s can each run a container on port 5432. UDP ports are published on `external_ip`
