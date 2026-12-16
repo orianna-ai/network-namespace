@@ -210,8 +210,9 @@ type Process struct {
 	// n is the namespace the command runs in.
 	n *Namespace
 
-	// status is the socket the helper writes the command's exit to.
-	status *os.File
+	// status is the socket the helper writes the command's exit to. It's a connection on the
+	// runtime's poller, so a Wait holds no thread while the command runs.
+	status *net.UnixConn
 }
 
 // Exec starts `command` inside the namespace, with `env`, in `dir`, on the files `stdio`: its
@@ -222,10 +223,13 @@ func (n *Namespace) Exec(command, env []string, dir string, stdio [3]*os.File) (
 		return nil, err
 	}
 
-	status := os.NewFile(uintptr(fds[0]), "exit")
-
 	remote := os.NewFile(uintptr(fds[1]), "exit")
 	defer remote.Close()
+
+	status, err := unixConn(os.NewFile(uintptr(fds[0]), "exit"))
+	if err != nil {
+		return nil, err
+	}
 
 	_, result, err := n.call(request{Op: opExec, Command: command, Env: env, Dir: dir},
 		stdio[0], stdio[1], stdio[2], remote)
@@ -243,11 +247,23 @@ func (p *Process) Wait() int {
 	defer p.status.Close()
 
 	var e exit
-	if _, err := seqpacket.Receive(int(p.status.Fd()), &e); err != nil {
+	if _, err := seqpacket.ReceiveUnix(p.status, &e); err != nil {
 		return api.SignalExit(unix.SIGKILL)
 	}
 
 	return e.Code
+}
+
+// unixConn is `file`, a Unix socket, as a connection on the runtime's poller. It closes `file`.
+func unixConn(file *os.File) (*net.UnixConn, error) {
+	defer file.Close()
+
+	conn, err := net.FileConn(file)
+	if err != nil {
+		return nil, err
+	}
+
+	return conn.(*net.UnixConn), nil
 }
 
 // Signal sends `sig` to the process's process group.
