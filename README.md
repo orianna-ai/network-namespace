@@ -103,8 +103,9 @@ the namespace: `create` does.
 - Creates and routes of one name at once are safe: one create creates the namespace, and the
   routes are all added to it.
 
-Inbound routes that stay keep their host ports and their connections. Outbound changes apply to new
-connections: open ones keep working after their route is removed, UDP flows for up to 10 minutes.
+Inbound routes that stay keep their host ports and their connections, and removed ones close
+theirs. Outbound changes apply to new connections: open ones keep working after their route is
+removed, UDP flows for up to 10 minutes.
 
 To set every route at once, give `route -f` the namespace as JSON. It adds those routes, and with
 `--overwrite` it replaces all of the namespace's routes with them:
