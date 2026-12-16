@@ -55,6 +55,37 @@ func TestTarget(t *testing.T) {
 			"",
 		},
 		{
+			"internet range blocked",
+			[]string{"to-internet --blocked-cidr 34.118.224.0/20"},
+			false,
+			"34.118.224.1:443",
+			"",
+		},
+		{
+			"internet address blocked",
+			[]string{"to-internet --blocked-cidr 8.8.4.4 --blocked-cidr 34.118.224.0/20"},
+			false,
+			"8.8.4.4:53",
+			"",
+		},
+		{
+			"internet outside the blocked range",
+			[]string{"to-internet --blocked-cidr 34.118.224.0/20"},
+			false,
+			"34.118.240.1:443",
+			"34.118.240.1:443",
+		},
+		{
+			"internet blocked on every port, reached by a route for one port",
+			[]string{
+				"to-internet --blocked-cidr 34.118.224.0/20",
+				"to-internet --external-port 443",
+			},
+			false,
+			"34.118.224.1:443",
+			"34.118.224.1:443",
+		},
+		{
 			"resolver on any internet port",
 			[]string{"to-internet --external-port 443"},
 			false,
