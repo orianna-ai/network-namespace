@@ -236,8 +236,7 @@ func (c *Client) call(method, path string, body, result any) error {
 
 	response, err := c.http.Do(request)
 	if err != nil {
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
+		if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 			return fmt.Errorf(
 				"%s didn't answer within %s; see %s",
 				c.name,

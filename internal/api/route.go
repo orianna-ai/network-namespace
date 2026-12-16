@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -44,7 +45,7 @@ type FromHost struct {
 
 func (f FromHost) validate() error {
 	if f.InternalPort == 0 {
-		return fmt.Errorf("a route from the host needs its port inside")
+		return errors.New("a route from the host needs its port inside")
 	}
 
 	if f.ExternalIP != "" {
@@ -77,7 +78,7 @@ type ToHost struct {
 
 func (t ToHost) validate() error {
 	if t.InternalPort == 0 && t.ExternalPort != 0 {
-		return fmt.Errorf("a route to a host port needs the port inside it maps to")
+		return errors.New("a route to a host port needs the port inside it maps to")
 	}
 
 	return nil

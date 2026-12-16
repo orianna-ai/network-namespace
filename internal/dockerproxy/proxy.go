@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -174,9 +175,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusSwitchingProtocols {
-		for key, values := range response.Header {
-			w.Header()[key] = values
-		}
+		maps.Copy(w.Header(), response.Header)
 
 		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)
@@ -184,7 +183,13 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, buffered, err := w.(http.Hijacker).Hijack()
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "the connection can't be taken over", http.StatusInternalServerError)
+		return
+	}
+
+	client, buffered, err := hijacker.Hijack()
 	if err != nil {
 		return
 	}
@@ -694,9 +699,7 @@ func (p *Proxy) forwardContainer(id string) {
 // filters is the Docker API filter for the namespace's containers, with `more` filters.
 func (p *Proxy) filters(more map[string][]string) string {
 	filters := map[string][]string{"label": {Label + "=" + p.Name}}
-	for key, values := range more {
-		filters[key] = values
-	}
+	maps.Copy(filters, more)
 
 	encoded, _ := json.Marshal(filters)
 
@@ -846,7 +849,7 @@ func (p *Proxy) get(path string, v any) error {
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s", response.Status)
+		return errors.New(response.Status)
 	}
 
 	return json.NewDecoder(response.Body).Decode(v)

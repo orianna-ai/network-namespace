@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -521,8 +522,8 @@ func lookPath(name string, env []string) (string, error) {
 	path := "/usr/local/bin:/usr/bin:/bin"
 
 	for _, kv := range env {
-		if len(kv) > 5 && kv[:5] == "PATH=" {
-			path = kv[5:]
+		if value, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = value
 		}
 	}
 
