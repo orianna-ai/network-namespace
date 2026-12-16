@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"syscall"
 
+	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 )
 
@@ -23,6 +23,9 @@ const (
 	// sizeofInetDiagMsg is the size of an inet_diag_msg.
 	sizeofInetDiagMsg = 72
 )
+
+// maxDumpAttempts is how many times a dump interrupted by a change to the sockets is tried.
+const maxDumpAttempts = 5
 
 // Listener is a listening TCP socket.
 type Listener struct {
@@ -37,20 +40,10 @@ type Listener struct {
 // socket diagnostics for listening sockets only, which, unlike reading /proc/net/tcp, doesn't walk
 // the kernel's table of every connection. A host without IPv6 has only IPv4 sockets.
 func Listeners() ([]Listener, error) {
-	fd, err := unix.Socket(
-		unix.AF_NETLINK,
-		unix.SOCK_DGRAM|unix.SOCK_CLOEXEC,
-		unix.NETLINK_SOCK_DIAG,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer unix.Close(fd)
-
-	var sockets []Listener
+	var listeners []Listener
 
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
-		found, err := dump(fd, family)
+		found, err := dump(family)
 		if family == unix.AF_INET6 &&
 			(errors.Is(err, unix.EAFNOSUPPORT) || errors.Is(err, unix.ENOENT)) {
 			continue
@@ -60,65 +53,67 @@ func Listeners() ([]Listener, error) {
 			return nil, err
 		}
 
-		sockets = append(sockets, found...)
+		listeners = append(listeners, found...)
 	}
 
-	return sockets, nil
+	return listeners, nil
 }
 
-// dump lists the listening TCP sockets of `family`. It sends the kernel a netlink header, then an
-// inet_diag_req_v2 asking for TCP sockets in the listen state.
-func dump(fd int, family uint8) ([]Listener, error) {
-	request := make([]byte, unix.SizeofNlMsghdr+sizeofInetDiagReqV2)
-	binary.NativeEndian.PutUint32(request[0:], uint32(len(request)))
-	binary.NativeEndian.PutUint16(request[4:], unix.SOCK_DIAG_BY_FAMILY)
-	binary.NativeEndian.PutUint16(request[6:], unix.NLM_F_REQUEST|unix.NLM_F_DUMP)
-	request[16] = family
-	request[17] = unix.IPPROTO_TCP
-	binary.NativeEndian.PutUint32(request[20:], 1<<unix.BPF_TCP_LISTEN)
+// dump lists the listening TCP sockets of `family`, trying again, up to maxDumpAttempts times, if
+// a change to the sockets interrupts the dump.
+func dump(family uint8) (listeners []Listener, err error) {
+	for range maxDumpAttempts {
+		listeners, err = dumpOnce(family)
+		if !errors.Is(err, nl.ErrDumpInterrupted) {
+			break
+		}
+	}
 
-	kernel := &unix.SockaddrNetlink{Family: unix.AF_NETLINK}
-	if err := unix.Sendto(fd, request, 0, kernel); err != nil {
+	return listeners, err
+}
+
+// dumpOnce lists the listening TCP sockets of `family` in one dump.
+func dumpOnce(family uint8) ([]Listener, error) {
+	request := nl.NewNetlinkRequest(nl.SOCK_DIAG_BY_FAMILY, unix.NLM_F_DUMP)
+	request.AddData(&listenRequest{family: family})
+
+	messages, err := request.Execute(unix.NETLINK_SOCK_DIAG, nl.SOCK_DIAG_BY_FAMILY)
+	if err != nil {
 		return nil, err
 	}
 
-	var sockets []Listener
+	listeners := make([]Listener, 0, len(messages))
 
-	buffer := make([]byte, 64<<10)
-
-	for {
-		n, _, err := unix.Recvfrom(fd, buffer, 0)
+	for _, message := range messages {
+		listener, err := parse(message)
 		if err != nil {
 			return nil, err
 		}
 
-		messages, err := syscall.ParseNetlinkMessage(buffer[:n])
-		if err != nil {
-			return nil, err
-		}
-
-		for _, message := range messages {
-			switch message.Header.Type {
-			case unix.NLMSG_DONE:
-				return sockets, nil
-			case unix.NLMSG_ERROR:
-				if len(message.Data) >= 4 {
-					if errno := -int32(binary.NativeEndian.Uint32(message.Data)); errno != 0 {
-						return nil, syscall.Errno(errno)
-					}
-				}
-
-				return sockets, nil
-			}
-
-			socket, err := parse(message.Data)
-			if err != nil {
-				return nil, err
-			}
-
-			sockets = append(sockets, socket)
-		}
+		listeners = append(listeners, listener)
 	}
+
+	return listeners, nil
+}
+
+// listenRequest is an inet_diag_req_v2 asking for the TCP sockets of a family in the listen state.
+type listenRequest struct {
+	// family is the address family of the sockets, AF_INET or AF_INET6.
+	family uint8
+}
+
+// Len is the size of an inet_diag_req_v2.
+func (r *listenRequest) Len() int { return sizeofInetDiagReqV2 }
+
+// Serialize is the request as the kernel reads it: its family, protocol and states, and an
+// empty socket ID.
+func (r *listenRequest) Serialize() []byte {
+	b := make([]byte, r.Len())
+	b[0] = r.family
+	b[1] = unix.IPPROTO_TCP
+	binary.NativeEndian.PutUint32(b[4:], 1<<unix.BPF_TCP_LISTEN)
+
+	return b
 }
 
 // parse reads the address and port of an inet_diag_msg.
@@ -139,11 +134,11 @@ func parse(msg []byte) (Listener, error) {
 	return Listener{Address: address, Port: port}, nil
 }
 
-// Ports returns the sorted, distinct ports of sockets.
-func Ports(sockets []Listener) []uint16 {
-	ports := make([]uint16, 0, len(sockets))
-	for _, socket := range sockets {
-		ports = append(ports, socket.Port)
+// Ports returns the sorted, distinct ports of `listeners`.
+func Ports(listeners []Listener) []uint16 {
+	ports := make([]uint16, 0, len(listeners))
+	for _, listener := range listeners {
+		ports = append(ports, listener.Port)
 	}
 
 	slices.Sort(ports)

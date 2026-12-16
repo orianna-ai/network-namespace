@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// socketPair is a connected pair of SOCK_SEQPACKET sockets, closed when the test ends.
 func socketPair(t *testing.T) (a, b int) {
 	t.Helper()
 
@@ -28,6 +29,7 @@ func socketPair(t *testing.T) (a, b int) {
 	return fds[0], fds[1]
 }
 
+// TestSendAndReceive checks that a message sent with a file arrives with it.
 func TestSendAndReceive(t *testing.T) {
 	a, b := socketPair(t)
 
@@ -54,6 +56,7 @@ func TestSendAndReceive(t *testing.T) {
 	}
 }
 
+// TestSendRefusesAMessageOverTheLimit checks that Send refuses a message over maxMessage bytes.
 func TestSendRefusesAMessageOverTheLimit(t *testing.T) {
 	a, _ := socketPair(t)
 
@@ -63,6 +66,7 @@ func TestSendRefusesAMessageOverTheLimit(t *testing.T) {
 	}
 }
 
+// TestReceiveAfterClose checks that Receive returns ErrClosed once the other side has shut down.
 func TestReceiveAfterClose(t *testing.T) {
 	a, b := socketPair(t)
 	if err := unix.Shutdown(a, unix.SHUT_WR); err != nil {

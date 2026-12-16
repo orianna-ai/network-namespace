@@ -13,13 +13,15 @@ func Normalize(name string) string {
 	return strings.TrimSuffix(strings.ToLower(name), ".")
 }
 
-// Blocked reports whether `name` is one of `domains`, or a name under one: example.com blocks
-// itself and api.example.com, but not notexample.com. `domains` are normalized.
-func Blocked(name string, domains []string) bool {
+// blocked reports whether `name` is one of `domains`, or a name under one: example.com blocks
+// itself and api.example.com, but not notexample.com. `domains` are normalized. It builds no
+// string for each domain, as it runs on every DNS query.
+func blocked(name string, domains []string) bool {
 	name = Normalize(name)
 
 	for _, domain := range domains {
-		if name == domain || strings.HasSuffix(name, "."+domain) {
+		rest, ok := strings.CutSuffix(name, domain)
+		if ok && (rest == "" || strings.HasSuffix(rest, ".")) {
 			return true
 		}
 	}
@@ -38,7 +40,7 @@ func Reply(query []byte, domains []string) []byte {
 	}
 
 	question, err := parser.Question()
-	if err != nil || !Blocked(question.Name.String(), domains) {
+	if err != nil || !blocked(question.Name.String(), domains) {
 		return nil
 	}
 
