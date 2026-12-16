@@ -1,0 +1,227 @@
+package dockerproxy
+
+import (
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
+)
+
+// fakeContainer is a container the fake Docker daemon has.
+type fakeContainer struct {
+	// Labels are the container's labels.
+	Labels map[string]string
+
+	// Running reports whether the container runs.
+	Running bool
+
+	// Ports are where the container publishes its ports.
+	Ports map[string][]binding
+}
+
+// fakeDocker serves the parts of the Docker API the proxy calls itself, and records the requests
+// it passes through.
+type fakeDocker struct {
+	// containers are the daemon's containers, by ID.
+	containers map[string]fakeContainer
+
+	// mu guards requests.
+	mu sync.Mutex
+
+	// requests are the requests passed through, as "METHOD path body".
+	requests []string
+}
+
+func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/images/nginx/json":
+		_, _ = io.WriteString(w, `{"Config":{"ExposedPorts":{"80/tcp":{}}}}`)
+
+	case r.Method == http.MethodGet && r.URL.Path == "/containers/json":
+		var list []map[string]string
+
+		for id, container := range f.containers {
+			if container.Running && container.Labels[Label] == "a" {
+				list = append(list, map[string]string{"Id": id})
+			}
+		}
+
+		_ = json.NewEncoder(w).Encode(list)
+
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/"):
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/"), "/json")
+
+		container, ok := f.containers[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Id":              id,
+			"Config":          map[string]any{"Labels": container.Labels},
+			"State":           map[string]any{"Running": container.Running},
+			"NetworkSettings": map[string]any{"Ports": container.Ports},
+		})
+
+	case r.Method == http.MethodGet && r.URL.Path == "/events":
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+
+	case strings.HasSuffix(r.URL.Path, "/attach"):
+		http.Error(w, `{"message":"no such container"}`, http.StatusNotFound)
+
+	default:
+		body, _ := io.ReadAll(r.Body)
+
+		f.mu.Lock()
+		f.requests = append(f.requests, r.Method+" "+r.URL.Path+" "+string(body))
+		f.mu.Unlock()
+
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"Id":"new"}`)
+	}
+}
+
+// passed is the requests passed through so far.
+func (f *fakeDocker) passed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.requests)
+}
+
+// fakeOutbound records the forwards the proxy makes.
+type fakeOutbound struct {
+	// mu guards ports.
+	mu sync.Mutex
+
+	// ports are the forwards, by port.
+	ports map[uint16]tcpproxy.OutboundPort
+}
+
+func (f *fakeOutbound) Add(
+	port uint16,
+	target netip.AddrPort,
+	owner string,
+) (tcpproxy.OutboundPort, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	forward := tcpproxy.OutboundPort{Port: port, Target: target.String(), Owner: owner}
+	f.ports[port] = forward
+
+	return forward, nil
+}
+
+func (f *fakeOutbound) RemoveOwner(owner string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for port, forward := range f.ports {
+		if forward.Owner == owner {
+			delete(f.ports, port)
+		}
+	}
+}
+
+func (f *fakeOutbound) List() []tcpproxy.OutboundPort {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var ports []tcpproxy.OutboundPort
+	for _, forward := range f.ports {
+		ports = append(ports, forward)
+	}
+
+	slices.SortFunc(ports, func(a, b tcpproxy.OutboundPort) int { return int(a.Port - b.Port) })
+
+	return ports
+}
+
+// testContainers are the fake daemon's containers: one of namespace a's, one of b's, and one the
+// host started.
+var testContainers = map[string]fakeContainer{
+	"mine": {
+		Labels:  map[string]string{Label: "a"},
+		Running: true,
+		Ports: map[string][]binding{
+			"80/tcp": {{HostIp: "127.0.0.2", HostPort: "8080"}},
+			"53/udp": {{HostIp: "127.0.0.2", HostPort: "5353"}},
+		},
+	},
+	"theirs": {
+		Labels:  map[string]string{Label: "b"},
+		Running: true,
+		Ports:   map[string][]binding{"80/tcp": {{HostIp: "127.0.0.2", HostPort: "8081"}}},
+	},
+	"hosts": {
+		Running: true,
+		Ports:   map[string][]binding{"80/tcp": {{HostIp: "127.0.0.2", HostPort: "8082"}}},
+	},
+}
+
+// newProxy returns namespace a's proxy, publishing on 127.0.0.2, in front of a fake daemon.
+func newProxy(t *testing.T) (*Proxy, *fakeDocker, *fakeOutbound) {
+	t.Helper()
+
+	docker := &fakeDocker{containers: testContainers}
+	server := httptest.NewServer(docker)
+	t.Cleanup(server.Close)
+
+	outbound := &fakeOutbound{ports: map[uint16]tcpproxy.OutboundPort{}}
+	proxy := &Proxy{
+		Name:     "a",
+		Address:  netip.MustParseAddr("127.0.0.2"),
+		Upstream: server.Listener.Addr().String(),
+		Outbound: outbound,
+		ctx:      t.Context(),
+	}
+
+	return proxy, docker, outbound
+}
+
+// startProxy starts `proxy` on a free port, and returns its address.
+func startProxy(t *testing.T, proxy *Proxy) string {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxy.Start(listener)
+	t.Cleanup(proxy.Close)
+
+	return listener.Addr().String()
+}
+
+// rewrite rewrites a create request's `body` with `proxy`, and decodes the result's `key` into
+// `v`.
+func rewrite(t *testing.T, proxy *Proxy, body, key string, v any) {
+	t.Helper()
+
+	rewritten, err := proxy.rewriteBody([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var create map[string]json.RawMessage
+	if err := json.Unmarshal(rewritten, &create); err != nil {
+		t.Fatal(err)
+	}
+
+	_, raw := member(create, key)
+	if err := json.Unmarshal(raw, v); err != nil {
+		t.Fatal(err)
+	}
+}
