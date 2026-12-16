@@ -6,6 +6,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,6 +157,22 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 	}
 	defer response.Body.Close()
 
+	err = decodeReply(response, result)
+	if other := response.Header.Get(api.VersionHeader); err != nil && other != api.Version() {
+		return fmt.Errorf(
+			"namespace %s runs network-namespace %s, not %s; delete and create it again: %w",
+			c.name,
+			cmp.Or(other, "of another version"),
+			api.Version(),
+			err,
+		)
+	}
+
+	return err
+}
+
+// decodeReply decodes the API's reply into `result`, or returns the error the API gave.
+func decodeReply(response *http.Response, result any) error {
 	if response.StatusCode != http.StatusOK {
 		var failure struct {
 			Error string `json:"error"`

@@ -227,6 +227,7 @@ func removeRoutes(d *daemon.Daemon) http.HandlerFunc {
 // reply writes `v` as JSON.
 func reply(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(api.VersionHeader, api.Version())
 
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -240,6 +241,7 @@ func reply(w http.ResponseWriter, v any) {
 // replyError writes `err` as JSON, {"error": "..."}, with `status`.
 func replyError(w http.ResponseWriter, status int, err error) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(api.VersionHeader, api.Version())
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
