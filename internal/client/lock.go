@@ -10,18 +10,32 @@ import (
 )
 
 // Lock takes the namespace's lock, waiting for it if it's taken, and returns the function that
-// lets it go. create holds it while it checks whether the namespace is running and starts it.
+// lets it go. create holds it while it checks whether the namespace is running and starts it, and
+// delete while it removes the namespace's folder. A lock taken on a file delete removed meanwhile
+// is let go and taken again, on the new file.
 func Lock(root, name string) (func(), error) {
-	lock, err := namespaceLock(root, name)
-	if err != nil {
-		return nil, err
-	}
+	for {
+		lock, err := namespaceLock(root, name)
+		if err != nil {
+			return nil, err
+		}
 
-	if err := lock.Lock(); err != nil {
-		return nil, fmt.Errorf("lock %s: %w", lock.Path(), err)
-	}
+		if err := lock.Lock(); err != nil {
+			return nil, fmt.Errorf("lock %s: %w", lock.Path(), err)
+		}
 
-	return func() { lock.Close() }, nil
+		held, err := lock.Stat()
+		if err != nil {
+			lock.Close()
+			return nil, err
+		}
+
+		if onDisk, err := os.Stat(lock.Path()); err == nil && os.SameFile(held, onDisk) {
+			return func() { lock.Close() }, nil
+		}
+
+		lock.Close()
+	}
 }
 
 // namespaceLock is the namespace's lock file, in its folder.

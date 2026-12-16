@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -939,12 +940,18 @@ func TestRouteFileChecksRangesFirst(t *testing.T) {
 	}
 }
 
-// TestLogAppends checks that recreating a namespace appends to its log.
-func TestLogAppends(t *testing.T) {
+// TestDeleteRemovesFolder checks that delete removes the namespace's folder, with its log, so a
+// namespace created again under the name starts a log of its own.
+func TestDeleteRemovesFolder(t *testing.T) {
 	c := newCLI(t)
 
 	c.namespace("logged")
 	c.run("delete", "logged")
+
+	if _, err := os.Stat(paths.NamespaceDir(c.dir(), "logged")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder after delete: %v, want it gone", err)
+	}
+
 	c.namespace("logged")
 
 	log, err := os.ReadFile(paths.LogFile(c.dir(), "logged"))
@@ -952,8 +959,8 @@ func TestLogAppends(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if n := strings.Count(string(log), ": starting logged ---"); n != 2 {
-		t.Errorf("the log has %d starts, want 2: %s", n, log)
+	if n := strings.Count(string(log), ": starting logged ---"); n != 1 {
+		t.Errorf("the log has %d starts, want 1: %s", n, log)
 	}
 }
 
