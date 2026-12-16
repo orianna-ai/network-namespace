@@ -8,8 +8,13 @@ import (
 	"os"
 
 	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 )
+
+// routeLocalnet is IPV4_DEVCONF_ROUTE_LOCALNET, the index of route_localnet in a device's IPv4
+// settings.
+const routeLocalnet = 26
 
 // setupNetwork brings up loopback and a TAP device with a default route through the gateway, and
 // returns the TAP device for the daemon to serve.
@@ -80,4 +85,37 @@ func openTap(name string) (*os.File, error) {
 	}
 
 	return os.NewFile(uintptr(fd), name), nil
+}
+
+// setRouteLocalnet lets packets from 127.0.0.1 leave through the device `name`, and their replies
+// come back, or stops them. It sets the device's own route_localnet over netlink, because
+// /proc/sys is read-only in containers such as Kubernetes pods.
+func setRouteLocalnet(name string, on bool) error {
+	link, err := netlink.LinkByName(name)
+	if err != nil {
+		return fmt.Errorf("route loopback addresses: %w", err)
+	}
+
+	var value uint32
+	if on {
+		value = 1
+	}
+
+	request := nl.NewNetlinkRequest(unix.RTM_SETLINK, unix.NLM_F_ACK)
+
+	message := nl.NewIfInfomsg(unix.AF_UNSPEC)
+	message.Index = int32(link.Attrs().Index)
+	request.AddData(message)
+
+	spec := nl.NewRtAttr(unix.IFLA_AF_SPEC, nil)
+	spec.AddRtAttr(unix.AF_INET, nil).
+		AddRtAttr(unix.IFLA_INET_CONF, nil).
+		AddRtAttr(routeLocalnet, nl.Uint32Attr(value))
+	request.AddData(spec)
+
+	if _, err := request.Execute(unix.NETLINK_ROUTE, 0); err != nil {
+		return fmt.Errorf("route loopback addresses through %s: %w", name, err)
+	}
+
+	return nil
 }
