@@ -18,7 +18,10 @@ import (
 )
 
 // dropCapabilities empties the calling thread's ambient and inheritable capabilities, so that
-// commands it starts get none of the helper's, whether or not their files have capabilities.
+// commands it starts get none of the helper's, whether or not their files have capabilities. A
+// caller who is root is root in the namespace's user namespace too, and the kernel gives root's
+// commands every capability there on exec, as it does outside; they reach no further than the
+// namespace.
 func dropCapabilities() error {
 	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
 		return err
@@ -37,33 +40,13 @@ func dropCapabilities() error {
 }
 
 // exec starts a command on the files it was passed: stdin, stdout, stderr and its exit socket, and
-// returns its pid. It releases the process, which sets its Pid to -1, as signals go to the
-// command's process group by the pid returned.
+// returns its pid. The exit socket stays open until reap writes the command's exit to it. The
+// helper reaps its commands itself, so it releases the process once it has the pid; signal finds
+// the command's process group by that pid.
 func (h *helper) exec(r request, files []*os.File) (int, error) {
 	defer seqpacket.CloseFiles(files[:3])
 
-	if len(r.Command) == 0 {
-		files[3].Close()
-		return 0, errors.New("no command")
-	}
-
-	path := r.Command[0]
-	if filepath.Base(path) == path {
-		found, err := lookPath(path, r.Env)
-		if err != nil {
-			files[3].Close()
-			return 0, err
-		}
-
-		path = found
-	}
-
-	process, err := os.StartProcess(path, r.Command, &os.ProcAttr{
-		Dir:   r.Dir,
-		Env:   r.Env,
-		Files: files[:3],
-		Sys:   &syscall.SysProcAttr{Setpgid: true},
-	})
+	process, err := start(r, files[:3])
 	if err != nil {
 		files[3].Close()
 		return 0, err
@@ -78,6 +61,31 @@ func (h *helper) exec(r request, files []*os.File) (int, error) {
 	_ = process.Release()
 
 	return pid, nil
+}
+
+// start starts the command `r` asks for on `stdio`, in a process group of its own. A command
+// named without a slash is looked for on the PATH in its own environment.
+func start(r request, stdio []*os.File) (*os.Process, error) {
+	if len(r.Command) == 0 {
+		return nil, errors.New("no command")
+	}
+
+	path := r.Command[0]
+	if filepath.Base(path) == path {
+		found, err := lookPath(path, r.Env, r.Dir)
+		if err != nil {
+			return nil, err
+		}
+
+		path = found
+	}
+
+	return os.StartProcess(path, r.Command, &os.ProcAttr{
+		Dir:   r.Dir,
+		Env:   r.Env,
+		Files: stdio,
+		Sys:   &syscall.SysProcAttr{Setpgid: true},
+	})
 }
 
 // reap collects every exited child, as a subreaper must, and reports the exits of the commands it
@@ -124,9 +132,13 @@ func (h *helper) signal(pid int, sig unix.Signal) error {
 	return unix.Kill(-pid, sig)
 }
 
-// lookPath finds name on the PATH in env, the command's environment rather than the helper's.
-func lookPath(name string, env []string) (string, error) {
-	path := "/usr/local/bin:/usr/bin:/bin"
+// defaultPath is the PATH a command whose environment sets none is looked for on.
+const defaultPath = "/usr/local/bin:/usr/bin:/bin"
+
+// lookPath finds `name` on the PATH in `env`, the command's environment rather than the helper's.
+// An empty or relative PATH entry is taken from `dir`, the directory the command runs in.
+func lookPath(name string, env []string, dir string) (string, error) {
+	path := defaultPath
 
 	for _, kv := range env {
 		if value, ok := strings.CutPrefix(kv, "PATH="); ok {
@@ -136,12 +148,12 @@ func lookPath(name string, env []string) (string, error) {
 
 	notExecutable := ""
 
-	for _, dir := range filepath.SplitList(path) {
-		if dir == "" {
-			dir = "."
+	for _, entry := range filepath.SplitList(path) {
+		if !filepath.IsAbs(entry) {
+			entry = filepath.Join(dir, entry)
 		}
 
-		candidate := filepath.Join(dir, name)
+		candidate := filepath.Join(entry, name)
 
 		info, err := os.Stat(candidate)
 		if err != nil || info.IsDir() {
