@@ -9,12 +9,21 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
-// routeFields are the flags that set a route's fields, by name.
-var routeFields = map[string]string{
-	"external-ip":      "the host `IP` from-host listens on, or Docker publishes on",
-	"external-port":    "the host `PORT`",
-	"internal-port":    "the `PORT` inside the namespace",
-	"external-address": "to-docker's Docker daemon, as `HOST:PORT` (default 127.0.0.1:2375)",
+// routeField is a flag that sets a field of a route.
+type routeField struct {
+	// name is the flag's name, without its dashes.
+	name string
+
+	// usage is the flag's help.
+	usage string
+}
+
+// routeFields are the flags that set a route's fields, in the order help lists them.
+var routeFields = []routeField{
+	{"external-ip", "the host `IP` from-host listens on, or Docker publishes on"},
+	{"external-port", "the host `PORT`"},
+	{"internal-port", "the `PORT` inside the namespace"},
+	{"external-address", "to-docker's Docker daemon, as `HOST:PORT` (default 127.0.0.1:2375)"},
 }
 
 var (
@@ -102,6 +111,24 @@ Ports are from 1 to 65535: leave a port's flag out for any port, or a free one.`
 	},
 }
 
+func init() {
+	rootCmd.AddCommand(routeCmd)
+
+	flags := routeCmd.Flags()
+	for _, field := range routeFields {
+		flags.String(field.name, "", field.usage)
+	}
+
+	flags.BoolVar(&routeRemove, "remove", false,
+		"remove the routes of the kind that have every field given, instead of adding one")
+	flags.StringVarP(&routeFile, "filename", "f", "",
+		"a namespace as JSON in `FILE`, or - for stdin")
+	flags.BoolVar(&routeOverwrite, "overwrite", false,
+		"replace the namespace's routes with -f's, instead of adding them")
+
+	once(flags)
+}
+
 // routeOne adds the route KIND [--FIELD VALUE]... to the namespace, or removes the routes it
 // matches.
 func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
@@ -145,29 +172,11 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 func changedFields(cmd *cobra.Command) []string {
 	var args []string
 
-	for name := range routeFields {
-		if flag := cmd.Flags().Lookup(name); flag.Changed {
-			args = append(args, "--"+name, flag.Value.String())
+	for _, field := range routeFields {
+		if flag := cmd.Flags().Lookup(field.name); flag.Changed {
+			args = append(args, "--"+field.name, flag.Value.String())
 		}
 	}
 
 	return args
-}
-
-func init() {
-	rootCmd.AddCommand(routeCmd)
-
-	flags := routeCmd.Flags()
-	for name, usage := range routeFields {
-		flags.String(name, "", usage)
-	}
-
-	flags.BoolVar(&routeRemove, "remove", false,
-		"remove the routes of the kind that have every field given, instead of adding one")
-	flags.StringVarP(&routeFile, "filename", "f", "",
-		"a namespace as JSON in `FILE`, or - for stdin")
-	flags.BoolVar(&routeOverwrite, "overwrite", false,
-		"replace the namespace's routes with -f's, instead of adding them")
-
-	once(flags)
 }
