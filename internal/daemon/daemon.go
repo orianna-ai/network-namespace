@@ -296,7 +296,7 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 // does, except that it replaces an inbound route on the host port that route listens on, even if
 // the spec left the port to be picked.
 func (d *Daemon) addRoute(spec *api.NamespaceSpec, route api.Route) {
-	clashes := func(running api.Route) bool { return api.Clash(running, route) }
+	clashes := func(running api.Route) bool { return running.Clashes(route) }
 
 	if i := slices.IndexFunc(d.routes, clashes); i >= 0 &&
 		!spec.Routes[i].Equal(route) {

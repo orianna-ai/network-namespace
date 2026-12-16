@@ -298,7 +298,7 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 		return []*os.File{file}, response{}, err
 
 	case opListeners:
-		listeners, err := sockdiag.Sockets()
+		listeners, err := sockdiag.Listeners()
 		if err != nil {
 			return nil, response{}, err
 		}
