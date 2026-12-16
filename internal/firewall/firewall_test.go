@@ -31,6 +31,7 @@ func TestTarget(t *testing.T) {
 		return result
 	}
 	resolvers := addresses("169.254.20.10", "203.0.113.53")
+	loopbackResolvers := addresses("127.0.0.53", "169.254.20.10")
 
 	tests := []struct {
 		destination string
@@ -54,6 +55,14 @@ func TestTarget(t *testing.T) {
 		{"169.254.20.10:53", []api.Route{host}, resolvers, ""},
 		{"169.254.20.10:80", []api.Route{internet}, resolvers, ""},
 		{"203.0.113.53:80", []api.Route{internet}, resolvers, ""},
+
+		// A resolver on the host's loopback is reached through the DNS address only.
+		{"192.168.127.4:53", []api.Route{https}, loopbackResolvers, "127.0.0.53:53"},
+		{"192.168.127.4:53", []api.Route{host}, loopbackResolvers, ""},
+		{"192.168.127.4:80", both, loopbackResolvers, ""},
+		{"192.168.127.4:53", both, resolvers, ""},
+		{"127.0.0.53:53", both, loopbackResolvers, ""},
+		{"169.254.20.10:53", []api.Route{internet}, loopbackResolvers, "169.254.20.10:53"},
 
 		// The host's own addresses, but through the gateway.
 		{"198.51.99.2:9998", []api.Route{internet}, resolvers, ""},
@@ -94,6 +103,7 @@ func TestTarget(t *testing.T) {
 			Routes:        test.routes,
 			Gateway:       netip.MustParseAddr("192.168.127.1"),
 			Localhost:     netip.MustParseAddr("192.168.127.3"),
+			DNS:           netip.MustParseAddr("192.168.127.4"),
 			Resolvers:     test.resolvers,
 			HostAddresses: addresses("127.0.0.1", "198.51.99.2", "2600::2", "::1"),
 		}

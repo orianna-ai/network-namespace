@@ -28,7 +28,12 @@ type Policy struct {
 	// inside listens on their port. It reaches the host's localhost.
 	Localhost netip.Addr
 
-	// Resolvers are the host's DNS resolvers, which may be on a private network.
+	// DNS is the address the namespace sends DNS queries to when the host's resolver is on a
+	// loopback address, which inside would be the namespace's own. It reaches the first resolver
+	// on a loopback address.
+	DNS netip.Addr
+
+	// Resolvers are the host's DNS resolvers, which may be on a private network or loopback.
 	Resolvers []netip.Addr
 
 	// HostAddresses are the addresses on the host's interfaces, which a route to the internet
@@ -79,7 +84,23 @@ func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 
 		return netip.AddrPortFrom(loopback, port), nil
 
-	case destination.Port() == 53 && slices.Contains(p.Resolvers, address):
+	case address == p.DNS && p.DNS.IsValid():
+		i := slices.IndexFunc(p.Resolvers, netip.Addr.IsLoopback)
+		if destination.Port() != 53 || i < 0 {
+			return netip.AddrPort{}, fmt.Errorf("%s is no DNS resolver", destination)
+		}
+
+		if !p.hasInternet() {
+			return netip.AddrPort{}, fmt.Errorf(
+				"%s is the host's DNS resolver, which needs a route to the internet",
+				destination,
+			)
+		}
+
+		return netip.AddrPortFrom(p.Resolvers[i], 53), nil
+
+	case destination.Port() == 53 && !address.IsLoopback() &&
+		slices.Contains(p.Resolvers, address):
 		if !p.hasInternet() {
 			return netip.AddrPort{}, fmt.Errorf(
 				"%s is a DNS resolver, which needs a route to the internet",
@@ -168,7 +189,7 @@ func (p Policy) internetPort(port uint16) bool {
 	})
 }
 
-// Resolvers lists the nameservers in the resolv.conf at `path`.
+// Resolvers lists the nameservers in the resolv.conf at `path`, loopback ones included.
 func Resolvers(path string) []netip.Addr {
 	file, err := os.Open(path)
 	if err != nil {

@@ -582,3 +582,125 @@ func TestListAndDelete(t *testing.T) {
 		t.Error("get found web after delete")
 	}
 }
+
+const query = `
+import socket, sys
+def udp():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(2)
+    s.sendto(b"query", ("127.0.0.53", 53))
+    try:
+        return s.recvfrom(100)[0].decode()
+    except Exception as e:
+        return "error: %s" % type(e).__name__
+def tcp():
+    try:
+        s = socket.create_connection(("127.0.0.53", 53), timeout=3)
+        s.sendall(b"query")
+        return s.recv(100).decode()
+    except Exception as e:
+        return "error: %s" % type(e).__name__
+print("udp", udp())
+print("tcp", tcp())
+`
+
+// Names resolve inside with a route to the internet when the host's resolver is on a loopback
+// address, as systemd-resolved's is, though inside that address is the namespace's own.
+func TestLoopbackResolver(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+
+	udp, err := net.ListenPacket("udp", "127.0.0.53:53")
+	if err != nil {
+		t.Skipf("can't serve DNS on the host's loopback: %v", err)
+	}
+	defer udp.Close()
+
+	tcp, err := net.Listen("tcp", "127.0.0.53:53")
+	if err != nil {
+		t.Skipf("can't serve DNS on the host's loopback: %v", err)
+	}
+	defer tcp.Close()
+
+	go func() {
+		buffer := make([]byte, 100)
+
+		for {
+			n, from, err := udp.ReadFrom(buffer)
+			if err != nil {
+				return
+			}
+
+			_, _ = udp.WriteTo(append([]byte("udp-"), buffer[:n]...), from)
+		}
+	}()
+
+	go func() {
+		for {
+			conn, err := tcp.Accept()
+			if err != nil {
+				return
+			}
+
+			buffer := make([]byte, 100)
+			n, _ := conn.Read(buffer)
+			_, _ = conn.Write(append([]byte("tcp-"), buffer[:n]...))
+			conn.Close()
+		}
+	}()
+
+	resolvConf := filepath.Join(t.TempDir(), "resolv.conf")
+	if err := os.WriteFile(resolvConf, []byte("nameserver 127.0.0.53\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c.env = append(c.env, "NETWORK_NAMESPACE_RESOLV_CONF="+resolvConf)
+	answered := map[string]string{"udp": "udp-query", "tcp": "tcp-query"}
+
+	tests := []struct {
+		outbound []string
+		want     map[string]string
+	}{
+		{[]string{"internet"}, answered},
+		{[]string{"internet:443", "host"}, answered},
+		{[]string{"host"}, map[string]string{
+			"udp": "error: TimeoutError",
+			"tcp": "error: ConnectionRefusedError",
+		}},
+		{nil, map[string]string{
+			"udp": "error: TimeoutError",
+			"tcp": "error: ConnectionRefusedError",
+		}},
+	}
+
+	for i, test := range tests {
+		name := fmt.Sprintf("dns-%d", i)
+
+		var args []string
+		for _, route := range test.outbound {
+			args = append(args, "--outbound", route)
+		}
+
+		c.namespace(name, args...)
+
+		out, code := c.run("exec", name, "--", "python3", "-c", query)
+		if code != 0 {
+			t.Fatalf("--outbound %v: exec exited %d", test.outbound, code)
+		}
+
+		got := map[string]string{}
+
+		scanner := bufio.NewScanner(strings.NewReader(out))
+		for scanner.Scan() {
+			if key, value, ok := strings.Cut(scanner.Text(), " "); ok {
+				got[key] = value
+			}
+		}
+
+		for key, value := range test.want {
+			if got[key] != value {
+				t.Errorf("--outbound %v: %s = %q, want %q", test.outbound, key, got[key], value)
+			}
+		}
+	}
+}

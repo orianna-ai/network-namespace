@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"net"
@@ -30,6 +31,7 @@ type Daemon struct {
 	gateway   netip.Addr
 	address   netip.Addr
 	localhost netip.Addr
+	dns       netip.Addr
 
 	ns          *netns.Namespace
 	stack       *netstack.Stack
@@ -69,13 +71,16 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 	}
 	d.address = d.gateway.Next()
 	d.localhost = d.address.Next()
+	d.dns = d.localhost.Next()
 	d.policy.Store(&firewall.Policy{})
 
 	ns, err := netns.Start(netns.Options{
-		Address:  netip.PrefixFrom(d.address, subnet.Bits()),
-		Gateway:  d.gateway,
-		MTU:      spec.MTU,
-		Fallback: d.localhost,
+		Address:   netip.PrefixFrom(d.address, subnet.Bits()),
+		Gateway:   d.gateway,
+		MTU:       spec.MTU,
+		Fallback:  d.localhost,
+		Resolvers: loopbackResolvers(firewall.Resolvers(resolvConf())),
+		DNS:       d.dns,
 	})
 	if err != nil {
 		return nil, err
@@ -91,7 +96,7 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 
 	d.stack, err = netstack.Start(tap, netstack.Config{
 		Gateway:   netip.PrefixFrom(d.gateway, subnet.Bits()),
-		Addresses: []netip.Addr{d.localhost},
+		Addresses: []netip.Addr{d.localhost, d.dns},
 		MTU:       uint32(spec.MTU),
 		Dial:      d.dial,
 	})
@@ -212,7 +217,8 @@ func (d *Daemon) apply(spec api.Spec) error {
 		Routes:        spec.Routes,
 		Gateway:       d.gateway,
 		Localhost:     d.localhost,
-		Resolvers:     firewall.Resolvers("/etc/resolv.conf"),
+		DNS:           d.dns,
+		Resolvers:     firewall.Resolvers(resolvConf()),
 		HostAddresses: hostAddresses,
 	})
 
@@ -438,6 +444,19 @@ func (d *Daemon) listening() []uint16 {
 	}
 
 	return ports
+}
+
+// resolvConf is the host's resolv.conf: NETWORK_NAMESPACE_RESOLV_CONF, for tests, or
+// /etc/resolv.conf.
+func resolvConf() string {
+	return cmp.Or(os.Getenv("NETWORK_NAMESPACE_RESOLV_CONF"), "/etc/resolv.conf")
+}
+
+// loopbackResolvers are the IPv4 loopback addresses among `resolvers`.
+func loopbackResolvers(resolvers []netip.Addr) []netip.Addr {
+	return slices.DeleteFunc(resolvers, func(address netip.Addr) bool {
+		return !address.Is4() || !address.IsLoopback()
+	})
 }
 
 func onOff(on bool) string {
