@@ -70,8 +70,10 @@ A few things worth knowing:
   anyway, such as `--allowed-cidr 10.0.0.0/8` for a cluster's services. Namespaces reach the
   internet over IPv4.
 - With `to-docker`, containers' published ports appear on `localhost` inside, so two namespaces can
-  each run Postgres on 5432. `exec` sets `COMPOSE_PROJECT_NAME` to the namespace's name, and
-  `delete` removes the containers, volumes and networks the namespace created.
+  each run Postgres on 5432. Container, network and volume names are the namespace's own, so both
+  can run a container called `db`, and each lists and removes only its own. Docker stores them as
+  `db.NAMESPACE`. `exec` sets `COMPOSE_PROJECT_NAME` to the namespace's name, and `delete` removes
+  the containers, volumes and networks the namespace created.
 
 ## How it works
 
@@ -85,8 +87,8 @@ CLI talks to the daemon over a Unix socket in `~/.network-namespace`.
 - Only the network is private: commands inside see the host's files and processes, so a namespace
   isn't a security boundary.
 - `to-docker` gives commands full control of the host's Docker daemon, which amounts to root.
-- Container names set with `docker run --name`, `container_name:` or `compose -p` are shared by
-  every namespace.
+- Containers' own outbound traffic leaves through Docker's networks on the host, so `to-internet`'s
+  rules don't apply to it.
 - BuildKit builds aren't checked, so `docker build --network host` runs on the host's network. Set
   `"builder": {"entitlements": {"network-host": false}}` in Docker's `daemon.json` to refuse it.
 - `--blocked-domain` works in DNS only. A command that uses an IP address or its own resolver gets

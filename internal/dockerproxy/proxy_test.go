@@ -180,6 +180,10 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"NetworkSettings": map[string]any{"Ports": container.Ports},
 		})
 
+	case r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/volumes/") ||
+		strings.HasPrefix(r.URL.Path, "/networks/")):
+		http.NotFound(w, r)
+
 	case r.Method == http.MethodGet && r.URL.Path == "/events":
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -867,7 +871,7 @@ func TestCreateLabelsNamedVolumes(t *testing.T) {
 	response.Body.Close()
 
 	requests := docker.passed()
-	volume := `POST /volumes/create {"Labels":{"network-namespace.name":"a"},"Name":"pgdata"}`
+	volume := `POST /volumes/create {"Labels":{"network-namespace.name":"a"},"Name":"pgdata.a"}`
 
 	if len(requests) != 2 || !strings.HasPrefix(requests[0], volume) ||
 		!strings.HasPrefix(requests[1], "POST /containers/create") {

@@ -8,6 +8,7 @@
 //   - Ports containers publish on the host's wildcard or loopback addresses are published on the
 //     namespace's own address instead, and forwarded to the same port on localhost inside. Two
 //     namespaces can then both publish the same ports.
+//   - Container, network and volume names are the namespace's own: see names.
 //   - It refuses requests that would publish ports anywhere else: another address, a swarm
 //     service, or a container or build on the host's network or on the network of a container
 //     another namespace created.
@@ -89,6 +90,9 @@ type Proxy struct {
 	// externalIP is the namespace's own address on the host, where its containers publish ports.
 	externalIP netip.Addr
 
+	// names translates the container, network and volume names the namespace's commands give.
+	names *names
+
 	// outbound carries the ports of the namespace's containers to localhost inside. It outlives
 	// the proxy, so a proxy that replaces this one keeps the forwards it made.
 	outbound Outbound
@@ -139,6 +143,7 @@ func New(
 		network:    network,
 		address:    address,
 	}
+	p.names = &names{namespace: namespace, get: p.get}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	p.transport = &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -157,7 +162,13 @@ func (p *Proxy) Start(listener net.Listener) {
 	reverse := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: daemonHost})
 	reverse.Transport = p.transport
 	reverse.FlushInterval = -1
-	reverse.ModifyResponse = p.afterStart
+	reverse.ModifyResponse = func(response *http.Response) error {
+		if err := p.names.unscopeResponse(response); err != nil {
+			return err
+		}
+
+		return p.afterStart(response)
+	}
 	reverse.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		slog.Warn("pass a request to Docker", "path", r.URL.Path, "err", err)
 		refuse(w, http.StatusBadGateway, err)
@@ -178,11 +189,16 @@ func (p *Proxy) Start(listener net.Listener) {
 	}()
 }
 
-// handler serves the Docker API through `reverse`: it refuses swarm, rewrites container creates
-// and checks builds before they pass, and tunnels upgraded connections.
+// handler serves the Docker API through `reverse`: it translates names, refuses swarm, rewrites
+// container creates and checks builds before they pass, and tunnels upgraded connections.
 func (p *Proxy) handler(reverse *httputil.ReverseProxy) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clean := path.Clean(r.URL.Path)
+		if err := p.names.scopeRequest(r); err != nil {
+			refuse(w, http.StatusBadRequest, err)
+			return
+		}
+
+		clean := r.URL.Path
 		post := r.Method == http.MethodPost
 
 		if post && swarmPath.MatchString(clean) {
