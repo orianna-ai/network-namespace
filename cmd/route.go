@@ -196,7 +196,7 @@ func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
 		return api.Namespace{}, errors.New("give a KIND, or -f FILE")
 	}
 
-	route, err := api.ParseRoute(append([]string{args[1]}, changedFields(cmd)...))
+	route, err := parseRoute(cmd, args[1])
 	if err != nil {
 		return api.Namespace{}, err
 	}
@@ -227,22 +227,39 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 	return client.New(rootDir, args[0]).AddRoutes(cmd.Context(), spec)
 }
 
-// changedFields are the field flags given on the command line, as --name VALUE pairs.
-func changedFields(cmd *cobra.Command) []string {
-	var args []string
+// parseRoute is the route of the kind `kind` that the field flags given on the command line
+// describe.
+func parseRoute(cmd *cobra.Command, kind string) (api.Route, error) {
+	route, err := api.NewRoute(kind)
+	if err != nil {
+		return api.Route{}, err
+	}
+
+	for _, field := range changedFields(cmd) {
+		if err := route.Set(field[0], field[1]); err != nil {
+			return api.Route{}, err
+		}
+	}
+
+	return route, nil
+}
+
+// changedFields are the field flags given on the command line, as name and value pairs.
+func changedFields(cmd *cobra.Command) [][2]string {
+	var fields [][2]string
 
 	for _, field := range routeFields {
 		if flag := cmd.Flags().Lookup(field.name); flag.Changed {
-			args = append(args, "--"+field.name, flag.Value.String())
+			fields = append(fields, [2]string{field.name, flag.Value.String()})
 		}
 	}
 
 	for _, field := range routeListFields {
 		values, _ := cmd.Flags().GetStringArray(field.name)
 		for _, value := range values {
-			args = append(args, "--"+field.name, value)
+			fields = append(fields, [2]string{field.name, value})
 		}
 	}
 
-	return args
+	return fields
 }

@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// TestParseRoute checks that ParseRoute reads each kind's flags, and that String writes the route
-// back as route takes it.
-func TestParseRoute(t *testing.T) {
+// TestNewRoute checks that NewRoute and Set read each kind's flags, and that String writes the
+// route back as route takes it.
+func TestNewRoute(t *testing.T) {
 	tests := []struct {
 		name string
 		args string
@@ -16,7 +16,7 @@ func TestParseRoute(t *testing.T) {
 		{"from the host", "from-host --internal-port 3000", "from-host --internal-port 3000"},
 		{
 			"from a host port and address",
-			"from-host --internal-port=3000 --external-ip ::1 --external-port 32001",
+			"from-host --internal-port 3000 --external-ip ::1 --external-port 32001",
 			"from-host --external-ip ::1 --external-port 32001 --internal-port 3000",
 		},
 		{"to the internet", "to-internet", "to-internet"},
@@ -52,20 +52,18 @@ func TestParseRoute(t *testing.T) {
 		{"a port too big", "from-host --internal-port 65536", ""},
 		{"port 0 inside", "to-host --internal-port 0", ""},
 		{"port 0 on the host", "from-host --internal-port 3000 --external-port 0", ""},
-		{"port 0 on the internet", "to-internet --external-port=0", ""},
-		{"a flag without a value", "to-internet --external-port", ""},
-		{"a value without a flag", "to-internet 443", ""},
+		{"port 0 on the internet", "to-internet --external-port 0", ""},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got := ""
-			if route, err := ParseRoute(strings.Fields(test.args)); err == nil {
+			if route, err := parseRoute(test.args); err == nil {
 				got = route.String()
 			}
 
 			if got != test.want {
-				t.Errorf("ParseRoute(%q) = %q, want %q", test.args, got, test.want)
+				t.Errorf("parseRoute(%q) = %q, want %q", test.args, got, test.want)
 			}
 		})
 	}
@@ -252,12 +250,31 @@ func TestInboundRoutesClash(t *testing.T) {
 func route(t *testing.T, s string) Route {
 	t.Helper()
 
-	route, err := ParseRoute(strings.Fields(s))
+	route, err := parseRoute(s)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	return route
+}
+
+// parseRoute parses `s`, a route as String writes it, with NewRoute and Set: its kind, then each
+// field as --name VALUE.
+func parseRoute(s string) (Route, error) {
+	words := strings.Fields(s)
+
+	route, err := NewRoute(strings.Join(words[:min(len(words), 1)], ""))
+	if err != nil {
+		return Route{}, err
+	}
+
+	for i := 1; i+1 < len(words); i += 2 {
+		if err := route.Set(strings.TrimPrefix(words[i], "--"), words[i+1]); err != nil {
+			return Route{}, err
+		}
+	}
+
+	return route, nil
 }
 
 // routeStrings writes each of `routes` as String does.
