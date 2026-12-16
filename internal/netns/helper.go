@@ -44,25 +44,16 @@ func RunHelper(arg string) int {
 
 	var options Options
 	if err := json.Unmarshal([]byte(arg), &options); err != nil {
-		slog.Error("read the options", "err", err)
-		_ = seqpacket.Send(controlFD, response{Error: "read the options: " + err.Error()})
-
-		return api.ExitFailure
+		return fail("read the options", err)
 	}
 
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
-		slog.Error("become the commands' subreaper", "err", err)
-		_ = seqpacket.Send(controlFD, response{Error: "become a subreaper: " + err.Error()})
-
-		return 125
+		return fail("become the commands' subreaper", err)
 	}
 
 	tap, err := setupNetwork(options)
 	if err != nil {
-		slog.Error("set up the network", "err", err)
-		_ = seqpacket.Send(controlFD, response{Error: "set up the network: " + err.Error()})
-
-		return api.ExitFailure
+		return fail("set up the network", err)
 	}
 
 	if err := setupDNS(tapName, options.Resolvers, options.DNS); err != nil {
@@ -81,6 +72,15 @@ func RunHelper(arg string) int {
 	}
 
 	return h.run()
+}
+
+// fail logs that the helper couldn't do `step`, tells the daemon why the namespace didn't start,
+// and returns the helper's exit code.
+func fail(step string, err error) int {
+	slog.Error(step, "err", err)
+	_ = seqpacket.Send(controlFD, response{Error: step + ": " + err.Error()})
+
+	return api.ExitFailure
 }
 
 // helper is the state of the helper process.
@@ -237,66 +237,80 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 
 	switch r.Op {
 	case opTap:
-		if h.tap == nil {
-			return nil, response{}, errors.New("the TAP device was already passed")
-		}
-
-		tap := h.tap
-		h.tap = nil
-
-		return []*os.File{tap}, response{}, nil
-
+		return h.takeTap()
 	case opExec:
-		if len(files) != 4 {
-			seqpacket.CloseFiles(files)
-			return nil, response{}, fmt.Errorf("exec needs 4 files, got %d", len(files))
-		}
-
-		reply := make(chan execReply, 1)
-		h.execs <- execRequest{request: r, files: files, reply: reply}
-
-		result := <-reply
-
-		return nil, response{PID: result.pid}, result.err
-
+		return h.startExec(r, files)
 	case opSignal:
 		return nil, response{}, h.signal(r.PID, unix.Signal(r.Signal))
-
 	case opSocket:
-		file, err := openSocket(r.IPv6)
-		if err != nil {
-			return nil, response{}, err
-		}
-
-		return []*os.File{file}, response{}, nil
-
+		return passFile(openSocket(r.IPv6))
 	case opListen:
-		l, err := net.Listen("tcp", r.Address)
-		if err != nil {
-			return nil, response{}, err
-		}
-		defer l.Close()
-
-		file, err := l.(*net.TCPListener).File()
-		if err != nil {
-			return nil, response{}, err
-		}
-
-		return []*os.File{file}, response{}, nil
-
+		return passFile(listen(r.Address))
 	case opListeners:
-		listeners, err := sockdiag.Listeners()
-		if err != nil {
-			return nil, response{}, err
-		}
-
-		return nil, response{Listeners: listeners}, nil
-
+		return listListeners()
 	case opFallback:
 		return nil, response{}, h.setFallback(r.Enable)
+	default:
+		return nil, response{}, fmt.Errorf("unknown request %q", r.Op)
+	}
+}
+
+// passFile is the reply that passes `file` back, or `err` if opening it failed.
+func passFile(file *os.File, err error) ([]*os.File, response, error) {
+	if err != nil {
+		return nil, response{}, err
 	}
 
-	return nil, response{}, fmt.Errorf("unknown request %q", r.Op)
+	return []*os.File{file}, response{}, nil
+}
+
+// takeTap passes the TAP device back to the daemon, which can take it once.
+func (h *helper) takeTap() ([]*os.File, response, error) {
+	if h.tap == nil {
+		return nil, response{}, errors.New("the TAP device was already passed")
+	}
+
+	tap := h.tap
+	h.tap = nil
+
+	return []*os.File{tap}, response{}, nil
+}
+
+// startExec has run's goroutine start the command `r` on `files`, its stdin, stdout, stderr and
+// exit socket, and replies with its pid.
+func (h *helper) startExec(r request, files []*os.File) ([]*os.File, response, error) {
+	if len(files) != 4 {
+		seqpacket.CloseFiles(files)
+		return nil, response{}, fmt.Errorf("exec needs 4 files, got %d", len(files))
+	}
+
+	reply := make(chan execReply, 1)
+	h.execs <- execRequest{request: r, files: files, reply: reply}
+
+	result := <-reply
+
+	return nil, response{PID: result.pid}, result.err
+}
+
+// listen opens a TCP socket listening on `address` inside, for the daemon to accept on.
+func listen(address string) (*os.File, error) {
+	l, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	defer l.Close()
+
+	return l.(*net.TCPListener).File()
+}
+
+// listListeners replies with the listening TCP sockets inside.
+func listListeners() ([]*os.File, response, error) {
+	listeners, err := sockdiag.Listeners()
+	if err != nil {
+		return nil, response{}, err
+	}
+
+	return nil, response{Listeners: listeners}, nil
 }
 
 // openSocket opens an unconnected TCP socket, IPv6 if `ipv6` is set, for the daemon to connect
