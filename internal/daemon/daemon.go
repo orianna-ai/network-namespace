@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -203,7 +204,7 @@ func (d *Daemon) Update(spec api.Spec, add bool) error {
 
 		spec.Routes = slices.Clone(d.spec.Routes)
 		for _, route := range routes {
-			spec.AddRoute(route)
+			d.addRoute(&spec, route)
 		}
 	}
 
@@ -218,6 +219,21 @@ func (d *Daemon) Update(spec api.Spec, add bool) error {
 	d.spec = spec
 
 	return nil
+}
+
+// addRoute adds `route` to `spec`, a copy of the namespace's spec, as [api.Spec.AddRoute] does,
+// except that it replaces an inbound route on the host port that route listens on, even if the
+// spec left the port to be picked.
+func (d *Daemon) addRoute(spec *api.Spec, route api.Route) {
+	clashes := func(running api.Route) bool { return api.Clash(running, route) }
+
+	if i := slices.IndexFunc(d.routes, clashes); i >= 0 &&
+		!reflect.DeepEqual(spec.Routes[i], route) {
+		spec.Routes[i] = route
+		return
+	}
+
+	spec.AddRoute(route)
 }
 
 // apply makes the namespace's routes `spec`'s. The firewall and the status change only once
