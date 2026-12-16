@@ -195,10 +195,15 @@ func (r Route) Kind() string {
 }
 
 // String writes the route as route add takes it: its kind, then each field that isn't empty as a
-// flag, as in "from-host --external-port 8080 --internal-port 3000".
+// flag, as in "from-host --external-port 8080 --internal-port 3000". A route of no kind or of
+// several is written as such.
 func (r Route) String() string {
-	if r.Kind() == "" {
+	if r == (Route{}) {
 		return "an empty route"
+	}
+
+	if r.Kind() == "" {
+		return "a route of several kinds"
 	}
 
 	words := []string{commandKind(r.Kind())}
@@ -234,6 +239,19 @@ func (r Route) validate() error {
 	default:
 		return nil
 	}
+}
+
+// Equal reports whether `r` and `other` are the same route: of the same kind, with the same fields.
+func (r Route) Equal(other Route) bool {
+	return equalValues(r.FromHost, other.FromHost) &&
+		equalValues(r.ToInternet, other.ToInternet) &&
+		equalValues(r.ToHost, other.ToHost) &&
+		equalValues(r.ToDocker, other.ToDocker)
+}
+
+// equalValues reports whether `a` and `b` are both nil, or point to equal values.
+func equalValues[T comparable](a, b *T) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 // Clash reports whether `a` and `b` can't both be routes: two inbound routes listening on the same

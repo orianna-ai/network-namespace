@@ -81,6 +81,27 @@ func TestMatches(t *testing.T) {
 	}
 }
 
+func TestEqual(t *testing.T) {
+	tests := []struct {
+		name  string
+		a, b  string
+		equal bool
+	}{
+		{"the same fields", "to-host --internal-port 5432", "to-host --internal-port 5432", true},
+		{"empty routes of one kind", "to-internet", "to-internet", true},
+		{"another field", "to-host --internal-port 5432", "to-host --internal-port 6379", false},
+		{"another kind", "to-internet", "to-host", false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := route(t, test.a).Equal(route(t, test.b)); got != test.equal {
+				t.Errorf("%s equal to %s = %v", test.a, test.b, got)
+			}
+		})
+	}
+}
+
 func TestInvalidRoutes(t *testing.T) {
 	tests := map[string]Route{
 		"no kind":                   {},
