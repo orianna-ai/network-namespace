@@ -42,7 +42,8 @@ network-namespace delete a b   # ends everything in them
 |---|---|
 | `create NAME [-f FILE]` | Starts the namespace, unless it's running, and prints it as JSON |
 | `route NAME KIND [--FIELD VALUE]... [--remove]` | Adds a route, or removes routes |
-| `route NAME -f FILE [--overwrite]` | Adds a file's routes, or replaces the routes with them |
+| `route NAME -f FILE` | Adds a file's routes |
+| `replace NAME -f FILE` | Makes the namespace what a file says, creating it if it isn't running |
 | `exec NAME [--] COMMAND...` | Runs a command inside, on exec's stdio, directory and environment |
 | `get NAME` | Prints the namespace as JSON |
 | `list` | Prints the running namespaces as a JSON array |

@@ -39,22 +39,20 @@ var (
 
 	// routeFile is route's -f: a file of the namespace as JSON, or - for stdin.
 	routeFile string
-
-	// routeOverwrite is route's --overwrite.
-	routeOverwrite bool
 )
 
 // routeCmd is the route command.
 var routeCmd = &cobra.Command{
-	Use:   "route NAME (KIND [--FIELD VALUE]... [--remove] | -f FILE [--overwrite])",
+	Use:   "route NAME (KIND [--FIELD VALUE]... [--remove] | -f FILE)",
 	Short: "Add routes to a running network namespace, or remove routes from it",
 	Long: `Add a route of the kind KIND to the running namespace NAME, or, with --remove, remove
 the routes of that kind that have every field given. Then print the namespace as JSON. Commands
 running in it keep running. list shows routes in the same form this command takes them.
 
--f FILE is a namespace as JSON, in the form get prints, or - for stdin. route adds its routes, or,
-with --overwrite, replaces all of the namespace's routes with them. -f doesn't go with a KIND or
---remove. route doesn't create a namespace: create does.
+-f FILE is a namespace as JSON, in the form get prints, or - for stdin, and route adds its
+routes. -f doesn't go with a KIND or --remove. To make the namespace exactly what a file says,
+removing the routes it doesn't have, use replace. route doesn't create a namespace: create and
+replace do.
 
 Kinds and their fields:
   from-host --internal-port PORT [--external-port PORT] [--external-ip IP]
@@ -104,8 +102,7 @@ forwarded across restarts of the containers and of the daemon.`,
   network-namespace route web to-host --internal-port 5432 --external-port 15432
   network-namespace route web to-docker
   network-namespace route web to-internet --remove
-  network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
-    network-namespace route web -f - --overwrite`,
+  network-namespace route web -f routes.json`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
@@ -144,15 +141,13 @@ func init() {
 		"remove the routes of the kind that have every field given, instead of adding one")
 	flags.StringVarP(&routeFile, "filename", "f", "",
 		"a namespace as JSON in `FILE`, or - for stdin")
-	flags.BoolVar(&routeOverwrite, "overwrite", false,
-		"replace the namespace's routes with -f's, instead of adding them")
 }
 
 // routeOne adds the route KIND [--FIELD VALUE]... to the namespace, or removes the routes it
 // matches.
 func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
-	if len(args) != 2 || routeOverwrite {
-		return api.Namespace{}, errors.New("give a KIND, or -f with --overwrite")
+	if len(args) != 2 {
+		return api.Namespace{}, errors.New("give a KIND, or -f FILE")
 	}
 
 	route, err := api.ParseRoute(append([]string{args[1]}, changedFields(cmd)...))
@@ -170,7 +165,7 @@ func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
 	return c.Add(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
 }
 
-// routeFromFile adds -f's routes to the namespace, or replaces its routes with them.
+// routeFromFile adds -f's routes to the namespace.
 func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 	if len(args) != 1 || routeRemove || len(changedFields(cmd)) > 0 {
 		return api.Namespace{}, errors.New("give -f or a KIND, not both, and -f without --remove")
@@ -183,12 +178,7 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 
 	spec = spec.WithDockerHost(os.Getenv("DOCKER_HOST"))
 
-	c := client.New(namespacesDir, args[0])
-	if routeOverwrite {
-		return c.Update(cmd.Context(), spec)
-	}
-
-	return c.Add(cmd.Context(), spec)
+	return client.New(namespacesDir, args[0]).Add(cmd.Context(), spec)
 }
 
 // changedFields are the field flags given on the command line, as --name VALUE pairs.
