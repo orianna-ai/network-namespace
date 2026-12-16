@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -22,268 +21,8 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-// These tests run the real binary, so they need what it needs from the kernel: unprivileged user
-// and network namespaces and an openable /dev/net/tun. They skip where those aren't available.
-
-var (
-	buildOnce sync.Once
-	binary    string
-	buildErr  error
-)
-
-// cli runs the binary with a home directory of its own, so tests don't see each other's
-// namespaces.
-type cli struct {
-	t    *testing.T
-	bin  string
-	home string
-	env  []string
-}
-
-// newCLI builds the binary, once for every test, and skips the test if it can't create a
-// namespace here.
-func newCLI(t *testing.T) cli {
-	t.Helper()
-
-	buildOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "network-namespace-test")
-		if err != nil {
-			buildErr = err
-			return
-		}
-
-		binary = filepath.Join(dir, "network-namespace")
-		command := exec.Command("go", "build", "-o", binary, ".")
-
-		command.Env = append(os.Environ(), "CGO_ENABLED=0")
-
-		if out, err := command.CombinedOutput(); err != nil {
-			buildErr = fmt.Errorf("%v: %s", err, out)
-		}
-	})
-
-	if buildErr != nil {
-		t.Fatal(buildErr)
-	}
-
-	home := shortTempDir(t)
-	c := cli{t: t, bin: binary, home: home, env: append(os.Environ(), "HOME="+home)}
-
-	probe := c.command("configure", "probe")
-	if out, err := probe.CombinedOutput(); err != nil {
-		t.Skipf("can't create namespaces here: %v: %s", err, out)
-	}
-
-	_ = c.command("delete", "probe").Run()
-
-	return c
-}
-
-// dir is where the binary keeps namespaces.
-func (c cli) dir() string {
-	return filepath.Join(c.home, ".network-namespace")
-}
-
-// shortTempDir makes a directory with a short path, removed when the test ends. It's not
-// t.TempDir, whose path has the test's name in it, because a namespace's socket paths must fit in
-// 107 bytes.
-func shortTempDir(t *testing.T) string {
-	t.Helper()
-
-	dir, err := os.MkdirTemp("", "nn")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-
-	return dir
-}
-
-func (c cli) command(args ...string) *exec.Cmd {
-	command := exec.Command(c.bin, args...)
-	command.Env = c.env
-
-	return command
-}
-
-// run runs the binary and returns its stdout and exit code, logging its stderr if it fails.
-func (c cli) run(args ...string) (string, int) {
-	c.t.Helper()
-
-	out, _, code := c.runWithStderr(args...)
-
-	return out, code
-}
-
-// runWithStderr runs the binary and returns its stdout, stderr and exit code.
-func (c cli) runWithStderr(args ...string) (string, string, int) {
-	c.t.Helper()
-
-	command := c.command(args...)
-
-	var stderr strings.Builder
-
-	command.Stderr = &stderr
-
-	out, err := command.Output()
-	if err != nil && command.ProcessState == nil {
-		c.t.Fatalf("%v: %v", args, err)
-	}
-
-	if code := command.ProcessState.ExitCode(); code != 0 {
-		c.t.Logf("%v exited %d: %s", args, code, stderr.String())
-	}
-
-	return string(out), stderr.String(), command.ProcessState.ExitCode()
-}
-
-// start starts the binary in the background, and kills it when the test ends.
-func (c cli) start(args ...string) *exec.Cmd {
-	c.t.Helper()
-
-	command := c.command(args...)
-	if err := command.Start(); err != nil {
-		c.t.Fatal(err)
-	}
-
-	c.t.Cleanup(func() {
-		_ = command.Process.Kill()
-		_ = command.Wait()
-	})
-
-	return command
-}
-
-// namespace configures the namespace `name` with `args`, deletes it when the test ends, and
-// returns it as configure prints it.
-func (c cli) namespace(name string, args ...string) string {
-	c.t.Helper()
-
-	out, code := c.run(append([]string{"configure", name}, args...)...)
-	if code != 0 {
-		c.t.Fatalf("configure %s exited %d", name, code)
-	}
-
-	c.t.Cleanup(func() { _ = c.command("delete", name).Run() })
-
-	return out
-}
-
-func needs(t *testing.T, programs ...string) {
-	t.Helper()
-
-	for _, program := range programs {
-		if _, err := exec.LookPath(program); err != nil {
-			t.Skipf("needs %s", program)
-		}
-	}
-}
-
-func freePort(t *testing.T) int {
-	t.Helper()
-
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-
-	return l.Addr().(*net.TCPAddr).Port
-}
-
-// listenOnHost serves `reply` to every connection on a free port on the host's localhost, and
-// returns the port.
-func listenOnHost(t *testing.T, reply string) int {
-	t.Helper()
-
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { l.Close() })
-
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-
-			_, _ = c.Write([]byte(reply))
-			c.Close()
-		}
-	}()
-
-	return l.Addr().(*net.TCPAddr).Port
-}
-
-// inboundPorts returns the host ports of the inbound routes in a namespace as get prints it.
-func inboundPorts(t *testing.T, out string) []int {
-	t.Helper()
-
-	var namespace struct {
-		Status struct {
-			Routes []struct {
-				FromHost *struct {
-					ExternalPort int `json:"external_port"`
-				} `json:"from_host"`
-			} `json:"routes"`
-		} `json:"status"`
-	}
-
-	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-
-	var ports []int
-
-	for _, route := range namespace.Status.Routes {
-		if route.FromHost != nil {
-			ports = append(ports, route.FromHost.ExternalPort)
-		}
-	}
-
-	return ports
-}
-
-const serve = `
-import http.server, socketserver, sys
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200); self.end_headers(); self.wfile.write(sys.argv[1].encode())
-    def log_message(self, *args): pass
-socketserver.TCPServer(("127.0.0.1", 3000), H).serve_forever()
-`
-
-func get(url string) (string, error) {
-	out, err := exec.Command("curl", "-s", "-m", "2", url).Output()
-
-	return string(out), err
-}
-
-func waitFor(t *testing.T, url, want string) {
-	t.Helper()
-
-	deadline := time.Now().Add(10 * time.Second)
-
-	for {
-		got, _ := get(url)
-		if got == want {
-			return
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("GET %s = %q, want %q", url, got, want)
-		}
-
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// Two commands listen on the same port, each in its own namespace, reached through different host
-// ports.
+// TestSamePortInTwoNamespaces checks that two commands listen on the same port, each in its own
+// namespace, reached through different host ports.
 func TestSamePortInTwoNamespaces(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")
@@ -300,12 +39,13 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 	}
 
 	out, _ := c.run("get", "a")
-	if !strings.Contains(strings.Join(strings.Fields(out), ""), `"listening_ports":[3000]`) {
-		t.Errorf("get a = %s, want listening on 3000", out)
+	if got := listeningPorts(t, out); !slices.Equal(got, []int{3000}) {
+		t.Errorf("get a listens on %v, want [3000]", got)
 	}
 }
 
-// A command listening only on ::1, as a dev server bound to "localhost" can, is reached too.
+// TestInboundIPv6 checks that a command listening only on ::1, as a dev server bound to "localhost"
+// can, is reached too.
 func TestInboundIPv6(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")
@@ -326,8 +66,9 @@ func TestInboundIPv6(t *testing.T) {
 	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", port), "v6")
 }
 
-// Configuring a namespace again with the routes it has changes nothing, and an inbound route added
-// while it runs reaches the command too, while the first keeps its host port.
+// TestConfigureAddsInboundRoutes checks that configuring a namespace again with the routes it has
+// changes nothing, and an inbound route added while it runs reaches the command too, while the
+// first keeps its host port.
 func TestConfigureAddsInboundRoutes(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")
@@ -357,17 +98,9 @@ func TestConfigureAddsInboundRoutes(t *testing.T) {
 	}
 }
 
-const stuck = `
-import socket, time
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(("127.0.0.1", 3000))
-server.listen(0)
-time.sleep(60)
-`
-
-// A command that listens but never accepts holds up only the connections to it, not the
-// namespace's other calls.
+// TestStuckListenerLeavesTheNamespaceAnswering checks that a command that listens but never accepts
+// holds up only the connections to it, not the namespace's other calls: with its accept queue full
+// and more connections waiting, get still answers.
 func TestStuckListenerLeavesTheNamespaceAnswering(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3")
@@ -376,18 +109,15 @@ func TestStuckListenerLeavesTheNamespaceAnswering(t *testing.T) {
 	c.namespace("stuck", "--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port))
 	c.start("exec", "stuck", "--", "python3", "-c", stuck)
 
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+	listening := func() bool {
 		out, _ := c.run("get", "stuck")
-		if strings.Contains(strings.Join(strings.Fields(out), ""), `"listening_ports":[3000]`) {
-			break
-		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("nothing listened on 3000 inside: %s", out)
-		}
+		return slices.Contains(listeningPorts(t, out), 3000)
 	}
 
-	// The accept queue fills up, and connections past it wait.
+	if !eventually(listening, 10*time.Second) {
+		t.Fatal("nothing listened on 3000 inside")
+	}
+
 	for range 8 {
 		conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err != nil {
@@ -412,44 +142,8 @@ func TestStuckListenerLeavesTheNamespaceAnswering(t *testing.T) {
 	}
 }
 
-const connect = `
-import socket, sys, threading, time
-def tcp(host, port):
-    try:
-        s = socket.create_connection((host, int(port)), timeout=3)
-        data = s.recv(100).decode()
-        s.close()
-        return data
-    except Exception as e:
-        return "error: %s" % type(e).__name__
-def udp(host, port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.settimeout(1)
-    s.sendto(b"ping", (host, int(port)))
-    try:
-        return s.recvfrom(100)[0].decode()
-    except Exception as e:
-        return "error: %s" % type(e).__name__
-gateway, tcp_port, udp_port, shadowed = sys.argv[1:]
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(("127.0.0.1", int(shadowed)))
-server.listen()
-def serve():
-    while True:
-        c, _ = server.accept()
-        c.sendall(b"inside")
-        c.close()
-threading.Thread(target=serve, daemon=True).start()
-time.sleep(0.5)
-print("gateway-tcp", tcp(gateway, tcp_port))
-print("gateway-udp", udp(gateway, udp_port))
-print("localhost", tcp("127.0.0.1", tcp_port))
-print("shadowed", tcp("127.0.0.1", shadowed))
-`
-
-// With --outbound host the command reaches the host at the gateway and at localhost, where its own
-// listeners come first. Without it, it reaches neither.
+// TestOutboundToTheHost checks that with --outbound host the command reaches the host at the
+// gateway and at localhost, where its own listeners come first. Without it, it reaches neither.
 func TestOutboundToTheHost(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3")
@@ -460,90 +154,56 @@ func TestOutboundToTheHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer udp.Close()
 
-	go func() {
-		buffer := make([]byte, 100)
-
-		for {
-			n, from, err := udp.ReadFrom(buffer)
-			if err != nil {
-				return
-			}
-
-			_, _ = udp.WriteTo(append([]byte("udp-"), buffer[:n]...), from)
-		}
-	}()
+	echoUDP(t, udp)
 
 	udpPort := udp.LocalAddr().(*net.UDPAddr).Port
 
 	tests := []struct {
+		name     string
 		outbound []string
 		want     map[string]string
 	}{
-		{[]string{"host"}, map[string]string{
+		{"to the host", []string{"host"}, map[string]string{
 			"gateway-tcp": "tcp",
 			"gateway-udp": "udp-ping",
 			"localhost":   "tcp",
 			"shadowed":    "inside",
 		}},
-		{[]string{"internet"}, map[string]string{
+		{"to the internet", []string{"internet"}, map[string]string{
 			"gateway-tcp": "error: ConnectionRefusedError",
 			"gateway-udp": "error: TimeoutError",
 			"localhost":   "error: ConnectionRefusedError",
 			"shadowed":    "inside",
 		}},
-		{nil, map[string]string{
+		{"nowhere", nil, map[string]string{
 			"gateway-tcp": "error: ConnectionRefusedError",
 			"localhost":   "error: ConnectionRefusedError",
 			"shadowed":    "inside",
 		}},
 	}
 
-	for i, test := range tests {
-		name := fmt.Sprintf("outbound-%d", i)
+	for _, test := range tests {
+		c.namespace(test.name, outboundArgs(test.outbound)...)
 
-		var args []string
-		for _, route := range test.outbound {
-			args = append(args, "--outbound", route)
-		}
-
-		c.namespace(name, args...)
-
-		out, code := c.run("exec", name, "--", "python3", "-c", connect, "192.168.127.1",
+		out, code := c.run("exec", test.name, "--", "python3", "-c", connect, "192.168.127.1",
 			fmt.Sprint(tcpPort), fmt.Sprint(udpPort), fmt.Sprint(shadowed))
 		if code != 0 {
-			t.Fatalf("--outbound %v: exec exited %d", test.outbound, code)
+			t.Fatalf("%s: exec exited %d", test.name, code)
 		}
 
-		got := map[string]string{}
-
-		scanner := bufio.NewScanner(strings.NewReader(out))
-		for scanner.Scan() {
-			if key, value, ok := strings.Cut(scanner.Text(), " "); ok {
-				got[key] = value
-			}
-		}
-
+		got := results(out)
 		for key, value := range test.want {
 			if got[key] != value {
-				t.Errorf("--outbound %v: %s = %q, want %q", test.outbound, key, got[key], value)
+				t.Errorf("%s: %s = %q, want %q", test.name, key, got[key], value)
 			}
 		}
 	}
 }
 
-const probe = `
-import socket, sys
-try:
-    s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3)
-    sys.exit(0 if s.recv(100) == b"host" else 1)
-except OSError:
-    sys.exit(1)
-`
-
-// A route to the host can be added to a running namespace and removed with --overwrite, and a
-// route with a port reaches the host on that port only, mapped to its host port.
+// TestConfigureOutboundToTheHost checks that a route to the host can be added to a running
+// namespace and removed with --overwrite, and a route with a port reaches the host on that port
+// only, mapped to its host port.
 func TestConfigureOutboundToTheHost(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3")
@@ -583,8 +243,8 @@ func TestConfigureOutboundToTheHost(t *testing.T) {
 	}
 }
 
-// exec exits with its command's exit code, and processes the command left behind end when the
-// namespace is deleted.
+// TestExitCodeAndCleanup checks that exec exits with its command's exit code, and processes the
+// command left behind end when the namespace is deleted.
 func TestExitCodeAndCleanup(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("exit")
@@ -611,8 +271,8 @@ func TestExitCodeAndCleanup(t *testing.T) {
 	}
 }
 
-// Interrupting one exec ends its command with exit status 130, and leaves the namespace and its
-// other commands running.
+// TestExecSignal checks that interrupting one exec ends its command with exit status 130, and
+// leaves the namespace and its other commands running.
 func TestExecSignal(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("signal")
@@ -643,7 +303,8 @@ func TestExecSignal(t *testing.T) {
 	}
 }
 
-// Commands inside don't inherit the socket the daemon talks to the helper over.
+// TestExecDoesNotInheritTheHelperSocket checks that commands inside don't inherit the socket the
+// daemon talks to the helper over.
 func TestExecDoesNotInheritTheHelperSocket(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fds")
@@ -654,7 +315,8 @@ func TestExecDoesNotInheritTheHelperSocket(t *testing.T) {
 	}
 }
 
-// list shows a running namespace, and delete ends the commands in it and the namespace.
+// TestListAndDelete checks that list shows a running namespace, and delete ends the commands in it
+// and the namespace.
 func TestListAndDelete(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("web")
@@ -688,8 +350,8 @@ func TestListAndDelete(t *testing.T) {
 	}
 }
 
-// Configures of one name at once all succeed, whether they create the namespace or add to it, and
-// every route given is kept.
+// TestConcurrentConfigure checks that configures of one name at once all succeed, whether they
+// create the namespace or add to it, and every route given is kept.
 func TestConcurrentConfigure(t *testing.T) {
 	c := newCLI(t)
 
@@ -720,30 +382,8 @@ func TestConcurrentConfigure(t *testing.T) {
 	}
 }
 
-// A name ending in .exec has sockets of its own, so it and the name without .exec can both run.
-func TestExecSuffixedName(t *testing.T) {
-	c := newCLI(t)
-	c.namespace("x.exec")
-	c.namespace("x")
-
-	out, _ := c.run("list")
-	for _, name := range []string{"x", "x.exec"} {
-		if !strings.Contains(out, "\n"+name+" ") {
-			t.Errorf("list = %q, want %s in it", out, name)
-		}
-
-		if _, code := c.run("exec", name, "--", "true"); code != 0 {
-			t.Errorf("exec %s exited %d", name, code)
-		}
-	}
-
-	if _, code := c.run("delete", "x.exec", "x", "x"); code != 0 {
-		t.Errorf("delete exited %d", code)
-	}
-}
-
-// exec exits 127 for a command it can't find and 126 for one it can't run, and says why. It takes
-// a command without --.
+// TestExecStartFailure checks that exec exits 127 for a command it can't find and 126 for one it
+// can't run, and says why. It takes a command without --.
 func TestExecStartFailure(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fail")
@@ -754,22 +394,23 @@ func TestExecStartFailure(t *testing.T) {
 	}
 
 	tests := []struct {
+		name    string
 		command []string
 		code    int
 		stderr  string
 	}{
-		{[]string{"no-such-command"}, 127, "no-such-command: not found on PATH"},
-		{[]string{"/no/such/command"}, 127, "no such file or directory"},
-		{[]string{file}, 126, "permission denied"},
-		{[]string{t.TempDir()}, 126, "permission denied"},
-		{[]string{"sh", "-c", "exit 3"}, 3, ""},
+		{"not on PATH", []string{"no-such-command"}, 127, "no-such-command: not found on PATH"},
+		{"no such file", []string{"/no/such/command"}, 127, "no such file or directory"},
+		{"not executable", []string{file}, 126, "permission denied"},
+		{"a directory", []string{t.TempDir()}, 126, "permission denied"},
+		{"exits 3", []string{"sh", "-c", "exit 3"}, 3, ""},
 	}
 
 	for _, test := range tests {
 		_, stderr, code := c.runWithStderr(append([]string{"exec", "fail"}, test.command...)...)
 		if code != test.code || !strings.Contains(stderr, test.stderr) {
-			t.Errorf("exec %v exited %d: %q; want %d: %q",
-				test.command, code, stderr, test.code, test.stderr)
+			t.Errorf("%s: exec exited %d: %q; want %d: %q",
+				test.name, code, stderr, test.code, test.stderr)
 		}
 	}
 
@@ -787,7 +428,7 @@ func TestExecStartFailure(t *testing.T) {
 	}
 }
 
-// A spec too big for a command line still creates a namespace.
+// TestLargeSpec checks that a spec too big for a command line still creates a namespace.
 func TestLargeSpec(t *testing.T) {
 	c := newCLI(t)
 
@@ -811,8 +452,8 @@ func TestLargeSpec(t *testing.T) {
 	}
 }
 
-// The API refuses a spec it can't read without changing the namespace, and answers every error
-// in JSON.
+// TestAPIRefusesBadSpecs checks that the API refuses a spec it can't read without changing the
+// namespace, and answers every error in JSON.
 func TestAPIRefusesBadSpecs(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("api", "--outbound", "internet")
@@ -826,17 +467,21 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	}}
 
 	tests := []struct {
+		name               string
 		method, path, body string
 		status             int
 	}{
-		{"PUT", "/v1/namespace/spec", `{"routes": [], "bogus": 1}`, 400},
-		{"PUT", "/v1/namespace/spec", `null`, 400},
-		{"PUT", "/v1/namespace/spec", `{"routes": []} {}`, 400},
-		{"PUT", "/v1/namespace/spec", ``, 400},
-		{"PUT", "/v1/namespace/spec", `{"routes": [{}]}`, 422},
-		{"PUT", "/v1/namespace/spec", `{"routes": []}` + strings.Repeat(" ", 17<<20), 413},
-		{"POST", "/v1/namespace", ``, 405},
-		{"GET", "/v1/nothing", ``, 404},
+		{"an unknown field", "PUT", "/v1/namespace/spec", `{"routes": [], "bogus": 1}`, 400},
+		{"null", "PUT", "/v1/namespace/spec", `null`, 400},
+		{"two objects", "PUT", "/v1/namespace/spec", `{"routes": []} {}`, 400},
+		{"nothing", "PUT", "/v1/namespace/spec", ``, 400},
+		{"an empty route", "PUT", "/v1/namespace/spec", `{"routes": [{}]}`, 422},
+		{
+			"over the size limit", "PUT", "/v1/namespace/spec",
+			`{"routes": []}` + strings.Repeat(" ", 17<<20), 413,
+		},
+		{"the wrong method", "POST", "/v1/namespace", ``, 405},
+		{"an unknown path", "GET", "/v1/nothing", ``, 404},
 	}
 
 	for _, test := range tests {
@@ -862,8 +507,8 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 		response.Body.Close()
 
 		if response.StatusCode != test.status || err != nil || body.Error == "" {
-			t.Errorf("%s %s %q: %d, %v, %q; want %d and an error in JSON", test.method,
-				test.path, test.body, response.StatusCode, err, body.Error, test.status)
+			t.Errorf("%s: %d, %v, %q; want %d and an error in JSON",
+				test.name, response.StatusCode, err, body.Error, test.status)
 		}
 	}
 
@@ -872,7 +517,8 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	}
 }
 
-// list shows a namespace that doesn't answer as "?", and lists the others.
+// TestListBrokenNamespace checks that list shows a namespace that doesn't answer as "?", and lists
+// the others.
 func TestListBrokenNamespace(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fine")
@@ -910,8 +556,8 @@ func TestListBrokenNamespace(t *testing.T) {
 	}
 }
 
-// Empty names and names with control characters, and socket paths too long for Unix sockets, are
-// refused before anything is dialled.
+// TestBadNamesAndPaths checks that empty names and names with control characters, and socket paths
+// too long for Unix sockets, are refused before anything is dialled.
 func TestBadNamesAndPaths(t *testing.T) {
 	c := newCLI(t)
 
@@ -935,7 +581,7 @@ func TestBadNamesAndPaths(t *testing.T) {
 	}
 }
 
-// Each error line is prefixed, and a failed configure -f says why.
+// TestErrorMessages checks that each error line is prefixed, and a failed configure -f says why.
 func TestErrorMessages(t *testing.T) {
 	c := newCLI(t)
 
@@ -955,7 +601,7 @@ func TestErrorMessages(t *testing.T) {
 	}
 }
 
-// Recreating a namespace appends to its log.
+// TestLogAppends checks that recreating a namespace appends to its log.
 func TestLogAppends(t *testing.T) {
 	c := newCLI(t)
 
@@ -973,29 +619,9 @@ func TestLogAppends(t *testing.T) {
 	}
 }
 
-const query = `
-import socket, sys
-def udp():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.settimeout(2)
-    s.sendto(b"query", ("127.0.0.153", 53))
-    try:
-        return s.recvfrom(100)[0].decode()
-    except Exception as e:
-        return "error: %s" % type(e).__name__
-def tcp():
-    try:
-        s = socket.create_connection(("127.0.0.153", 53), timeout=3)
-        s.sendall(b"query")
-        return s.recv(100).decode()
-    except Exception as e:
-        return "error: %s" % type(e).__name__
-print("udp", udp())
-print("tcp", tcp())
-`
-
-// Names resolve inside with a route to the internet when the host's resolver is on a loopback
-// address, as systemd-resolved's is, though inside that address is the namespace's own.
+// TestLoopbackResolver checks that names resolve inside with a route to the internet when the
+// host's resolver is on a loopback address, as systemd-resolved's is, though inside that address is
+// the namespace's own.
 func TestLoopbackResolver(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3")
@@ -1004,40 +630,15 @@ func TestLoopbackResolver(t *testing.T) {
 	if err != nil {
 		t.Skipf("can't serve DNS on the host's loopback: %v", err)
 	}
-	defer udp.Close()
+
+	echoUDP(t, udp)
 
 	tcp, err := net.Listen("tcp", "127.0.0.153:53")
 	if err != nil {
 		t.Skipf("can't serve DNS on the host's loopback: %v", err)
 	}
-	defer tcp.Close()
 
-	go func() {
-		buffer := make([]byte, 100)
-
-		for {
-			n, from, err := udp.ReadFrom(buffer)
-			if err != nil {
-				return
-			}
-
-			_, _ = udp.WriteTo(append([]byte("udp-"), buffer[:n]...), from)
-		}
-	}()
-
-	go func() {
-		for {
-			conn, err := tcp.Accept()
-			if err != nil {
-				return
-			}
-
-			buffer := make([]byte, 100)
-			n, _ := conn.Read(buffer)
-			_, _ = conn.Write(append([]byte("tcp-"), buffer[:n]...))
-			conn.Close()
-		}
-	}()
+	echoTCP(t, tcp)
 
 	resolvConf := filepath.Join(t.TempDir(), "resolv.conf")
 	if err := os.WriteFile(resolvConf, []byte("nameserver 127.0.0.153\n"), 0o600); err != nil {
@@ -1046,56 +647,41 @@ func TestLoopbackResolver(t *testing.T) {
 
 	c.env = append(c.env, "NETWORK_NAMESPACE_RESOLV_CONF="+resolvConf)
 	answered := map[string]string{"udp": "udp-query", "tcp": "tcp-query"}
+	refused := map[string]string{
+		"udp": "error: TimeoutError",
+		"tcp": "error: ConnectionRefusedError",
+	}
 
 	tests := []struct {
+		name     string
 		outbound []string
 		want     map[string]string
 	}{
-		{[]string{"internet"}, answered},
-		{[]string{"internet:443", "host"}, answered},
-		{[]string{"host"}, map[string]string{
-			"udp": "error: TimeoutError",
-			"tcp": "error: ConnectionRefusedError",
-		}},
-		{nil, map[string]string{
-			"udp": "error: TimeoutError",
-			"tcp": "error: ConnectionRefusedError",
-		}},
+		{"to the internet", []string{"internet"}, answered},
+		{"to the internet on 443 only", []string{"internet:443", "host"}, answered},
+		{"to the host only", []string{"host"}, refused},
+		{"nowhere", nil, refused},
 	}
 
-	for i, test := range tests {
-		name := fmt.Sprintf("dns-%d", i)
+	for _, test := range tests {
+		c.namespace(test.name, outboundArgs(test.outbound)...)
 
-		var args []string
-		for _, route := range test.outbound {
-			args = append(args, "--outbound", route)
-		}
-
-		c.namespace(name, args...)
-
-		out, code := c.run("exec", name, "--", "python3", "-c", query)
+		out, code := c.run("exec", test.name, "--", "python3", "-c", query)
 		if code != 0 {
-			t.Fatalf("--outbound %v: exec exited %d", test.outbound, code)
+			t.Fatalf("%s: exec exited %d", test.name, code)
 		}
 
-		got := map[string]string{}
-
-		scanner := bufio.NewScanner(strings.NewReader(out))
-		for scanner.Scan() {
-			if key, value, ok := strings.Cut(scanner.Text(), " "); ok {
-				got[key] = value
-			}
-		}
-
+		got := results(out)
 		for key, value := range test.want {
 			if got[key] != value {
-				t.Errorf("--outbound %v: %s = %q, want %q", test.outbound, key, got[key], value)
+				t.Errorf("%s: %s = %q, want %q", test.name, key, got[key], value)
 			}
 		}
 	}
 }
 
-// Two namespaces can't publish their containers' ports on the same address.
+// TestDockerExternalIPInUse checks that two namespaces can't publish their containers' ports on the
+// same address.
 func TestDockerExternalIPInUse(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("a", "--outbound", "docker:127.0.0.2")
@@ -1111,7 +697,7 @@ func TestDockerExternalIPInUse(t *testing.T) {
 	c.namespace("b", "--outbound", "docker:127.0.0.2")
 }
 
-// Any string without control characters names a namespace.
+// TestAnyName checks that any string without control characters names a namespace.
 func TestAnyName(t *testing.T) {
 	c := newCLI(t)
 
@@ -1146,7 +732,8 @@ func TestAnyName(t *testing.T) {
 	}
 }
 
-// exec exits 125 when it fails itself, as when the namespace isn't running.
+// TestExecNotRunning checks that exec exits 125 when it fails itself, as when the namespace isn't
+// running.
 func TestExecNotRunning(t *testing.T) {
 	c := newCLI(t)
 
@@ -1156,7 +743,8 @@ func TestExecNotRunning(t *testing.T) {
 	}
 }
 
-// An inbound route on the host port a picked port listens on replaces that route.
+// TestConfigureReplacesPickedPort checks that an inbound route on the host port a picked port
+// listens on replaces that route.
 func TestConfigureReplacesPickedPort(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")
@@ -1183,7 +771,7 @@ func TestConfigureReplacesPickedPort(t *testing.T) {
 	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", ports[0]), "four")
 }
 
-// A namespace that fails to start says why, in one line.
+// TestStartFailure checks that a namespace that fails to start says why, in one line.
 func TestStartFailure(t *testing.T) {
 	c := newCLI(t)
 
