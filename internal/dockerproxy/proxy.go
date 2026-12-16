@@ -43,11 +43,11 @@ const Label = "network-namespace.name"
 
 // The paths of the Docker API calls the proxy checks or rewrites, with or without a version.
 var (
-	// createPath creates a container.
-	createPath = regexp.MustCompile(`^(/v[0-9.]+)?/containers/create$`)
+	// containerCreatePath creates a container.
+	containerCreatePath = regexp.MustCompile(`^(/v[0-9.]+)?/containers/create$`)
 
-	// labelPath creates a network or a volume.
-	labelPath = regexp.MustCompile(`^(/v[0-9.]+)?/(networks|volumes)/create$`)
+	// volumeOrNetworkCreatePath creates a network or a volume.
+	volumeOrNetworkCreatePath = regexp.MustCompile(`^(/v[0-9.]+)?/(networks|volumes)/create$`)
 
 	// buildPath builds an image.
 	buildPath = regexp.MustCompile(`^(/v[0-9.]+)?/build$`)
@@ -188,14 +188,14 @@ func (p *Proxy) handler(reverse *httputil.ReverseProxy) http.Handler {
 			return
 		}
 
-		if post && createPath.MatchString(clean) {
+		if post && containerCreatePath.MatchString(clean) {
 			if err := p.rewriteCreate(r); err != nil {
 				refuse(w, http.StatusBadRequest, err)
 				return
 			}
 		}
 
-		if post && labelPath.MatchString(clean) {
+		if post && volumeOrNetworkCreatePath.MatchString(clean) {
 			if err := rewriteRequest(r, p.labelBody); err != nil {
 				refuse(w, http.StatusBadRequest, err)
 				return
