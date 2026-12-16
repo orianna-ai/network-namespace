@@ -178,7 +178,8 @@ inbound routes listen on, `status.dir` the namespace's folder, which holds its l
 `status.listening_ports` the ports commands inside listen on.
 
 `subnet` is a private IPv4 subnet, from /8 to /29, inside `10.0.0.0/8`, `172.16.0.0/12`,
-`192.168.0.0/16` or `100.64.0.0/10`. `mtu` is from 68 to 65520.
+`192.168.0.0/16` or `100.64.0.0/10`, with no host bits set, as `10.8.0.0/24`. `mtu` is from 68
+to 65520.
 
 ## Docker
 

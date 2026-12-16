@@ -17,9 +17,9 @@ type NamespaceSpec struct {
 
 	// Subnet is the IPv4 subnet of the link between the namespace and its gateway, 192.168.127.0/24
 	// if empty. It's private, from /8 to /29, inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or
-	// 100.64.0.0/10. The gateway takes its first host address, the namespace the second, the
-	// localhost fallback the third, and the address DNS queries to a loopback resolver go to the
-	// fourth.
+	// 100.64.0.0/10, with no host bits set. The gateway takes its first host address, the
+	// namespace the second, the localhost fallback the third, and the address DNS queries to a
+	// loopback resolver go to the fourth.
 	Subnet string `json:"subnet,omitempty"`
 
 	// MTU is the largest packet, in bytes, the link between the namespace and its gateway carries,
@@ -95,12 +95,10 @@ func (s NamespaceSpec) Validate() error {
 		errs = append(errs, fmt.Errorf("%d routes to docker: a namespace has at most one", dockers))
 	}
 
-	if s.Subnet != "" && !validSubnet(s.Subnet) {
-		errs = append(errs, fmt.Errorf(
-			"subnet %q isn't a private IPv4 subnet: use one inside 10.0.0.0/8, 172.16.0.0/12, "+
-				"192.168.0.0/16 or 100.64.0.0/10, from /8 to /29",
-			s.Subnet,
-		))
+	if s.Subnet != "" {
+		if err := validateSubnet(s.Subnet); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
 	if s.MTU != 0 && (s.MTU < MinMTU || s.MTU > MaxMTU) {
@@ -116,6 +114,24 @@ var privateRanges = []netip.Prefix{
 	netip.MustParsePrefix("172.16.0.0/12"),
 	netip.MustParsePrefix("192.168.0.0/16"),
 	netip.MustParsePrefix("100.64.0.0/10"),
+}
+
+// validateSubnet reports whether `s` is an IPv4 subnet from /8 to /29 inside a private range, with
+// no host bits set, so that one subnet has one spelling.
+func validateSubnet(s string) error {
+	if !validSubnet(s) {
+		return fmt.Errorf(
+			"subnet %q isn't a private IPv4 subnet: use one inside 10.0.0.0/8, 172.16.0.0/12, "+
+				"192.168.0.0/16 or 100.64.0.0/10, from /8 to /29",
+			s,
+		)
+	}
+
+	if masked := netip.MustParsePrefix(s).Masked(); masked.String() != s {
+		return fmt.Errorf("subnet %q has host bits set: use %s", s, masked)
+	}
+
+	return nil
 }
 
 // validSubnet reports whether `s` is an IPv4 subnet from /8 to /29 inside a private range.
