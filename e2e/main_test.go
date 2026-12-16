@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,20 +22,20 @@ import (
 // These tests run the real binary, so they need what it needs from the kernel: unprivileged user
 // and network namespaces and an openable /dev/net/tun. They skip where those aren't available.
 
-// waitListening waits until the namespace `name` shows each of `ports` in listening_ports.
+// waitListening waits with the wait command until the namespace `name` shows each of `ports` in
+// listening_ports.
 func waitListening(t *testing.T, c cli, name string, ports ...int) {
 	t.Helper()
 
-	listening := func() bool {
-		out, _ := c.run("get", name)
-		got := listeningPorts(t, out)
+	args := make([]string, 0, 4+2*len(ports))
+	args = append(args, "wait", name, "--timeout", "10s")
 
-		return !slices.ContainsFunc(ports, func(p int) bool { return !slices.Contains(got, p) })
+	for _, port := range ports {
+		args = append(args, "--port", strconv.Itoa(port))
 	}
 
-	if !eventually(listening, 10*time.Second) {
-		out, _ := c.run("get", name)
-		t.Fatalf("%s listens on %v, want %v", name, listeningPorts(t, out), ports)
+	if _, stderr, code := c.runWithStderr(args...); code != 0 {
+		t.Fatalf("wait for %v exited %d: %s", ports, code, stderr)
 	}
 }
 

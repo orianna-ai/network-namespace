@@ -41,6 +41,9 @@ network-namespace route b from-host --internal-port 3000 --external-port 32002
 network-namespace route b to-internet
 network-namespace exec b -- npm run dev &
 
+network-namespace wait a --port 3000
+network-namespace wait b --port 3000
+
 network-namespace delete a b
 ```
 
@@ -52,12 +55,13 @@ network-namespace delete a b
 | `route NAME KIND [--name ROUTE] [flags]` | Adds a route, or replaces the route of that name |
 | `route NAME --remove ROUTE...` | Removes routes by name |
 | `exec NAME -- COMMAND...` | Runs a command inside |
+| `wait NAME --port PORT... [--timeout DURATION]` | Waits until TCP ports listen inside |
 | `get NAME`, `list` | Print namespaces as JSON |
 | `delete NAME... [--ignore-not-found]` | Ends a namespace and everything running in it |
 
-`get` and `list` print JSON on stdout. `create`, `route` and `delete` print nothing on success:
-run `get` to see the host ports a route picked. Errors go to stderr, and every command but `exec`
-exits 125 on one. `network-namespace COMMAND --help` covers each command in full.
+`get` and `list` print JSON on stdout. `create`, `route`, `wait` and `delete` print nothing on
+success: run `get` to see the host ports a route picked. Errors go to stderr, and every command but
+`exec` exits 125 on one. `network-namespace COMMAND --help` covers each command in full.
 
 ## Routes
 

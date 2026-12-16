@@ -14,6 +14,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -61,6 +64,78 @@ func New(root paths.RootDir, name string) *Client {
 func (c *Client) Get(ctx context.Context) (api.Namespace, error) {
 	var namespace api.Namespace
 	return namespace, c.call(ctx, http.MethodGet, "/v1/namespace", nil, &namespace)
+}
+
+// pollInterval is how often WaitListening asks the namespace which ports listen inside.
+const pollInterval = 100 * time.Millisecond
+
+// WaitListening waits until each of `ports` listens inside the namespace, as
+// [api.NamespaceStatus.ListeningPorts] shows, asking every pollInterval. It returns an error if
+// `ctx` ends first, naming the ports not yet listening and the context's cause, or if the namespace
+// isn't running or ends meanwhile.
+func (c *Client) WaitListening(ctx context.Context, ports []uint16) error {
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	waiting := ports
+
+	for asked := false; ; asked = true {
+		namespace, err := c.Get(ctx)
+		if err != nil {
+			return c.waitError(ctx, err, asked, waiting)
+		}
+
+		if waiting = notListening(ports, namespace); len(waiting) == 0 {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return c.waitError(ctx, ctx.Err(), asked, waiting)
+		case <-ticker.C:
+		}
+	}
+}
+
+// waitError is why WaitListening stopped waiting for `waiting` with `err`: `ctx` ended, the
+// namespace ended after it was `asked` once, or the error Get gave.
+func (c *Client) waitError(ctx context.Context, err error, asked bool, waiting []uint16) error {
+	switch {
+	case ctx.Err() != nil:
+		return fmt.Errorf("%s isn't listening on %s: %w", c.name, portList(waiting),
+			context.Cause(ctx))
+	case asked && errors.Is(err, ErrNotRunning):
+		return fmt.Errorf("%s ended while waiting for %s: %w", c.name, portList(waiting),
+			ErrNotRunning)
+	default:
+		return err
+	}
+}
+
+// notListening are the ports of `ports` that aren't in `namespace`'s listening ports.
+func notListening(ports []uint16, namespace api.Namespace) []uint16 {
+	var listening []uint16
+	if namespace.Status != nil {
+		listening = namespace.Status.ListeningPorts
+	}
+
+	return slices.DeleteFunc(slices.Clone(ports), func(port uint16) bool {
+		return slices.Contains(listening, port)
+	})
+}
+
+// portList is `ports` as a list for a message, as "port 3000" or "ports 3000, 8080".
+func portList(ports []uint16) string {
+	words := make([]string, len(ports))
+	for i, port := range ports {
+		words[i] = strconv.Itoa(int(port))
+	}
+
+	if len(words) == 1 {
+		return "port " + words[0]
+	}
+
+	return "ports " + strings.Join(words, ", ")
 }
 
 // AddRoutes adds `spec`'s routes to the namespace's, each in place of the route of its name, as
