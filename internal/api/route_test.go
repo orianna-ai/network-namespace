@@ -81,6 +81,27 @@ func TestMatches(t *testing.T) {
 	}
 }
 
+func TestEqual(t *testing.T) {
+	tests := []struct {
+		name  string
+		a, b  string
+		equal bool
+	}{
+		{"the same fields", "to-host --internal-port 5432", "to-host --internal-port 5432", true},
+		{"empty routes of one kind", "to-internet", "to-internet", true},
+		{"another field", "to-host --internal-port 5432", "to-host --internal-port 6379", false},
+		{"another kind", "to-internet", "to-host", false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := route(t, test.a).Equal(route(t, test.b)); got != test.equal {
+				t.Errorf("%s equal to %s = %v", test.a, test.b, got)
+			}
+		})
+	}
+}
+
 func TestInvalidRoutes(t *testing.T) {
 	tests := map[string]Route{
 		"no kind":                   {},
@@ -93,6 +114,35 @@ func TestInvalidRoutes(t *testing.T) {
 		if (NamespaceSpec{Routes: []Route{route}}).Validate() == nil {
 			t.Errorf("%s validated", name)
 		}
+	}
+}
+
+func TestFromHostExternalIP(t *testing.T) {
+	tests := []struct {
+		name string
+		ip   string
+		want string
+	}{
+		{"a name", "localhost", "isn't an IP address"},
+		{"a leading zero", "127.0.0.01", "isn't an IP address"},
+		{"empty", "", ""},
+		{"the IPv4 wildcard", "0.0.0.0", ""},
+		{"IPv6 loopback", "::1", ""},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			route := Route{FromHost: &FromHost{ExternalIP: test.ip, InternalPort: 3000}}
+
+			got := ""
+			if err := (NamespaceSpec{Routes: []Route{route}}).Validate(); err != nil {
+				got = err.Error()
+			}
+
+			if (got == "") != (test.want == "") || !strings.Contains(got, test.want) {
+				t.Errorf("external_ip %q: %q, want an error with %q", test.ip, got, test.want)
+			}
+		})
 	}
 }
 
@@ -194,6 +244,16 @@ func TestInboundRoutesClash(t *testing.T) {
 			"from-host --external-ip 127.0.0.1 --external-port 32001 --internal-port 3000",
 			"from-host --external-ip ::1 --external-port 32001 --internal-port 4000",
 			false,
+		},
+		{
+			"from-host --external-ip ::ffff:127.0.0.1 --external-port 32001 --internal-port 3000",
+			"from-host --external-port 32001 --internal-port 4000",
+			true,
+		},
+		{
+			"from-host --external-ip 127.0.0.2 --external-port 32001 --internal-port 3000",
+			"from-host --external-ip 0:0:0:0:0:0:0:0 --external-port 32001 --internal-port 4000",
+			true,
 		},
 		{"from-host --internal-port 3000", "from-host --internal-port 3000", false},
 	}

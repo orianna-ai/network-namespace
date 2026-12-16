@@ -19,6 +19,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
@@ -71,7 +72,7 @@ func RunHelper(arg string) int {
 		slog.Error("read the helper's config", "err", err)
 		_ = seqpacket.Send(controlFD, response{Error: "read the helper's config: " + err.Error()})
 
-		return 125
+		return api.ExitFailure
 	}
 
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
@@ -86,7 +87,7 @@ func RunHelper(arg string) int {
 		slog.Error("set up the network", "err", err)
 		_ = seqpacket.Send(controlFD, response{Error: "set up the network: " + err.Error()})
 
-		return 125
+		return api.ExitFailure
 	}
 
 	if err := setupDNS(config.TapName, config.Resolvers, config.DNS); err != nil {
@@ -94,7 +95,7 @@ func RunHelper(arg string) int {
 	}
 
 	if err := seqpacket.Send(controlFD, response{}); err != nil {
-		return 125
+		return api.ExitFailure
 	}
 
 	h := &helper{config: config, tap: tap, execs: make(chan execRequest), exits: map[int]*os.File{}}
@@ -151,7 +152,7 @@ func (h *helper) run() int {
 
 	if err := dropCapabilities(); err != nil {
 		slog.Error("drop capabilities", "err", err)
-		return 125
+		return api.ExitFailure
 	}
 
 	signals := make(chan os.Signal, 8)
@@ -182,7 +183,7 @@ func (h *helper) run() int {
 
 			h.end()
 
-			return 128 + int(sig.(syscall.Signal))
+			return api.SignalExit(sig.(syscall.Signal))
 		}
 	}
 }
@@ -301,7 +302,7 @@ func (h *helper) reap() {
 
 		code := status.ExitStatus()
 		if status.Signaled() {
-			code = 128 + int(status.Signal())
+			code = api.SignalExit(status.Signal())
 		}
 
 		_ = seqpacket.Send(int(file.Fd()), exit{Code: code})
@@ -362,10 +363,10 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 
 		result := <-reply
 
-		return nil, response{Pid: result.pid}, result.err
+		return nil, response{PID: result.pid}, result.err
 
 	case opSignal:
-		return nil, response{}, h.signal(r.Pid, syscall.Signal(r.Signal))
+		return nil, response{}, h.signal(r.PID, syscall.Signal(r.Signal))
 
 	case opSocket:
 		file, err := openSocket(r.IPv6)

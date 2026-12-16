@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
-	"os"
 	"time"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
+	"github.com/vishvananda/netlink"
+	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
@@ -21,6 +22,10 @@ import (
 // started listening on goes to the daemon, which finds the listener and carries it back in.
 const fallbackInterval = 250 * time.Millisecond
 
+// routeLocalnet is IPV4_DEVCONF_ROUTE_LOCALNET, the index of route_localnet in a device's IPv4
+// settings.
+const routeLocalnet = 26
+
 // insideMark marks the helper's own connections inside, which the NAT rule leaves alone.
 const insideMark = 0x6e6e
 
@@ -30,6 +35,9 @@ const insideMark = 0x6e6e
 type fallback struct {
 	// conn is the nftables connection the fallback changes its table through.
 	conn *nftables.Conn
+
+	// tap names the TAP device the fallback's connections leave through.
+	tap string
 
 	// table holds the fallback's NAT rules and set.
 	table *nftables.Table
@@ -86,21 +94,37 @@ func (f *fallback) remove() error {
 		return err
 	}
 
-	return errors.Join(err, setRouteLocalnet(false))
+	return errors.Join(err, setRouteLocalnet(f.tap, false))
 }
 
-// setRouteLocalnet lets packets from 127.0.0.1 leave through another interface, and their replies
-// come back, or stops them.
-func setRouteLocalnet(on bool) error {
-	const path = "/proc/sys/net/ipv4/conf/all/route_localnet"
-
-	value := "0"
-	if on {
-		value = "1"
+// setRouteLocalnet lets packets from 127.0.0.1 leave through the device `name`, and their replies
+// come back, or stops them. It sets the device's own route_localnet over netlink, because
+// /proc/sys is read-only in containers such as Kubernetes pods.
+func setRouteLocalnet(name string, on bool) error {
+	link, err := netlink.LinkByName(name)
+	if err != nil {
+		return fmt.Errorf("route loopback addresses: %w", err)
 	}
 
-	if err := os.WriteFile(path, []byte(value), 0); err != nil {
-		return fmt.Errorf("route loopback addresses: %w", err)
+	var value uint32
+	if on {
+		value = 1
+	}
+
+	request := nl.NewNetlinkRequest(unix.RTM_SETLINK, unix.NLM_F_ACK)
+
+	message := nl.NewIfInfomsg(unix.AF_UNSPEC)
+	message.Index = int32(link.Attrs().Index)
+	request.AddData(message)
+
+	spec := nl.NewRtAttr(unix.IFLA_AF_SPEC, nil)
+	spec.AddRtAttr(unix.AF_INET, nil).
+		AddRtAttr(unix.IFLA_INET_CONF, nil).
+		AddRtAttr(routeLocalnet, nl.Uint32Attr(value))
+	request.AddData(spec)
+
+	if _, err := request.Execute(unix.NETLINK_ROUTE, 0); err != nil {
+		return fmt.Errorf("route loopback addresses through %s: %w", name, err)
 	}
 
 	return nil
@@ -114,7 +138,7 @@ func setupDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
 		return nil
 	}
 
-	if err := setRouteLocalnet(true); err != nil {
+	if err := setRouteLocalnet(tapName, true); err != nil {
 		return err
 	}
 
@@ -179,7 +203,7 @@ func setupDNS(tapName string, resolvers []netip.Addr, target netip.Addr) error {
 // setupFallback lets connections to 127.0.0.1 leave through `tapName` and installs the NAT rules
 // that send them to `target`.
 func setupFallback(tapName string, target netip.Addr) (*fallback, error) {
-	if err := setRouteLocalnet(true); err != nil {
+	if err := setRouteLocalnet(tapName, true); err != nil {
 		return nil, err
 	}
 
@@ -230,6 +254,7 @@ func setupFallback(tapName string, target netip.Addr) (*fallback, error) {
 	}
 
 	return &fallback{
+		tap:     tapName,
 		conn:    conn,
 		table:   table,
 		set:     set,

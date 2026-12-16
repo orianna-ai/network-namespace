@@ -2,8 +2,8 @@ package api
 
 // NamespaceStatus is what a running namespace is.
 type NamespaceStatus struct {
-	// Pid is the pid of the namespace's helper, which every command inside descends from.
-	Pid int `json:"pid"`
+	// PID is the pid of the namespace's helper, which every command inside descends from.
+	PID int `json:"pid"`
 
 	// Address is the namespace's address on its link to the gateway.
 	Address string `json:"address"`

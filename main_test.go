@@ -283,6 +283,36 @@ func TestRouteToHost(t *testing.T) {
 	}
 }
 
+// TestToHostWithReadOnlySysctls checks that a route to the host reaches the host's localhost
+// where /proc/sys is read-only, as it is in a Kubernetes pod.
+func TestToHostWithReadOnlySysctls(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3", "unshare")
+
+	hostPort := fmt.Sprint(listenOnHost(t, "host"))
+
+	readOnly := `mount --bind /proc/sys /proc/sys &&
+		mount -o remount,bind,ro /proc/sys &&
+		exec "$@"`
+	create := exec.Command("unshare", "--user", "--map-root-user", "--mount", "--",
+		"sh", "-c", readOnly, "sh", c.bin, "create", "pod")
+	create.Env = c.env
+
+	if out, err := create.CombinedOutput(); err != nil {
+		t.Skipf("can't make /proc/sys read-only here: %v: %s", err, out)
+	}
+
+	t.Cleanup(func() { c.run("delete", "pod") })
+
+	if _, code := c.route("pod", "to-host"); code != 0 {
+		t.Fatal("couldn't add a route to the host")
+	}
+
+	if _, code := c.run("exec", "pod", "--", "python3", "-c", probe, hostPort); code != 0 {
+		t.Error("didn't reach the host's localhost with a route to it")
+	}
+}
+
 // TestExitCodeAndCleanup checks that exec exits with its command's exit code, and processes the
 // command left behind end when the namespace is deleted.
 func TestExitCodeAndCleanup(t *testing.T) {
@@ -636,6 +666,8 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 			404,
 		},
 		{"an unknown path", "GET", "/v1/nothing", ``, 404},
+		{"an unclean path", "GET", "//v1/namespace", ``, 404},
+		{"a trailing slash", "GET", "/v1/namespace/", ``, 404},
 	}
 
 	for _, test := range tests {
@@ -772,6 +804,59 @@ func TestErrorMessages(t *testing.T) {
 	out, _ := command.CombinedOutput()
 	if !strings.Contains(string(out), "stdin is empty") {
 		t.Errorf("create -f with nothing on stdin: %q", out)
+	}
+}
+
+// TestRepeatedFlags checks that a flag given twice is an error, rather than the last one winning.
+func TestRepeatedFlags(t *testing.T) {
+	c := newCLI(t)
+
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{
+			"a route field",
+			[]string{"route", "web", "to-host", "--internal-port", "5", "--internal-port=6"},
+		},
+		{"a file", []string{"route", "web", "-f", "a.json", "--filename", "b.json"}},
+		{"an mtu", []string{"create", "web", "--mtu", "1500", "--mtu", "1500"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, stderr, code := c.runWithStderr(test.args...)
+			if code != 125 || !strings.Contains(stderr, "given twice") {
+				t.Errorf("%q exited %d: %q", test.args, code, stderr)
+			}
+		})
+	}
+}
+
+// TestRouteFileChecksRangesFirst checks that a subnet or mtu no namespace can have is refused as
+// such, rather than as a change to a running namespace.
+func TestRouteFileChecksRangesFirst(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("web")
+
+	tests := []struct {
+		name  string
+		stdin string
+		want  string
+	}{
+		{"an mtu", `{"mtu": 99999}`, "isn't from 68 to 65520"},
+		{"a subnet", `{"subnet": "8.8.8.0/24"}`, "isn't a private IPv4 subnet"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			command := c.command("route", "web", "-f", "-")
+			command.Stdin = strings.NewReader(test.stdin)
+
+			if out, _ := command.CombinedOutput(); !strings.Contains(string(out), test.want) {
+				t.Errorf("%q, want %q", out, test.want)
+			}
+		})
 	}
 }
 

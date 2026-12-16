@@ -162,4 +162,6 @@ func init() {
 		"a namespace as JSON in `FILE`, or - for stdin")
 	flags.BoolVar(&routeOverwrite, "overwrite", false,
 		"replace the namespace's routes with -f's, instead of adding them")
+
+	once(flags)
 }

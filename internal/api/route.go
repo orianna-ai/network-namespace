@@ -49,7 +49,10 @@ func (f FromHost) validate() error {
 
 	if f.ExternalIP != "" {
 		if _, err := netip.ParseAddr(f.ExternalIP); err != nil {
-			return err
+			return fmt.Errorf(
+				"external_ip %q isn't an IP address, such as 127.0.0.1 or 0.0.0.0",
+				f.ExternalIP,
+			)
 		}
 	}
 
@@ -195,10 +198,15 @@ func (r Route) Kind() string {
 }
 
 // String writes the route as route add takes it: its kind, then each field that isn't empty as a
-// flag, as in "from-host --external-port 8080 --internal-port 3000".
+// flag, as in "from-host --external-port 8080 --internal-port 3000". A route of no kind or of
+// several is written as such.
 func (r Route) String() string {
-	if r.Kind() == "" {
+	if r == (Route{}) {
 		return "an empty route"
+	}
+
+	if r.Kind() == "" {
+		return "a route of several kinds"
 	}
 
 	words := []string{commandKind(r.Kind())}
@@ -236,6 +244,19 @@ func (r Route) validate() error {
 	}
 }
 
+// Equal reports whether `r` and `other` are the same route: of the same kind, with the same fields.
+func (r Route) Equal(other Route) bool {
+	return equalValues(r.FromHost, other.FromHost) &&
+		equalValues(r.ToInternet, other.ToInternet) &&
+		equalValues(r.ToHost, other.ToHost) &&
+		equalValues(r.ToDocker, other.ToDocker)
+}
+
+// equalValues reports whether `a` and `b` are both nil, or point to equal values.
+func equalValues[T comparable](a, b *T) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
 // Clash reports whether `a` and `b` can't both be routes: two inbound routes listening on the same
 // host port and address, or two routes to Docker. An inbound route with host port 0 clashes with
 // none.
@@ -249,11 +270,20 @@ func Clash(a, b Route) bool {
 		return false
 	}
 
-	ipA := cmp.Or(a.FromHost.ExternalIP, DefaultExternalIP)
-	ipB := cmp.Or(b.FromHost.ExternalIP, DefaultExternalIP)
-	wildcard := func(ip string) bool { return ip == "0.0.0.0" || ip == "::" }
+	ipA, ipB := a.FromHost.hostIP(), b.FromHost.hostIP()
 
-	return ipA == ipB || wildcard(ipA) || wildcard(ipB)
+	return ipA == ipB || ipA.IsUnspecified() || ipB.IsUnspecified()
+}
+
+// hostIP is the host address the route listens on, with an IPv4-mapped IPv6 address as the IPv4
+// address it is, or the zero address if ExternalIP isn't one.
+func (f FromHost) hostIP() netip.Addr {
+	ip, err := netip.ParseAddr(cmp.Or(f.ExternalIP, DefaultExternalIP))
+	if err != nil {
+		return netip.Addr{}
+	}
+
+	return ip.Unmap()
 }
 
 // ParseRoute parses a route as String writes it and route add takes it: its kind, as from-host,

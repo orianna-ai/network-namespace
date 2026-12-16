@@ -140,30 +140,59 @@ func (c *Client) Exec(command []string) (int, error) {
 	}
 	defer conn.Close()
 
+	if err := startCommand(conn, command); err != nil {
+		return 0, err
+	}
+
+	stop := forwardSignals(conn)
+	defer stop()
+
+	for {
+		var message api.ExecStatus
+		if _, err := seqpacket.ReceiveUnix(conn, &message); err != nil {
+			return 0, fmt.Errorf("lost %s before the command exited: %w", c.name, err)
+		}
+
+		if message.ExitCode != nil {
+			return *message.ExitCode, nil
+		}
+	}
+}
+
+// startCommand asks the daemon over `conn` to start `command` on this process's stdin, stdout,
+// stderr, working directory and environment, and waits until it has. If the command didn't start,
+// the error is a [*StartError].
+func startCommand(conn *net.UnixConn, command []string) error {
 	dir, err := os.Getwd()
 	if err != nil {
-		return 0, err
+		return err
 	}
 
 	request := api.ExecRequest{Command: command, Env: os.Environ(), Dir: dir}
 	if err := seqpacket.SendUnix(conn, request, os.Stdin, os.Stdout, os.Stderr); err != nil {
-		return 0, err
+		return err
 	}
 
 	var started api.ExecStatus
 	if _, err := seqpacket.ReceiveUnix(conn, &started); err != nil {
-		return 0, err
+		return err
 	}
 
-	if started.Error != "" {
-		code := 125
-		if started.ExitCode != nil {
-			code = *started.ExitCode
-		}
-
-		return 0, &StartError{Code: code, Message: started.Error}
+	if started.Error == "" {
+		return nil
 	}
 
+	code := api.ExitFailure
+	if started.ExitCode != nil {
+		code = *started.ExitCode
+	}
+
+	return &StartError{Code: code, Message: started.Error}
+}
+
+// forwardSignals passes the signals exec passes on to the command over `conn` until the returned
+// function is called.
+func forwardSignals(conn *net.UnixConn) func() {
 	signals := make(chan os.Signal, 8)
 
 	signal.Notify(
@@ -175,7 +204,6 @@ func (c *Client) Exec(command []string) (int, error) {
 		syscall.SIGCONT,
 		syscall.SIGWINCH,
 	)
-	defer signal.Stop(signals)
 
 	go func() {
 		for sig := range signals {
@@ -183,15 +211,9 @@ func (c *Client) Exec(command []string) (int, error) {
 		}
 	}()
 
-	for {
-		var message api.ExecStatus
-		if _, err := seqpacket.ReceiveUnix(conn, &message); err != nil {
-			return 0, fmt.Errorf("lost %s before the command exited: %w", c.name, err)
-		}
-
-		if message.ExitCode != nil {
-			return *message.ExitCode, nil
-		}
+	return func() {
+		signal.Stop(signals)
+		close(signals)
 	}
 }
 
