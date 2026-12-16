@@ -310,7 +310,7 @@ func List(dir string) ([]Listed, error) {
 
 		folder := filepath.Join(dir, entry.Name())
 
-		data, err := os.ReadFile(filepath.Join(folder, "name"))
+		data, err := os.ReadFile(paths.NameFile(folder))
 		if err != nil {
 			continue
 		}
