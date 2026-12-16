@@ -103,9 +103,10 @@ func listen(network, path string) (*net.UnixListener, os.FileInfo, error) {
 	return listener, info, nil
 }
 
-// removeIfSame removes the file at `path` if it's still `info`.
-func removeIfSame(path string, info os.FileInfo) {
-	if current, err := os.Stat(path); err == nil && os.SameFile(current, info) {
+// removeIfSame removes the socket at `path` if it's still `socket`, and not one a namespace
+// started since under the same name made.
+func removeIfSame(path string, socket os.FileInfo) {
+	if unixsocket.IsSame(path, socket) {
 		_ = os.Remove(path)
 	}
 }
