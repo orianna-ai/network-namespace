@@ -359,6 +359,38 @@ func TestExitCodeAndCleanup(t *testing.T) {
 	}
 }
 
+// Interrupting one exec ends its command with exit status 130, and leaves the namespace and its
+// other commands running.
+func TestExecSignal(t *testing.T) {
+	bin := build(t)
+
+	env := testEnv(t)
+	namespace(t, bin, env, "signal")
+
+	interrupted := exec.Command(bin, "exec", "signal", "--", "sleep", "60")
+	interrupted.Env = env
+	other := exec.Command(bin, "exec", "signal", "--", "sh", "-c", "sleep 2; echo done")
+	other.Env = env
+	var out strings.Builder
+	other.Stdout = &out
+	for _, command := range []*exec.Cmd{interrupted, other} {
+		if err := command.Start(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	time.Sleep(500 * time.Millisecond)
+	_ = interrupted.Process.Signal(os.Interrupt)
+	_ = interrupted.Wait()
+	if code := interrupted.ProcessState.ExitCode(); code != 130 {
+		t.Errorf("interrupted exec exited %d, want 130", code)
+	}
+
+	if err := other.Wait(); err != nil || out.String() != "done\n" {
+		t.Errorf("the other command: %v, %q; want it to finish", err, out.String())
+	}
+}
+
 const probe = `
 import socket, sys
 try:

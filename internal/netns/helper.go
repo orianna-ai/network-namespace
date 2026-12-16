@@ -144,9 +144,12 @@ func (h *helper) exec(r request, files []*os.File) (int, error) {
 		return 0, err
 	}
 
-	h.exits[process.Pid] = files[3]
+	// Release sets process.Pid to -1, and signals go to the command's process group by its pid.
+	pid := process.Pid
+	h.exits[pid] = files[3]
 	_ = process.Release()
-	return process.Pid, nil
+
+	return pid, nil
 }
 
 // reap collects every exited child, as pid 1 must, and reports the exits of the commands it ran.
