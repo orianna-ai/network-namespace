@@ -195,6 +195,16 @@ func TestInboundRoutesClash(t *testing.T) {
 			"from-host --external-ip ::1 --external-port 32001 --internal-port 4000",
 			false,
 		},
+		{
+			"from-host --external-ip ::ffff:127.0.0.1 --external-port 32001 --internal-port 3000",
+			"from-host --external-port 32001 --internal-port 4000",
+			true,
+		},
+		{
+			"from-host --external-ip 127.0.0.2 --external-port 32001 --internal-port 3000",
+			"from-host --external-ip 0:0:0:0:0:0:0:0 --external-port 32001 --internal-port 4000",
+			true,
+		},
 		{"from-host --internal-port 3000", "from-host --internal-port 3000", false},
 	}
 

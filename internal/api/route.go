@@ -249,11 +249,20 @@ func Clash(a, b Route) bool {
 		return false
 	}
 
-	ipA := cmp.Or(a.FromHost.ExternalIP, DefaultExternalIP)
-	ipB := cmp.Or(b.FromHost.ExternalIP, DefaultExternalIP)
-	wildcard := func(ip string) bool { return ip == "0.0.0.0" || ip == "::" }
+	ipA, ipB := a.FromHost.hostIP(), b.FromHost.hostIP()
 
-	return ipA == ipB || wildcard(ipA) || wildcard(ipB)
+	return ipA == ipB || ipA.IsUnspecified() || ipB.IsUnspecified()
+}
+
+// hostIP is the host address the route listens on, with an IPv4-mapped IPv6 address as the IPv4
+// address it is, or the zero address if ExternalIP isn't one.
+func (f FromHost) hostIP() netip.Addr {
+	ip, err := netip.ParseAddr(cmp.Or(f.ExternalIP, DefaultExternalIP))
+	if err != nil {
+		return netip.Addr{}
+	}
+
+	return ip.Unmap()
 }
 
 // ParseRoute parses a route as String writes it and route add takes it: its kind, as from-host,
