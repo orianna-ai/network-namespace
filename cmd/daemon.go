@@ -15,6 +15,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/server"
 )
 
+// daemonCmd is the daemon command.
 var daemonCmd = &cobra.Command{
 	Use:    client.DaemonCommand + " NAME",
 	Hidden: true,

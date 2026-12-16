@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -354,7 +355,7 @@ func (d *Daemon) Exec(
 
 // env is a command's environment inside: `env`, naming the namespace, with DOCKER_HOST served
 // inside on `dockerPort` with a route to Docker, or moved from the host's loopback to the gateway
-// without, on port 2375 if it names none.
+// without, on Docker's port 2375 if it names none.
 func (d *Daemon) env(env []string, dockerPort uint16) []string {
 	env = setEnv(env, "NETWORK_NAMESPACE", d.name)
 
@@ -371,7 +372,8 @@ func (d *Daemon) env(env []string, dockerPort uint16) []string {
 		if u, err := url.Parse(dockerHost); err == nil && u.Scheme == "tcp" {
 			if ip, err := netip.ParseAddr(u.Hostname()); (err == nil && ip.IsLoopback()) ||
 				u.Hostname() == "localhost" {
-				u.Host = net.JoinHostPort(d.gateway.String(), cmp.Or(u.Port(), "2375"))
+				port := cmp.Or(u.Port(), strconv.Itoa(api.DefaultDockerInternalPort))
+				u.Host = net.JoinHostPort(d.gateway.String(), port)
 				env = setEnv(env, "DOCKER_HOST", u.String())
 			}
 		}
@@ -380,6 +382,7 @@ func (d *Daemon) env(env []string, dockerPort uint16) []string {
 	return env
 }
 
+// setEnv is `env` with `key` set to `value`, in place of any value it had.
 func setEnv(env []string, key, value string) []string {
 	result := slices.DeleteFunc(
 		slices.Clone(env),
@@ -524,6 +527,7 @@ func loopbackResolvers(resolvers []netip.Addr) []netip.Addr {
 	})
 }
 
+// onOff writes `on` as "on" or "off", for the log.
 func onOff(on bool) string {
 	if on {
 		return "on"

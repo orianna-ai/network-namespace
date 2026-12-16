@@ -4,6 +4,7 @@ import (
 	"github.com/orianna-ai/network-namespace/cmd"
 )
 
+// main runs the command line.
 func main() {
 	runHelper()
 

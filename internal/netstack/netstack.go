@@ -27,7 +27,10 @@ import (
 )
 
 const (
-	nicID   = 1
+	// nicID is the stack's one NIC, the TAP device.
+	nicID = 1
+
+	// udpIdle is how long a UDP flow lasts with no packets either way.
 	udpIdle = time.Minute
 
 	// udpLifetime is how long a UDP flow lasts however busy it is. The namespace's next packet
@@ -137,6 +140,7 @@ func (s *Stack) Close() {
 	s.tap.Close()
 }
 
+// prefixes are `addresses`, each with the prefix length `bits`.
 func prefixes(addresses []netip.Addr, bits int) []netip.Prefix {
 	var result []netip.Prefix
 	for _, address := range addresses {
@@ -178,6 +182,7 @@ func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 	Pipe(conn, upstream)
 }
 
+// forwardUDP carries a UDP flow the namespace opens to where it may go, until it's idle or old.
 func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 	id := request.ID()
 

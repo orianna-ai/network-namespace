@@ -1,7 +1,7 @@
 //go:build linux
 
 // Package netns runs network namespaces. The calling process, the daemon, stays in its own
-// namespaces; a helper it starts as pid 1 of new ones sets up the network, runs commands, and opens
+// namespaces; a helper it starts in new ones sets up the network, runs commands, and opens
 // sockets inside for the daemon on request. A multithreaded Go process can't enter a user
 // namespace itself, so this is how the daemon reaches inside.
 package netns
@@ -55,7 +55,7 @@ const dialTimeout = 5 * time.Second
 
 // Namespace is a running namespace.
 type Namespace struct {
-	// helper is the helper process, pid 1 of the namespace.
+	// helper is the helper process, which every command inside descends from.
 	helper *exec.Cmd
 
 	// conn is the daemon's end of the socket pair it talks to the helper over.
@@ -118,16 +118,17 @@ func Start(options Options) (*Namespace, error) {
 	return n, nil
 }
 
-// helperCommand runs the helper, `self` with `config`, as pid 1 of new user, mount, network, pid,
-// IPC and UTS namespaces, with `child` as its first extra file. The user namespace maps only the
-// caller's uid and gid, and the helper is killed if the thread that starts it exits.
+// helperCommand runs the helper, `self` with `config`, in new user, network, IPC and UTS
+// namespaces, with `child` as its first extra file. The user namespace maps only the caller's uid
+// and gid, and the helper gets SIGTERM, which ends the namespace, if the thread that starts it
+// exits.
 func helperCommand(self string, config []byte, child *os.File) *exec.Cmd {
 	helper := exec.Command(self, HelperCommand, string(config))
 	helper.Stdout, helper.Stderr = os.Stderr, os.Stderr
 	helper.ExtraFiles = []*os.File{child}
 	helper.SysProcAttr = &syscall.SysProcAttr{
-		Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNS | unix.CLONE_NEWNET |
-			unix.CLONE_NEWPID | unix.CLONE_NEWIPC | unix.CLONE_NEWUTS,
+		Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNET | unix.CLONE_NEWIPC |
+			unix.CLONE_NEWUTS,
 		UidMappings: []syscall.SysProcIDMap{
 			{ContainerID: os.Getuid(), HostID: os.Getuid(), Size: 1},
 		},
@@ -135,8 +136,8 @@ func helperCommand(self string, config []byte, child *os.File) *exec.Cmd {
 			{ContainerID: os.Getgid(), HostID: os.Getgid(), Size: 1},
 		},
 		GidMappingsEnableSetgroups: false,
-		AmbientCaps:                []uintptr{unix.CAP_NET_ADMIN, unix.CAP_SYS_ADMIN},
-		Pdeathsig:                  unix.SIGKILL,
+		AmbientCaps:                []uintptr{unix.CAP_NET_ADMIN},
+		Pdeathsig:                  unix.SIGTERM,
 	}
 
 	return helper
@@ -187,7 +188,7 @@ func (n *Namespace) waitReady() error {
 	return nil
 }
 
-// PID is the helper's pid in the caller's pid namespace.
+// PID is the helper's pid.
 func (n *Namespace) PID() int {
 	return n.helper.Process.Pid
 }
@@ -264,16 +265,16 @@ func (p *Process) Signal(sig syscall.Signal) error {
 // Dial connects to 127.0.0.1:port inside the namespace, or to [::1]:port if that fails. The helper
 // only opens the socket, so a port that's slow to accept holds up no other call.
 func (n *Namespace) Dial(port uint16) (net.Conn, error) {
-	conn, err := n.dial(netip.AddrPortFrom(api.Localhost, port))
+	conn, err := n.dialAddress(netip.AddrPortFrom(api.Localhost, port))
 	if err != nil {
-		conn, err = n.dial(netip.AddrPortFrom(netip.IPv6Loopback(), port))
+		conn, err = n.dialAddress(netip.AddrPortFrom(netip.IPv6Loopback(), port))
 	}
 
 	return conn, err
 }
 
-// dial connects to `address` inside the namespace, on a socket the helper opens there.
-func (n *Namespace) dial(address netip.AddrPort) (net.Conn, error) {
+// dialAddress connects to `address` inside the namespace, on a socket the helper opens there.
+func (n *Namespace) dialAddress(address netip.AddrPort) (net.Conn, error) {
 	files, _, err := n.call(request{Op: opSocket, IPv6: address.Addr().Is6()})
 	if err != nil {
 		return nil, err
@@ -329,10 +330,20 @@ func (n *Namespace) SetFallback(enable bool) error {
 	return err
 }
 
-// Close ends the namespace and everything in it.
+// closeTimeout is how long Close waits for the helper to end the namespace before it kills it.
+const closeTimeout = 10 * time.Second
+
+// Close ends the namespace and everything in it: the helper kills every process started inside,
+// then exits.
 func (n *Namespace) Close() {
-	_ = n.helper.Process.Kill()
-	<-n.done
+	_ = n.helper.Process.Signal(unix.SIGTERM)
+
+	select {
+	case <-n.done:
+	case <-time.After(closeTimeout):
+		_ = n.helper.Process.Kill()
+		<-n.done
+	}
 }
 
 // Done is closed when the helper, and with it everything in the namespace, has exited.
@@ -340,6 +351,8 @@ func (n *Namespace) Done() <-chan struct{} {
 	return n.done
 }
 
+// call sends the helper the request `r` with `files`, and returns the files and response it sends
+// back, or the helper's error.
 func (n *Namespace) call(r request, files ...*os.File) ([]*os.File, response, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -452,8 +465,10 @@ type helperError struct {
 	errno syscall.Errno
 }
 
+// Error is the helper's error message.
 func (e *helperError) Error() string { return e.message }
 
+// Unwrap is the errno behind the error, if there is one.
 func (e *helperError) Unwrap() error {
 	if e.errno == 0 {
 		return nil
