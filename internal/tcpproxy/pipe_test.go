@@ -57,3 +57,54 @@ func TestCloseWrite(t *testing.T) {
 		})
 	}
 }
+
+// BenchmarkPipe measures how fast Pipe copies between two TCP connections on localhost, the copy
+// every route's connections go through.
+func BenchmarkPipe(b *testing.B) {
+	client, proxyFront := tcpPair(b)
+	proxyBack, server := tcpPair(b)
+
+	go Pipe(proxyFront, proxyBack)
+
+	go func() {
+		_, _ = io.Copy(io.Discard, server)
+	}()
+
+	zeros := make([]byte, 1<<20)
+
+	b.SetBytes(int64(len(zeros)))
+
+	for b.Loop() {
+		if _, err := client.Write(zeros); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// tcpPair is both ends of a TCP connection on localhost, which close when the benchmark ends.
+func tcpPair(b *testing.B) (net.Conn, net.Conn) {
+	b.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer listener.Close()
+
+	dialed, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	accepted, err := listener.Accept()
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.Cleanup(func() {
+		dialed.Close()
+		accepted.Close()
+	})
+
+	return dialed, accepted
+}

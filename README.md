@@ -106,3 +106,10 @@ CLI talks to the daemon over a Unix socket in `~/.network-namespace`.
   namespaces on it both answer to their service names there, as two Compose projects would.
 - `--blocked-domain` works in DNS only. A command that uses an IP address or its own resolver gets
   past it.
+
+## Benchmarks
+
+`go test -run '^$' -bench . ./...` measures the routes' throughput and connection time, and the
+proxies on their own. To check a change, run them before and after with `-count 10` and compare
+the two with [`benchstat`](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat). CI runs each
+benchmark once, to check it still works, without timing it.
