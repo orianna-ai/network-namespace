@@ -139,14 +139,12 @@ func parse(msg []byte) (Socket, error) {
 
 // Ports returns the sorted, distinct ports of sockets.
 func Ports(sockets []Socket) []uint16 {
-	var ports []uint16
+	ports := make([]uint16, 0, len(sockets))
 	for _, socket := range sockets {
-		if !slices.Contains(ports, socket.Port) {
-			ports = append(ports, socket.Port)
-		}
+		ports = append(ports, socket.Port)
 	}
 
 	slices.Sort(ports)
 
-	return ports
+	return slices.Compact(ports)
 }

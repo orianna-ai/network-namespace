@@ -55,7 +55,7 @@ routes, subnet and mtu are what the namespace was given, and create -f and route
 back. An external_port of 0 asks for a free port. status is what's running: its pid 1 on the
 host, its address, the gateway address that reaches the host, its routes with the host ports
 from-host routes picked, dir, the folder with its sockets, lock and log, and listening_ports, the
-ports commands inside listen on.`,
+ports listening on localhost inside: commands' and those the namespace's containers publish.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace get web
   network-namespace get web | jq '.status.routes[].from_host.external_port // empty'`,
