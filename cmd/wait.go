@@ -19,9 +19,12 @@ import (
 // defaultWaitTimeout is how long wait waits without --timeout.
 const defaultWaitTimeout = 60 * time.Second
 
+// errWaitTimedOut is the cause of a wait's context ending at its timeout.
+var errWaitTimedOut = errors.New("timed out")
+
 var (
-	// waitPorts is wait's --port: the ports to wait for.
-	waitPorts []string
+	// waitTCPPorts is wait's --listening-tcp-port: the TCP ports to wait for.
+	waitTCPPorts []string
 
 	// waitTimeout is wait's --timeout.
 	waitTimeout time.Duration
@@ -29,22 +32,32 @@ var (
 
 // waitCmd is the wait command.
 var waitCmd = &cobra.Command{
-	Use:   "wait NAME --port PORT [--port PORT]... [--timeout DURATION]",
-	Short: "Wait until TCP ports listen inside a network namespace",
-	Long: `Wait until something inside the running namespace NAME listens on every --port, then
-exit 0. A port counts once get shows it in status.listening_ports: a TCP socket a command inside
-listens on, or a port a container of the namespace publishes. UDP sockets don't count, and
-neither does the port of a to-docker route's Docker API. wait prints nothing on success.
+	Use:   "wait NAME CONDITION... [--timeout DURATION]",
+	Short: "Wait until conditions hold inside a network namespace",
+	Long: `Wait until every condition given holds in the running namespace NAME, then exit 0. Each
+condition is a flag, and all of them must hold at once (AND). At least one is required, and a
+condition flag can be given more than once. More kinds of condition may be added later.
 
-wait asks the namespace every 100ms. It exits 125 if --timeout passes first, naming the ports not
-listening yet, and at once if NAME isn't running or ends while it waits. --timeout is a duration
-such as 30s, 2m or 1m30s, and must be positive. A port given twice is waited for once.
+Conditions:
+  --listening-tcp-port PORT
+      Holds while a TCP socket listens on PORT inside the namespace, on any address, as get's
+      status.listening_ports shows: a command's, or a port a container of the namespace
+      publishes. A UDP socket on PORT doesn't count, nor does a to-docker route's Docker API.
+
+wait asks the namespace every 100ms, and prints nothing on success. --timeout is a duration such
+as 30s, 2m or 1m30s, and must be positive; it's 60s by default, long enough for a dev server to
+boot, short enough that a broken one fails a script rather than hang it.
+
+Exit status:
+  0    every condition holds
+  1    --timeout passed first; stderr names the conditions that didn't hold
+  125  NAME isn't running, or ended while wait waited, or the flags are wrong
 
 wait replaces a loop of get, jq and sleep, as after starting a server in the background with exec.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace exec web -- npm run dev &
-  network-namespace wait web --port 3000
-  network-namespace wait web --port 3000 --port 5432 --timeout 2m`,
+  network-namespace wait web --listening-tcp-port 3000
+  network-namespace wait web --listening-tcp-port 3000 --listening-tcp-port 5432 --timeout 2m`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := api.ValidateName(args[0]); err != nil {
@@ -56,11 +69,7 @@ wait replaces a loop of get, jq and sleep, as after starting a server in the bac
 			return err
 		}
 
-		ctx, cancel := context.WithTimeoutCause(cmd.Context(), waitTimeout,
-			fmt.Errorf("timed out after %s", waitTimeout))
-		defer cancel()
-
-		return client.New(rootDir, args[0]).WaitListening(ctx, ports)
+		return waitFor(cmd.Context(), args[0], ports)
 	},
 }
 
@@ -68,16 +77,31 @@ func init() {
 	rootCmd.AddCommand(waitCmd)
 
 	flags := waitCmd.Flags()
-	flags.StringArrayVar(&waitPorts, "port", nil,
-		"wait for the TCP `PORT` to listen inside, from 1 to 65535; give it once for each port")
+	flags.StringArrayVar(&waitTCPPorts, "listening-tcp-port", nil,
+		"hold while a TCP socket listens on `PORT` inside, on any address; from 1 to 65535")
 	flags.DurationVar(&waitTimeout, "timeout", defaultWaitTimeout,
 		"how long to wait, as a `DURATION` such as 30s or 2m")
 }
 
-// parseWaitFlags checks wait's flags, and returns the ports --port gives, each once.
+// waitFor waits until each of `ports` listens over TCP inside the namespace `name`, and exits
+// ExitTimeout if --timeout passes first.
+func waitFor(ctx context.Context, name string, ports []uint16) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, waitTimeout,
+		fmt.Errorf("%w after %s", errWaitTimedOut, waitTimeout))
+	defer cancel()
+
+	err := client.New(rootDir, name).WaitListening(ctx, ports)
+	if errors.Is(err, errWaitTimedOut) {
+		return &exitError{code: api.ExitTimeout, err: err}
+	}
+
+	return err
+}
+
+// parseWaitFlags checks wait's flags, and returns the ports --listening-tcp-port gives, each once.
 func parseWaitFlags() ([]uint16, error) {
-	if len(waitPorts) == 0 {
-		return nil, errors.New("give a port to wait for, as --port PORT")
+	if len(waitTCPPorts) == 0 {
+		return nil, errors.New("give a condition to wait for, as --listening-tcp-port PORT")
 	}
 
 	if waitTimeout <= 0 {
@@ -86,7 +110,7 @@ func parseWaitFlags() ([]uint16, error) {
 
 	var ports []uint16
 
-	for _, value := range waitPorts {
+	for _, value := range waitTCPPorts {
 		port, err := parsePort(value)
 		if err != nil {
 			return nil, err
@@ -100,11 +124,11 @@ func parseWaitFlags() ([]uint16, error) {
 	return ports, nil
 }
 
-// parsePort is the port --port `value` gives, from 1 to 65535.
+// parsePort is the port --listening-tcp-port `value` gives, from 1 to 65535.
 func parsePort(value string) (uint16, error) {
 	port, err := strconv.ParseUint(value, 10, 16)
 	if err != nil || port == 0 {
-		return 0, fmt.Errorf("--port %q isn't a port from 1 to 65535", value)
+		return 0, fmt.Errorf("--listening-tcp-port %q isn't a port from 1 to 65535", value)
 	}
 
 	return uint16(port), nil
