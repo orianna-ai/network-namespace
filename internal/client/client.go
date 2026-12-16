@@ -23,6 +23,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
+	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
 
 // Timeout is how long a call to a namespace's API can take. Exec has no timeout.
@@ -49,8 +50,7 @@ func New(dir, name string) *Client {
 		Timeout: Timeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var dialer net.Dialer
-				return dialer.DialContext(ctx, "unix", socket)
+				return unixsocket.Dial(ctx, "unix", socket)
 			},
 		},
 	}}
@@ -116,11 +116,7 @@ func (e *StartError) Error() string { return e.Message }
 // caller's signals, and returns its exit code. If the command doesn't start, the error is a
 // [*StartError].
 func (c *Client) Exec(command []string) (int, error) {
-	conn, err := net.DialUnix(
-		"unixpacket",
-		nil,
-		&net.UnixAddr{Name: paths.ExecSocket(c.dir), Net: "unixpacket"},
-	)
+	conn, err := unixsocket.Dial(context.Background(), "unixpacket", paths.ExecSocket(c.dir))
 	if err != nil {
 		return 0, notRunning(c.name, err)
 	}
