@@ -40,6 +40,7 @@ Routes:
       EXTERNAL_PORT 0 takes a free port, which status.routes shows.
   --outbound internet[:EXTERNAL_PORT]
       Reach public addresses, on every port or only EXTERNAL_PORT, and the host's DNS resolvers.
+      The host's own addresses aren't public.
   --outbound host[:[EXTERNAL_PORT:]INTERNAL_PORT]
       Reach the host's localhost, on every port or only one. 127.0.0.1:INTERNAL_PORT inside
       reaches the host's EXTERNAL_PORT (the same port by default), unless a command inside
@@ -47,7 +48,8 @@ Routes:
   --outbound docker:EXTERNAL_IP
       Use the host's Docker daemon, at DOCKER_HOST inside. Containers publish their ports on
       EXTERNAL_IP on the host, and those ports reach localhost inside.
-Private and link-local addresses, such as the cloud's metadata server, are never reachable.
+Private, link-local and special-purpose addresses, such as the cloud's metadata server, are
+never reachable.
 
 On a running namespace:
   - A route it already has stays as it is, so configuring it twice the same way changes nothing.

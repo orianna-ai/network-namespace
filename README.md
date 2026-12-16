@@ -58,15 +58,16 @@ SIGQUIT on to it. The other commands exit 0, or 125 on an error.
 
 - **`from_host`** listens on every address unless `EXTERNAL_IP` names one. A lone port is the same
   port on both sides. `EXTERNAL_PORT` 0 takes a free port, which `status.routes` shows.
-- **`to_internet`** allows every port, or only `EXTERNAL_PORT`. Names resolve either way.
+- **`to_internet`** allows every port, or only `EXTERNAL_PORT`. Names resolve either way. The host's
+  own addresses aren't on the internet: only `to_host` reaches the host.
 - **`to_host`** allows every port, or only `INTERNAL_PORT`, which reaches the host's
   `EXTERNAL_PORT` (the same port by default). Inside, `127.0.0.1:PORT` reaches the host unless a
   command inside listens on `PORT`, and the gateway address always does.
 - **`to_docker`** serves the Docker API inside, at `DOCKER_HOST`. See [Docker](#docker).
 
-Private and link-local addresses, such as the cloud's metadata server, are never reachable.
-Refused connections fail at once, and are logged to `~/.network-namespace/NAME.log`, once a minute
-for each destination.
+Private, link-local and other special-purpose addresses, such as the cloud's metadata server, are
+never reachable. Refused connections fail at once, and are logged to
+`~/.network-namespace/NAME.log`, once a minute for each destination.
 
 ### Changing routes
 

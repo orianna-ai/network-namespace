@@ -38,8 +38,12 @@ type Daemon struct {
 	docker      *dockerproxy.Proxy
 	dockerRoute api.ToDocker
 	outbound    *tcpproxy.Outbound
-	policy      atomic.Pointer[firewall.Policy]
-	denied      sync.Map
+
+	// policy decides where connections commands inside open may go.
+	policy atomic.Pointer[firewall.Policy]
+
+	// denied is when each destination was last refused, a time.Time by netip.AddrPort.
+	denied sync.Map
 
 	mu       sync.Mutex
 	spec     api.Spec
@@ -199,11 +203,17 @@ func (d *Daemon) apply(spec api.Spec) error {
 		d.fallback = host
 	}
 
+	hostAddresses, err := firewall.HostAddresses()
+	if err != nil {
+		return fmt.Errorf("list the host's addresses: %w", err)
+	}
+
 	d.policy.Store(&firewall.Policy{
-		Routes:    spec.Routes,
-		Gateway:   d.gateway,
-		Localhost: d.localhost,
-		Resolvers: firewall.Resolvers("/etc/resolv.conf"),
+		Routes:        spec.Routes,
+		Gateway:       d.gateway,
+		Localhost:     d.localhost,
+		Resolvers:     firewall.Resolvers("/etc/resolv.conf"),
+		HostAddresses: hostAddresses,
 	})
 
 	d.routes = routes
