@@ -207,10 +207,10 @@ func (d *Daemon) Replace(spec api.NamespaceSpec) error {
 	return d.change(spec.WithDefaultBlocks())
 }
 
-// Add adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does. `spec`'s other
-// fields must be empty or what they are. If the change fails partway, the namespace goes back to
-// its spec as it was.
-func (d *Daemon) Add(spec api.NamespaceSpec) error {
+// AddRoutes adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does. `spec`'s
+// other fields must be empty or what they are. If the change fails partway, the namespace goes back
+// to its spec as it was.
+func (d *Daemon) AddRoutes(spec api.NamespaceSpec) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -336,7 +336,7 @@ func (d *Daemon) addRoute(spec *api.NamespaceSpec, route api.Route) {
 // apply makes the namespace's routes `spec`'s. The firewall and the status change only once
 // everything else has.
 func (d *Daemon) apply(spec api.NamespaceSpec) error {
-	if err := d.setDocker(spec.Docker()); err != nil {
+	if err := d.setDocker(spec.ToDocker()); err != nil {
 		return err
 	}
 

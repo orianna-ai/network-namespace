@@ -36,7 +36,7 @@ error, reported after the others are deleted. A name given twice is deleted once
 
 		for i, name := range args {
 			if !slices.Contains(args[:i], name) {
-				errs = append(errs, client.New(namespacesDir, name).Delete(cmd.Context()))
+				errs = append(errs, client.New(rootDir, name).Delete(cmd.Context()))
 			}
 		}
 

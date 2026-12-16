@@ -199,14 +199,14 @@ func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
 		return api.Namespace{}, err
 	}
 
-	c := client.New(namespacesDir, args[0])
+	c := client.New(rootDir, args[0])
 	if routeRemove {
 		return c.RemoveRoutes(cmd.Context(), route)
 	}
 
 	spec := api.NamespaceSpec{Routes: []api.Route{route.AlsoBlockingDefaults()}}
 
-	return c.Add(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
+	return c.AddRoutes(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
 }
 
 // routeFromFile adds -f's routes to the namespace.
@@ -222,7 +222,7 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 
 	spec = spec.WithDockerHost(os.Getenv("DOCKER_HOST"))
 
-	return client.New(namespacesDir, args[0]).Add(cmd.Context(), spec)
+	return client.New(rootDir, args[0]).AddRoutes(cmd.Context(), spec)
 }
 
 // changedFields are the field flags given on the command line, as --name VALUE pairs.

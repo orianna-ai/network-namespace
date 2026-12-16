@@ -179,7 +179,7 @@ func updateNamespace(w http.ResponseWriter, r *http.Request, d *daemon.Daemon) {
 
 	change := d.Replace
 	if r.Method == http.MethodPatch {
-		change = d.Add
+		change = d.AddRoutes
 	}
 
 	if err := change(spec); err != nil {

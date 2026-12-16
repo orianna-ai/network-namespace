@@ -242,8 +242,8 @@ func (s NamespaceSpec) WithDefaultBlocks() NamespaceSpec {
 	return s
 }
 
-// Docker is the spec's route to Docker, if any.
-func (s NamespaceSpec) Docker() *ToDocker {
+// ToDocker is the spec's route to Docker, if any.
+func (s NamespaceSpec) ToDocker() *ToDocker {
 	for _, route := range s.Routes {
 		if route.ToDocker != nil {
 			return route.ToDocker

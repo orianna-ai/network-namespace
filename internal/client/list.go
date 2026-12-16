@@ -15,8 +15,8 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
-// Listed is a namespace List found: the namespace, or why it couldn't be read.
-type Listed struct {
+// ListEntry is a namespace List found: the namespace, or why it couldn't be read.
+type ListEntry struct {
 	// Name names the namespace.
 	Name string
 
@@ -28,7 +28,7 @@ type Listed struct {
 }
 
 // MarshalJSON is the namespace as get prints it, or its name and why it couldn't be read.
-func (l Listed) MarshalJSON() ([]byte, error) {
+func (l ListEntry) MarshalJSON() ([]byte, error) {
 	if l.Err == nil {
 		return json.Marshal(l.Namespace)
 	}
@@ -41,10 +41,10 @@ func (l Listed) MarshalJSON() ([]byte, error) {
 
 // List lists the namespaces running in `root`, by name, and removes the sockets of ones that
 // aren't. A namespace that can't be read is listed with the error.
-func List(ctx context.Context, root string) ([]Listed, error) {
+func List(ctx context.Context, root string) ([]ListEntry, error) {
 	entries, err := os.ReadDir(paths.NamespacesDir(root))
 	if errors.Is(err, os.ErrNotExist) {
-		return []Listed{}, nil
+		return []ListEntry{}, nil
 	}
 
 	if err != nil {
@@ -54,7 +54,7 @@ func List(ctx context.Context, root string) ([]Listed, error) {
 	var (
 		mu     sync.Mutex
 		wg     sync.WaitGroup
-		listed = []Listed{}
+		listed = []ListEntry{}
 	)
 
 	for _, entry := range entries {
@@ -73,21 +73,21 @@ func List(ctx context.Context, root string) ([]Listed, error) {
 
 		wg.Go(func() {
 			namespace, err := New(root, name).Get(ctx)
-			if errors.Is(err, ErrNotRunning) {
+			if errors.Is(err, errNotRunning) {
 				removeStale(ctx, root, name)
 				return
 			}
 
 			mu.Lock()
 
-			listed = append(listed, Listed{Name: name, Namespace: namespace, Err: err})
+			listed = append(listed, ListEntry{Name: name, Namespace: namespace, Err: err})
 			mu.Unlock()
 		})
 	}
 
 	wg.Wait()
 
-	slices.SortFunc(listed, func(a, b Listed) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(listed, func(a, b ListEntry) int { return strings.Compare(a.Name, b.Name) })
 
 	return listed, nil
 }
@@ -107,7 +107,7 @@ func removeStale(ctx context.Context, root, name string) {
 		return
 	}
 
-	if _, err := New(root, name).Get(ctx); errors.Is(err, ErrNotRunning) {
+	if _, err := New(root, name).Get(ctx); errors.Is(err, errNotRunning) {
 		_ = os.Remove(paths.APISocket(root, name))
 		_ = os.Remove(paths.ExecSocket(root, name))
 	}

@@ -52,7 +52,7 @@ to stderr:
   network-namespace list | jq -r '.[].name'`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		listed, err := client.List(cmd.Context(), namespacesDir)
+		listed, err := client.List(cmd.Context(), rootDir)
 		if err != nil {
 			return err
 		}

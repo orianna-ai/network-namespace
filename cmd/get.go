@@ -65,7 +65,7 @@ containers publish.`,
 			return err
 		}
 
-		namespace, err := client.New(namespacesDir, args[0]).Get(cmd.Context())
+		namespace, err := client.New(rootDir, args[0]).Get(cmd.Context())
 		if err != nil {
 			return err
 		}

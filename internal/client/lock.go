@@ -11,11 +11,11 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
-// Lock takes the namespace's lock, waiting for it if it's taken, and returns the function that
+// lock takes the namespace's lock, waiting for it if it's taken, and returns the function that
 // lets it go. create and replace hold it while they check whether the namespace is running and
 // start it, and delete while it removes the namespace's folder. A lock taken on a file delete
 // removed meanwhile is let go and taken again, on the new file.
-func Lock(root, name string) (func(), error) {
+func lock(root, name string) (func(), error) {
 	for {
 		lock, err := namespaceLock(root, name)
 		if err != nil {
@@ -46,5 +46,5 @@ func namespaceLock(root, name string) (*flock.Flock, error) {
 		return nil, err
 	}
 
-	return flock.New(paths.NamespaceLock(root, name)), nil
+	return flock.New(paths.LockFile(root, name)), nil
 }

@@ -68,12 +68,12 @@ func startDaemon(name string) (func(), *daemon.Daemon, error) {
 		return nil, nil, fmt.Errorf("read the spec: %w", err)
 	}
 
-	d, err := daemon.Start(namespacesDir, name, spec)
+	d, err := daemon.Start(rootDir, name, spec)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	closeAPI, err := server.Serve(namespacesDir, name, d)
+	closeAPI, err := server.Serve(rootDir, name, d)
 	if err != nil {
 		d.Close()
 		return nil, nil, err

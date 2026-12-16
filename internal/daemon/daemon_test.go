@@ -41,7 +41,7 @@ func TestChangeAfterClose(t *testing.T) {
 		{
 			name: "add",
 			change: func(d *Daemon) error {
-				return d.Add(api.NamespaceSpec{Routes: []api.Route{fromHost}})
+				return d.AddRoutes(api.NamespaceSpec{Routes: []api.Route{fromHost}})
 			},
 		},
 		{
