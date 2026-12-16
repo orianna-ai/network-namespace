@@ -33,6 +33,16 @@ var routeFields = []routeField{
 	},
 }
 
+// routeListFields are the flags that add values to a route's list fields. Each can be given more
+// than once.
+var routeListFields = []routeField{
+	{
+		"blocked-cidr",
+		"refuse connections to this range, a `CIDR` or an IP, even though it's on the internet, " +
+			"e.g. a cluster's service range",
+	},
+}
+
 var (
 	// routeRemove is route's --remove.
 	routeRemove bool
@@ -61,9 +71,11 @@ Kinds and their fields:
       Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
       every address), and carry each connection to --internal-port inside. Without
       --external-port, it takes a free port, which get shows.
-  to-internet [--external-port PORT]
+  to-internet [--external-port PORT] [--blocked-cidr CIDR]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
-      resolvers. The host's own addresses aren't public.
+      resolvers, but not the --blocked-cidr ranges. The host's own addresses aren't public.
+      Blocks apply to commands exec runs, not to Docker containers, and a block on the route for
+      every port doesn't cover a route for one port.
   to-host [--internal-port PORT [--external-port PORT]]
       Reach the host's localhost, on every port or only one. TCP to 127.0.0.1:--internal-port
       inside reaches the host's --external-port (the same port by default), unless a command
@@ -75,15 +87,20 @@ Kinds and their fields:
       tcp://127.0.0.1:2375, route's own DOCKER_HOST by default, or unix:///var/run/docker.sock.
       Containers publish their ports on --external-ip, a loopback address other than 127.0.0.1,
       a free one by default, which get shows. Those ports reach localhost inside.
-Private, link-local and special-purpose addresses, such as the cloud's metadata server, are
-never reachable.
+Private (RFC 1918), link-local and special-purpose addresses, such as the cloud's metadata
+server, are never reachable. Everything else is the internet, a GKE cluster's service range too.
 
-Adding a route the namespace has changes nothing. A from-host route on a host port the namespace
-already listens on replaces that route, and a to-docker route replaces the one it has. A
-from-host route on a host port something else uses is an error, and changes nothing.
+A kind's key fields say which route it is, and its other fields are settings: from-host's key is
+all three of its fields, to-internet's --external-port, to-host's --internal-port, and to-docker
+has none, as a namespace has one. Adding a route whose key a route has updates that route's
+settings: a value given replaces the old one, and list values are added. A from-host route on a
+host port the namespace already listens on replaces that route. A from-host route on a host port
+something else uses is an error, and changes nothing.
 
---remove with no fields removes every route of the kind. A from-host route whose host port was
-picked matches that port too. It's an error if no route matches.
+--remove with only key fields, or none, removes the routes of the kind that have them. With list
+values, it removes just those values, and the route stays. A setting given with --remove that the
+route doesn't have is an error. A from-host route whose host port was picked matches that port
+too. It's an error if no route matches.
 
 Ports are from 1 to 65535: leave a port's flag out for any port, or a free one.
 
@@ -101,8 +118,13 @@ forwarded across restarts of the containers and of the daemon.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web to-internet
+  network-namespace route web to-internet --blocked-cidr 34.118.224.0/20   # add a block
+  network-namespace route web to-internet --blocked-cidr 34.118.224.0/20 --remove
+                                                     # remove the block, keep the route
   network-namespace route web to-host --internal-port 5432 --external-port 15432
+  network-namespace route web to-host --internal-port 5432 --external-port 25432   # remap it
   network-namespace route web to-docker
+  network-namespace route web to-docker --external-ip 127.0.0.5   # update its settings
   network-namespace route web to-internet --remove
   network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
     network-namespace route web -f - --overwrite`,
@@ -140,8 +162,13 @@ func init() {
 		flags.String(field.name, "", field.usage)
 	}
 
+	for _, field := range routeListFields {
+		flags.StringArray(field.name, nil, field.usage)
+	}
+
 	flags.BoolVar(&routeRemove, "remove", false,
-		"remove the routes of the kind that have every field given, instead of adding one")
+		"remove the routes of the kind that have the key fields given, or just the list "+
+			"values given")
 	flags.StringVarP(&routeFile, "filename", "f", "",
 		"a namespace as JSON in `FILE`, or - for stdin")
 	flags.BoolVar(&routeOverwrite, "overwrite", false,
@@ -198,6 +225,13 @@ func changedFields(cmd *cobra.Command) []string {
 	for _, field := range routeFields {
 		if flag := cmd.Flags().Lookup(field.name); flag.Changed {
 			args = append(args, "--"+field.name, flag.Value.String())
+		}
+	}
+
+	for _, field := range routeListFields {
+		values, _ := cmd.Flags().GetStringArray(field.name)
+		for _, value := range values {
+			args = append(args, "--"+field.name, value)
 		}
 	}
 
