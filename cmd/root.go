@@ -42,7 +42,7 @@ A typical session:
   network-namespace delete web                          # stop everything in it
 
 A namespace runs in the background until it's deleted, and doesn't survive a reboot. Its
-sockets, log and lock are in ~/.network-namespace/NAME.
+sockets, log and lock are in ~/.network-namespace/namespace/NAME.
 
 A NAME is up to 63 letters, digits, '.', '_' and '-', starting with a letter or digit.
 

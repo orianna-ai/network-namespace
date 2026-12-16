@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -183,7 +182,7 @@ func (d *Daemon) Get() api.Namespace {
 			Address:        d.address.String(),
 			Gateway:        d.gateway.String(),
 			Routes:         routes,
-			Dir:            paths.Dir(d.root, d.name),
+			Dir:            paths.NamespaceDir(d.root, d.name),
 			ListeningPorts: d.listening(),
 		},
 	}
@@ -389,12 +388,12 @@ func (d *Daemon) lockExternalIP(route *api.ToDocker) (*flock.Flock, error) {
 		return nil, nil
 	}
 
-	path := paths.DockerIPLock(d.root, route.ExternalIP)
+	path := paths.IPLock(d.root, route.ExternalIP)
 	if d.ipLock != nil && d.ipLock.Path() == path {
 		return d.ipLock, nil
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := os.MkdirAll(paths.IPDir(d.root, route.ExternalIP), 0o700); err != nil {
 		return nil, err
 	}
 

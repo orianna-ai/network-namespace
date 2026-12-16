@@ -259,11 +259,11 @@ func Lock(root, name string) (func(), error) {
 
 // namespaceLock is the namespace's lock file, in its folder.
 func namespaceLock(root, name string) (*flock.Flock, error) {
-	if err := os.MkdirAll(paths.Dir(root, name), 0o700); err != nil {
+	if err := os.MkdirAll(paths.NamespaceDir(root, name), 0o700); err != nil {
 		return nil, err
 	}
 
-	return flock.New(paths.Lock(root, name)), nil
+	return flock.New(paths.NamespaceLock(root, name)), nil
 }
 
 // Listed is a namespace List found: the namespace, or why it couldn't be read.
@@ -281,7 +281,7 @@ type Listed struct {
 // List lists the namespaces running in `root`, by name, and removes the sockets of ones that
 // aren't. A namespace that can't be read is listed with the error.
 func List(root string) ([]Listed, error) {
-	entries, err := os.ReadDir(root)
+	entries, err := os.ReadDir(paths.Namespaces(root))
 	if errors.Is(err, os.ErrNotExist) {
 		return []Listed{}, nil
 	}

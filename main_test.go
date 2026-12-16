@@ -96,7 +96,7 @@ func TestStatusDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if want := paths.Dir(c.dir(), "dir"); namespace.Status.Dir != want {
+	if want := paths.NamespaceDir(c.dir(), "dir"); namespace.Status.Dir != want {
 		t.Errorf("status.dir = %q, want %q", namespace.Status.Dir, want)
 	}
 
@@ -581,7 +581,7 @@ func TestListBrokenNamespace(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fine")
 
-	if err := os.MkdirAll(paths.Dir(c.dir(), "broken"), 0o700); err != nil {
+	if err := os.MkdirAll(paths.NamespaceDir(c.dir(), "broken"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
