@@ -122,8 +122,15 @@ func (r Route) validate() error {
 		}
 
 	case r.ToDocker != nil:
-		if _, err := netip.ParseAddr(r.ToDocker.ExternalIP); err != nil {
-			return fmt.Errorf("docker external_ip: %w", err)
+		localhost := netip.AddrFrom4([4]byte{127, 0, 0, 1})
+
+		ip, err := netip.ParseAddr(r.ToDocker.ExternalIP)
+		if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == localhost {
+			return fmt.Errorf(
+				"docker external_ip %q isn't a loopback address other than 127.0.0.1, "+
+					"such as 127.0.0.2",
+				r.ToDocker.ExternalIP,
+			)
 		}
 	}
 
