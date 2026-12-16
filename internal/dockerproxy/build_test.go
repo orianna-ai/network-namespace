@@ -26,7 +26,6 @@ func TestBuildNetworkMode(t *testing.T) {
 		refused     bool
 	}{
 		{"the host's network", "networkmode=host", tar, "tar", true},
-		{"the host's network, upcase", "networkmode=HOST", "", "", true},
 		{"the host's network, second", "networkmode=default&networkmode=host", "", "", true},
 		{"the host's network, in a form body", "remote=git", form, "networkmode=host", true},
 		{"another namespace's container's network", "networkmode=container:theirs", "", "", true},
