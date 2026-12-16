@@ -167,7 +167,10 @@ inbound routes listen on, `status.dir` the namespace's folder, which holds its l
   `external_ip`s can each run a container on port 5432. UDP ports are published on `external_ip`
   but don't reach `localhost` inside.
 - Publishing on any other address, `--network host`, the network of a container created elsewhere,
-  and swarm services are refused.
+  and swarm services are refused, for containers and for builds through `POST /build`.
+- BuildKit's `/grpc` and `/session` pass through unchecked. `docker build` uses them when buildx
+  is installed, so `docker build --network host` then runs its steps on the host's network.
+  `RUN --network=host` needs the daemon to allow the `network.host` entitlement.
 
 `external_ip` is a loopback address other than `127.0.0.1`, such as `127.0.0.2`, and each namespace
 needs its own: a namespace locks it while it uses it, with `~/.network-namespace/ip/IP/lock`. The
