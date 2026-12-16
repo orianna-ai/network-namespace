@@ -305,6 +305,22 @@ print("localhost", tcp("127.0.0.1", tcp_port))
 print("shadowed", tcp("127.0.0.1", shadowed))
 `
 
+// listenThenConnect is a Python program that listens on a free port on 127.0.0.1, connects to it
+// at once, and prints what its listener sent, or the error.
+const listenThenConnect = `
+import socket
+server = socket.socket()
+server.bind(("127.0.0.1", 0))
+server.listen()
+try:
+    client = socket.create_connection(server.getsockname(), timeout=3)
+    accepted, _ = server.accept()
+    accepted.sendall(b"inside")
+    print(client.recv(100).decode())
+except Exception as e:
+    print("error: %s" % type(e).__name__)
+`
+
 // probe is a Python program that exits 0 if 127.0.0.1 on the port in its first argument answers
 // "host".
 const probe = `

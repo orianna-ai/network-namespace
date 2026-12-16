@@ -260,6 +260,21 @@ func TestRouteToHost(t *testing.T) {
 	}
 }
 
+// TestToHostReachesANewListener checks that with a route to one port on the host, a command that
+// connects to 127.0.0.1 on a port it has only just started to listen on reaches its own listener,
+// before the helper has seen the port and while the connection still goes out to the daemon.
+func TestToHostReachesANewListener(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+
+	c.namespace("web", "to-host --internal-port 5432")
+
+	out, code := c.run("exec", "web", "--", "python3", "-c", listenThenConnect)
+	if code != 0 || strings.TrimSpace(out) != "inside" {
+		t.Errorf("exec printed %q and exited %d, want \"inside\" and 0", out, code)
+	}
+}
+
 // TestToHostWithReadOnlySysctls checks that a route to the host reaches the host's localhost
 // where /proc/sys is read-only, as it is in a Kubernetes pod.
 func TestToHostWithReadOnlySysctls(t *testing.T) {
