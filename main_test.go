@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
 // These tests run the real binary, so they need what it needs from the kernel: unprivileged user
@@ -472,7 +472,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("api", "to-internet")
 
-	socket := api.SocketPath(c.dir(), "api")
+	socket := paths.New(c.dir(), "api").Socket
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
@@ -546,15 +546,16 @@ func TestListBrokenNamespace(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fine")
 
-	if err := os.MkdirAll(api.Dir(c.dir(), "broken"), 0o700); err != nil {
+	broken := paths.New(c.dir(), "broken")
+	if err := os.MkdirAll(broken.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(api.NamePath(c.dir(), "broken"), []byte("broken"), 0o600); err != nil {
+	if err := os.WriteFile(broken.NameFile, []byte("broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	l, err := net.Listen("unix", api.SocketPath(c.dir(), "broken"))
+	l, err := net.Listen("unix", broken.Socket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +633,7 @@ func TestLogAppends(t *testing.T) {
 	c.run("delete", "logged")
 	c.namespace("logged")
 
-	log, err := os.ReadFile(api.LogPath(c.dir(), "logged"))
+	log, err := os.ReadFile(paths.New(c.dir(), "logged").Log)
 	if err != nil {
 		t.Fatal(err)
 	}

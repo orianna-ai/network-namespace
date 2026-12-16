@@ -21,6 +21,7 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/seqpacket"
 )
 
@@ -29,8 +30,8 @@ const Timeout = 30 * time.Second
 
 // Client calls a running namespace's API.
 type Client struct {
-	// dir is the directory namespaces are in.
-	dir string
+	// paths are where the namespace keeps its files.
+	paths paths.Namespace
 
 	// name names the namespace.
 	name string
@@ -41,14 +42,14 @@ type Client struct {
 
 // New returns a client for the namespace `name` in `dir`.
 func New(dir, name string) *Client {
-	path := api.SocketPath(dir, name)
+	files := paths.New(dir, name)
 
-	return &Client{dir: dir, name: name, http: &http.Client{
+	return &Client{paths: files, name: name, http: &http.Client{
 		Timeout: Timeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				var dialer net.Dialer
-				return dialer.DialContext(ctx, "unix", path)
+				return dialer.DialContext(ctx, "unix", files.Socket)
 			},
 		},
 	}}
@@ -88,7 +89,7 @@ func (c *Client) Delete() error {
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(api.SocketPath(c.dir, c.name)); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat(c.paths.Socket); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 
@@ -114,14 +115,14 @@ func (e *StartError) Error() string { return e.Message }
 // caller's signals, and returns its exit code. If the command doesn't start, the error is a
 // [*StartError].
 func (c *Client) Exec(command []string) (int, error) {
-	if err := api.CheckSocketPaths(c.dir, c.name); err != nil {
+	if err := c.paths.CheckSockets(); err != nil {
 		return 0, err
 	}
 
 	conn, err := net.DialUnix(
 		"unixpacket",
 		nil,
-		&net.UnixAddr{Name: api.ExecSocketPath(c.dir, c.name), Net: "unixpacket"},
+		&net.UnixAddr{Name: c.paths.ExecSocket, Net: "unixpacket"},
 	)
 	if err != nil {
 		return 0, notRunning(c.name, err)
@@ -185,7 +186,7 @@ func (c *Client) Exec(command []string) (int, error) {
 // call sends `body` as JSON with `method` to `path` on the namespace's API, and decodes the reply
 // into `result`, or returns the error the API gave.
 func (c *Client) call(method, path string, body, result any) error {
-	if err := api.CheckSocketPaths(c.dir, c.name); err != nil {
+	if err := c.paths.CheckSockets(); err != nil {
 		return err
 	}
 
@@ -211,7 +212,7 @@ func (c *Client) call(method, path string, body, result any) error {
 				"%s didn't answer within %s; see %s",
 				c.name,
 				Timeout,
-				api.LogPath(c.dir, c.name),
+				c.paths.Log,
 			)
 		}
 
@@ -265,7 +266,7 @@ func Lock(dir, name string) (func(), error) {
 		return nil, fmt.Errorf("lock %s: %w", lock.Path(), err)
 	}
 
-	if err := os.WriteFile(api.NamePath(dir, name), []byte(name), 0o600); err != nil {
+	if err := os.WriteFile(paths.New(dir, name).NameFile, []byte(name), 0o600); err != nil {
 		lock.Close()
 		return nil, err
 	}
@@ -275,11 +276,12 @@ func Lock(dir, name string) (func(), error) {
 
 // namespaceLock is the namespace's lock file, in its folder.
 func namespaceLock(dir, name string) (*flock.Flock, error) {
-	if err := os.MkdirAll(api.Dir(dir, name), 0o700); err != nil {
+	files := paths.New(dir, name)
+	if err := os.MkdirAll(files.Dir, 0o700); err != nil {
 		return nil, err
 	}
 
-	return flock.New(api.LockPath(dir, name)), nil
+	return flock.New(files.Lock), nil
 }
 
 // Listed is a namespace List found: the namespace, or why it couldn't be read.
@@ -323,11 +325,13 @@ func List(dir string) ([]Listed, error) {
 		}
 
 		name := string(data)
-		if api.ValidateName(name) != nil || api.Dir(dir, name) != filepath.Join(dir, entry.Name()) {
+		files := paths.New(dir, name)
+
+		if api.ValidateName(name) != nil || files.Dir != filepath.Join(dir, entry.Name()) {
 			continue
 		}
 
-		if _, err := os.Lstat(api.SocketPath(dir, name)); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(files.Socket); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 
@@ -368,7 +372,8 @@ func removeStale(dir, name string) {
 	}
 
 	if _, err := New(dir, name).Get(); errors.Is(err, ErrNotRunning) {
-		_ = os.Remove(api.SocketPath(dir, name))
-		_ = os.Remove(api.ExecSocketPath(dir, name))
+		files := paths.New(dir, name)
+		_ = os.Remove(files.Socket)
+		_ = os.Remove(files.ExecSocket)
 	}
 }
