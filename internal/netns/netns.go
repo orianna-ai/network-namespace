@@ -4,6 +4,10 @@
 // namespaces; a helper it starts in new ones sets up the network, runs commands, and opens
 // sockets inside for the daemon on request. A multithreaded Go process can't enter a user
 // namespace itself, so this is how the daemon reaches inside.
+//
+// netns.go is the daemon's side. The daemon and the helper talk over a SOCK_SEQPACKET socket
+// pair: each request and each response is one JSON message, which can carry file descriptors, and
+// protocol.go holds the messages. The other files run in the helper.
 package netns
 
 import (
@@ -135,10 +139,10 @@ func helperCommand(self string, arg []byte, child *os.File) *exec.Cmd {
 	return helper
 }
 
-// startHelper starts the helper from a thread that never exits, as Pdeathsig fires when the thread
-// that started it exits, not the process. Once the helper exits, it closes done, then conn: no
-// call starts once done is closed, and none is in progress while mu is held, so none uses conn's
-// file descriptor after it's closed and reused.
+// startHelper starts the helper from a thread that exits only once the helper has, as Pdeathsig
+// fires when the thread that started it exits, not the process. Once the helper exits, it closes
+// done, then conn: no call starts once done is closed, and none is in progress while mu is held,
+// so none uses conn's file descriptor after it's closed and reused.
 func (n *Namespace) startHelper() error {
 	started := make(chan error, 1)
 
@@ -158,8 +162,6 @@ func (n *Namespace) startHelper() error {
 		n.mu.Lock()
 		n.conn.Close()
 		n.mu.Unlock()
-
-		select {}
 	}()
 
 	return <-started
@@ -180,7 +182,7 @@ func (n *Namespace) waitReady() error {
 	return nil
 }
 
-// PID is the helper's pid.
+// PID is the helper's pid on the host.
 func (n *Namespace) PID() int {
 	return n.helper.Process.Pid
 }
@@ -202,7 +204,7 @@ func (n *Namespace) Tap() (*os.File, error) {
 
 // Process is a command running inside the namespace.
 type Process struct {
-	// PID is the command's pid inside the namespace.
+	// PID is the command's pid, on the host: the namespace has no pid namespace of its own.
 	PID int
 
 	// n is the namespace the command runs in.

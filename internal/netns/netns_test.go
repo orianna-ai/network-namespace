@@ -28,45 +28,47 @@ func socket(t *testing.T, family int) *os.File {
 	return file
 }
 
-// Connections that are accepted at once connect at once, and refused ones fail.
+// TestConnect checks that connect connects at once to a listener that accepts at once, 100 times
+// over, each connection carrying data, and fails once the listener is closed, over IPv4 and, where
+// the host has it, IPv6.
 func TestConnect(t *testing.T) {
-	testConnect(t, "127.0.0.1:0", unix.AF_INET)
-}
-
-// The same holds over IPv6, where the host has it.
-func TestConnectIPv6(t *testing.T) {
-	testConnect(t, "[::1]:0", unix.AF_INET6)
-}
-
-// testConnect connects to a listener on `listen` 100 times, checking that each connection is quick
-// and carries data, then checks that connecting fails once the listener is closed.
-func testConnect(t *testing.T, listen string, family int) {
-	t.Helper()
-
-	l, err := net.Listen("tcp", listen)
-	if err != nil {
-		t.Skipf("can't listen on %s: %v", listen, err)
-	}
-	defer l.Close()
-
-	go serveOK(l)
-
-	address := l.Addr().(*net.TCPAddr).AddrPort()
-
-	for range 100 {
-		start := time.Now()
-
-		readOK(t, socket(t, family), address)
-
-		if took := time.Since(start); took > time.Second {
-			t.Fatalf("connecting took %s", took)
-		}
+	tests := []struct {
+		name   string
+		listen string
+		family int
+	}{
+		{name: "IPv4", listen: "127.0.0.1:0", family: unix.AF_INET},
+		{name: "IPv6", listen: "[::1]:0", family: unix.AF_INET6},
 	}
 
-	l.Close()
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			l, err := net.Listen("tcp", test.listen)
+			if err != nil {
+				t.Skipf("can't listen on %s: %v", test.listen, err)
+			}
+			defer l.Close()
 
-	if _, err := connect(socket(t, family), address, 5*time.Second); err == nil {
-		t.Error("connected to a closed port")
+			go serveOK(l)
+
+			address := l.Addr().(*net.TCPAddr).AddrPort()
+
+			for range 100 {
+				start := time.Now()
+
+				readOK(t, socket(t, test.family), address)
+
+				if took := time.Since(start); took > time.Second {
+					t.Fatalf("connecting took %s", took)
+				}
+			}
+
+			l.Close()
+
+			if _, err := connect(socket(t, test.family), address, 5*time.Second); err == nil {
+				t.Error("connected to a closed port")
+			}
+		})
 	}
 }
 

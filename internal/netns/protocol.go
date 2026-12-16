@@ -8,9 +8,6 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
 
-// The daemon and the helper talk over a SOCK_SEQPACKET socket pair: each request and each
-// response is one JSON message, which can carry file descriptors.
-
 // request is a request from the daemon to the helper.
 type request struct {
 	// Op is what to do: one of the op constants.
