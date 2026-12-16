@@ -65,7 +65,7 @@ type Daemon struct {
 
 	// root is the folder that holds every namespace, and the locks on the addresses their
 	// containers publish on.
-	root paths.Root
+	root paths.RootDir
 
 	// closeOnce makes Close end the namespace once.
 	closeOnce sync.Once
@@ -110,7 +110,7 @@ type Daemon struct {
 }
 
 // Start starts the namespace `name` in `root` as `spec` describes.
-func Start(root paths.Root, name string, spec api.NamespaceSpec) (*Daemon, error) {
+func Start(root paths.RootDir, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	spec = spec.WithDefaults()
 	if err := spec.Validate(); err != nil {
 		return nil, err

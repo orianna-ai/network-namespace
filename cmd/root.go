@@ -20,7 +20,7 @@ import (
 
 // rootDir is ~/.network-namespace, which holds each namespace's folder and the IP locks. setRootDir
 // sets it before any command runs.
-var rootDir paths.Root
+var rootDir paths.RootDir
 
 // setRootDir sets rootDir from the user's home folder.
 func setRootDir(*cobra.Command, []string) error {
@@ -29,7 +29,7 @@ func setRootDir(*cobra.Command, []string) error {
 		return err
 	}
 
-	rootDir = paths.Root(filepath.Join(home, ".network-namespace"))
+	rootDir = paths.RootDir(filepath.Join(home, ".network-namespace"))
 
 	return nil
 }

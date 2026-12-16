@@ -30,7 +30,7 @@ func TestDelete(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			root := paths.Root(t.TempDir())
+			root := paths.RootDir(t.TempDir())
 			path := root.Namespace("web").APISocket()
 
 			if err := os.MkdirAll(string(root.Namespace("web")), 0o700); err != nil {
@@ -103,7 +103,7 @@ func TestCallNamesAnotherVersion(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			root := paths.Root(t.TempDir())
+			root := paths.RootDir(t.TempDir())
 
 			if err := os.MkdirAll(string(root.Namespace("web")), 0o700); err != nil {
 				t.Fatal(err)

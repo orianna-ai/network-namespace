@@ -43,7 +43,7 @@ type Client struct {
 }
 
 // New returns a client for the namespace `name` in `root`.
-func New(root paths.Root, name string) *Client {
+func New(root paths.RootDir, name string) *Client {
 	dir := root.Namespace(name)
 	socket := dir.APISocket()
 
