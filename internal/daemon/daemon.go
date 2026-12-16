@@ -428,7 +428,7 @@ func (d *Daemon) Close() {
 		}
 
 		if d.outbound != nil {
-			d.outbound.Close()
+			d.outbound.RemoveAll()
 		}
 
 		d.setIPLock(nil)

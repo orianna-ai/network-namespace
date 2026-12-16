@@ -27,7 +27,7 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	if route == nil {
 		d.closeDocker()
-		d.outbound.Close()
+		d.outbound.RemoveAll()
 		d.setIPLock(nil)
 
 		return nil
