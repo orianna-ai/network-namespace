@@ -60,7 +60,7 @@ func TestScopeRequest(t *testing.T) {
 			wantPath: "/containers/db/json",
 		},
 		{
-			name:     "an ID",
+			name:     "a short ID",
 			method:   http.MethodPost,
 			target:   "/containers/0123456789ab/start",
 			wantPath: "/containers/0123456789ab/start",
@@ -73,10 +73,10 @@ func TestScopeRequest(t *testing.T) {
 			wantPath: "/containers/deadbeefcafe.a",
 		},
 		{
-			name:     "a full ID, which isn't looked up",
+			name:     "a full ID",
 			method:   http.MethodPost,
 			target:   "/containers/" + fullID + "/start",
-			existing: []string{"/containers/" + fullID + ".a/json"},
+			existing: []string{"/containers/" + fullID + "/json"},
 			wantPath: "/containers/" + fullID + "/start",
 		},
 		{
@@ -126,6 +126,15 @@ func TestScopeRequest(t *testing.T) {
 			wantQuery: "name=db.a",
 			wantBody: `{"HostConfig":{"Binds":["data.a:/d","/src:/s"],"NetworkMode":"app.a"},` +
 				`"NetworkingConfig":{"EndpointsConfig":{"app.a":{"Aliases":["db"]}}}}`,
+		},
+		{
+			name:      "a container create on a builtin network",
+			method:    http.MethodPost,
+			target:    "/containers/create?name=db",
+			body:      `{"HostConfig":{"NetworkMode":"bridge"}}`,
+			wantPath:  "/containers/create",
+			wantQuery: "name=db.a",
+			wantBody:  `{"HostConfig":{"NetworkMode":"bridge"}}`,
 		},
 		{
 			name:     "a container create mounting the host's volume",

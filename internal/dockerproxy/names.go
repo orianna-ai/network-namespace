@@ -40,10 +40,6 @@ var (
 
 	// versionPrefix is the API version a path may start with.
 	versionPrefix = regexp.MustCompile(`^/v[0-9.]+`)
-
-	// idPattern is a full ID, which names leaves as it is without looking it up. A short ID
-	// may also be a name, so names looks for the namespace's object of that name first.
-	idPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // verbs are the words after /containers/, /networks/ or /volumes/ that name an action, not an
@@ -100,12 +96,9 @@ func (n *names) exists(kind, name string) bool {
 }
 
 // resolve is the daemon's name for `ref`, the name or ID of an object of `kind` that a command
-// gives: the namespace's own object of that name if there is one, else `ref` as it is.
+// gives: the namespace's own object of that name if there is one, else `ref` as it is. An ID or
+// a builtin network has no object of that name, so it passes as it is.
 func (n *names) resolve(kind, ref string) string {
-	if idPattern.MatchString(ref) || kind == "networks" && slices.Contains(builtinNetworks, ref) {
-		return ref
-	}
-
 	if scoped := n.scope(ref); n.exists(kind, scoped) {
 		return scoped
 	}
