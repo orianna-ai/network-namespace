@@ -15,8 +15,11 @@ import (
 
 // The sizes of the kernel's inet_diag_req_v2 and inet_diag_msg, which x/sys doesn't define.
 const (
+	// sizeofInetDiagReqV2 is the size of an inet_diag_req_v2.
 	sizeofInetDiagReqV2 = 56
-	sizeofInetDiagMsg   = 72
+
+	// sizeofInetDiagMsg is the size of an inet_diag_msg.
+	sizeofInetDiagMsg = 72
 )
 
 // Socket is a listening TCP socket.
@@ -30,7 +33,7 @@ type Socket struct {
 
 // Sockets lists the listening TCP sockets in the caller's network namespace. It asks the kernel's
 // socket diagnostics for listening sockets only, which, unlike reading /proc/net/tcp, doesn't walk
-// the kernel's table of every connection.
+// the kernel's table of every connection. A host without IPv6 has only IPv4 sockets.
 func Sockets() ([]Socket, error) {
 	fd, err := unix.Socket(
 		unix.AF_NETLINK,
@@ -48,7 +51,7 @@ func Sockets() ([]Socket, error) {
 		found, err := dump(fd, family)
 		if family == unix.AF_INET6 &&
 			(errors.Is(err, unix.EAFNOSUPPORT) || errors.Is(err, unix.ENOENT)) {
-			continue // no IPv6 here
+			continue
 		}
 
 		if err != nil {
@@ -61,9 +64,9 @@ func Sockets() ([]Socket, error) {
 	return sockets, nil
 }
 
-// dump lists the listening TCP sockets of `family`.
+// dump lists the listening TCP sockets of `family`. It sends the kernel a netlink header, then an
+// inet_diag_req_v2 asking for TCP sockets in the listen state.
 func dump(fd int, family uint8) ([]Socket, error) {
-	// A netlink header, then an inet_diag_req_v2 asking for TCP sockets in the listen state.
 	request := make([]byte, unix.SizeofNlMsghdr+sizeofInetDiagReqV2)
 	binary.NativeEndian.PutUint32(request[0:], uint32(len(request)))
 	binary.NativeEndian.PutUint16(request[4:], unix.SOCK_DIAG_BY_FAMILY)
@@ -136,14 +139,12 @@ func parse(msg []byte) (Socket, error) {
 
 // Ports returns the sorted, distinct ports of sockets.
 func Ports(sockets []Socket) []uint16 {
-	var ports []uint16
+	ports := make([]uint16, 0, len(sockets))
 	for _, socket := range sockets {
-		if !slices.Contains(ports, socket.Port) {
-			ports = append(ports, socket.Port)
-		}
+		ports = append(ports, socket.Port)
 	}
 
 	slices.Sort(ports)
 
-	return ports
+	return slices.Compact(ports)
 }

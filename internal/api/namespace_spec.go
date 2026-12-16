@@ -30,12 +30,23 @@ type NamespaceSpec struct {
 
 // Defaults and limits for a spec's fixed fields.
 const (
-	DefaultSubnet                = "192.168.127.0/24"
-	DefaultMTU                   = 65520
-	MinMTU                       = 68
-	MaxMTU                       = 65520
+	// DefaultSubnet is the subnet of a spec that gives none.
+	DefaultSubnet = "192.168.127.0/24"
+
+	// DefaultMTU is the MTU of a spec that gives none.
+	DefaultMTU = 65520
+
+	// MinMTU is the smallest MTU, the least IPv4 allows.
+	MinMTU = 68
+
+	// MaxMTU is the largest MTU the link takes.
+	MaxMTU = 65520
+
+	// DefaultDockerExternalAddress is the Docker daemon a route to Docker reaches if it gives none.
 	DefaultDockerExternalAddress = "127.0.0.1:2375"
-	DefaultDockerInternalPort    = 2375
+
+	// DefaultDockerInternalPort is where a route to Docker serves the API inside if it gives none.
+	DefaultDockerInternalPort = 2375
 )
 
 // WithDefaults fills in the spec's empty fields that have defaults.

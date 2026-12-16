@@ -47,8 +47,6 @@ type Policy struct {
 }
 
 var (
-	loopback = netip.AddrFrom4([4]byte{127, 0, 0, 1})
-
 	// nat64 and sixToFour are IPv6 ranges that carry an IPv4 address: in the last 32 bits, and in
 	// the 32 bits after the first 16.
 	nat64     = netip.MustParsePrefix("64:ff9b::/96")
@@ -62,7 +60,7 @@ var (
 // allows, so names still resolve. Nothing else is reachable: not private, link-local, loopback or
 // other special-purpose addresses, such as the pod network and the cloud's metadata server, and
 // not the host's own addresses.
-func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
+func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 	address := destination.Addr().Unmap()
 
 	switch {
@@ -75,7 +73,7 @@ func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 			)
 		}
 
-		return netip.AddrPortFrom(loopback, port), nil
+		return netip.AddrPortFrom(api.Localhost, port), nil
 
 	case address == p.DNS && p.DNS.IsValid():
 		i := slices.IndexFunc(p.Resolvers, netip.Addr.IsLoopback)
@@ -154,7 +152,7 @@ func embedded(address netip.Addr) (netip.Addr, bool) {
 
 // checkNotHost refuses `address` if it, or the IPv4 address it carries, is the host's, or if
 // IsHost can't tell.
-func (p Policy) checkNotHost(address netip.Addr) error {
+func (p *Policy) checkNotHost(address netip.Addr) error {
 	candidates := []netip.Addr{address}
 	if ipv4, ok := embedded(address); ok {
 		candidates = append(candidates, ipv4)
@@ -175,7 +173,7 @@ func (p Policy) checkNotHost(address netip.Addr) error {
 }
 
 // externalPort is the host port a route to the host carries `port` inside to, if one does.
-func (p Policy) externalPort(port uint16) (uint16, bool) {
+func (p *Policy) externalPort(port uint16) (uint16, bool) {
 	for _, route := range p.Routes {
 		if route.ToHost == nil {
 			continue
@@ -190,7 +188,7 @@ func (p Policy) externalPort(port uint16) (uint16, bool) {
 }
 
 // hasInternet reports whether a route to the internet reaches any port.
-func (p Policy) hasInternet() bool {
+func (p *Policy) hasInternet() bool {
 	return slices.ContainsFunc(
 		p.Routes,
 		func(route api.Route) bool { return route.ToInternet != nil },
@@ -198,7 +196,7 @@ func (p Policy) hasInternet() bool {
 }
 
 // internetPort reports whether a route to the internet reaches `port`.
-func (p Policy) internetPort(port uint16) bool {
+func (p *Policy) internetPort(port uint16) bool {
 	return slices.ContainsFunc(p.Routes, func(route api.Route) bool {
 		return route.ToInternet != nil &&
 			(route.ToInternet.ExternalPort == 0 || route.ToInternet.ExternalPort == port)

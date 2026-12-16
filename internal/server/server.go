@@ -128,7 +128,7 @@ func handler(d *daemon.Daemon) http.Handler {
 		case http.MethodGet:
 			reply(w, d.Get())
 		case http.MethodPut, http.MethodPatch:
-			update(w, r, d)
+			updateNamespace(w, r, d)
 		case http.MethodDelete:
 			reply(w, struct{}{})
 
@@ -138,7 +138,7 @@ func handler(d *daemon.Daemon) http.Handler {
 		}
 	})
 
-	mux.HandleFunc("/v1/namespace/routes", handleRoutes(d))
+	mux.HandleFunc("/v1/namespace/routes", removeRoutes(d))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, fmt.Errorf("no %s in the API", r.URL.Path))
@@ -165,16 +165,21 @@ func cleanPaths(next http.Handler) http.Handler {
 	})
 }
 
-// update changes the namespace to the spec in the request: PUT replaces its routes with the
-// spec's, and PATCH adds the spec's routes to its own.
-func update(w http.ResponseWriter, r *http.Request, d *daemon.Daemon) {
+// updateNamespace changes the namespace to the spec in the request: PUT replaces its routes with
+// the spec's, and PATCH adds the spec's routes to its own.
+func updateNamespace(w http.ResponseWriter, r *http.Request, d *daemon.Daemon) {
 	var spec api.NamespaceSpec
 	if err := api.Decode(http.MaxBytesReader(w, r.Body, maxBody), &spec); err != nil {
 		replyDecodeError(w, err)
 		return
 	}
 
-	if err := d.Update(spec, r.Method == http.MethodPatch); err != nil {
+	change := d.Replace
+	if r.Method == http.MethodPatch {
+		change = d.Add
+	}
+
+	if err := change(spec); err != nil {
 		replyError(w, http.StatusUnprocessableEntity, err)
 		return
 	}
@@ -182,9 +187,9 @@ func update(w http.ResponseWriter, r *http.Request, d *daemon.Daemon) {
 	reply(w, d.Get())
 }
 
-// handleRoutes removes routes: DELETE removes the routes that match the route it's given, as
+// removeRoutes removes routes: DELETE removes the routes that match the route it's given, as
 // [api.Route.Matches] has it, and answers 404 if none does.
-func handleRoutes(d *daemon.Daemon) http.HandlerFunc {
+func removeRoutes(d *daemon.Daemon) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
 			methodNotAllowed(w, r, "DELETE")
@@ -240,10 +245,10 @@ func replyError(w http.ResponseWriter, status int, err error) {
 // replyDecodeError says why the request's spec couldn't be read: 413 if it's too large, and 400
 // otherwise.
 func replyDecodeError(w http.ResponseWriter, err error) {
-	var tooLarge *http.MaxBytesError
+	tooLarge, isTooLarge := errors.AsType[*http.MaxBytesError](err)
 
 	switch {
-	case errors.As(err, &tooLarge):
+	case isTooLarge:
 		replyError(
 			w,
 			http.StatusRequestEntityTooLarge,

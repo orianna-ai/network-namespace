@@ -126,6 +126,7 @@ type StartError struct {
 	Message string
 }
 
+// Error says why the command didn't start.
 func (e *StartError) Error() string { return e.Message }
 
 // Exec runs `command` in the namespace on the caller's stdin, stdout and stderr, passes on the
@@ -236,8 +237,7 @@ func (c *Client) call(method, path string, body, result any) error {
 
 	response, err := c.http.Do(request)
 	if err != nil {
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
+		if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 			return fmt.Errorf(
 				"%s didn't answer within %s; see %s",
 				c.name,

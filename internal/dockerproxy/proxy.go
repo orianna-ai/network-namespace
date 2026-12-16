@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -39,19 +40,32 @@ import (
 // Label is the label on each container a namespace creates, set to the namespace's name.
 const Label = "network-namespace.name"
 
+// The paths of the Docker API calls the proxy checks or rewrites, with or without a version.
 var (
+	// createPath creates a container.
 	createPath = regexp.MustCompile(`^(/v[0-9.]+)?/containers/create$`)
-	buildPath  = regexp.MustCompile(`^(/v[0-9.]+)?/build$`)
-	startPath  = regexp.MustCompile(`^(/v[0-9.]+)?/containers/([^/]+)/start$`)
-	swarmPath  = regexp.MustCompile(
+
+	// buildPath builds an image.
+	buildPath = regexp.MustCompile(`^(/v[0-9.]+)?/build$`)
+
+	// startPath starts a container, whose ID or name it captures.
+	startPath = regexp.MustCompile(`^(/v[0-9.]+)?/containers/([^/]+)/start$`)
+
+	// swarmPath sets up swarm, or creates or updates a service.
+	swarmPath = regexp.MustCompile(
 		`^(/v[0-9.]+)?/(swarm/init|swarm/join|services/create|services/[^/]+/update)$`,
 	)
 )
 
 // Outbound carries ports inside the namespace to the host.
 type Outbound interface {
+	// Add carries `port` inside to `target` on the host, for the container `owner`.
 	Add(port uint16, target netip.AddrPort, owner string) (tcpproxy.OutboundPort, error)
+
+	// RemoveOwner closes the ports carried for the container `owner`.
 	RemoveOwner(owner string)
+
+	// List lists the ports carried.
 	List() []tcpproxy.OutboundPort
 }
 
@@ -102,6 +116,8 @@ func (p *Proxy) Start(listener net.Listener) {
 	}()
 }
 
+// handler serves the Docker API through `reverse`: it refuses swarm, rewrites container creates
+// and checks builds before they pass, and tunnels upgraded connections.
 func (p *Proxy) handler(reverse *httputil.ReverseProxy) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clean := path.Clean(r.URL.Path)
@@ -174,9 +190,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusSwitchingProtocols {
-		for key, values := range response.Header {
-			w.Header()[key] = values
-		}
+		maps.Copy(w.Header(), response.Header)
 
 		w.WriteHeader(response.StatusCode)
 		_, _ = io.Copy(w, response.Body)
@@ -184,7 +198,13 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, buffered, err := w.(http.Hijacker).Hijack()
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "the connection can't be taken over", http.StatusInternalServerError)
+		return
+	}
+
+	client, buffered, err := hijacker.Hijack()
 	if err != nil {
 		return
 	}
@@ -207,6 +227,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	pipe(client, buffered.Reader, upstream, reader)
 }
 
+// rewriteCreate rewrites the body of the container create request `r` with rewriteBody.
 func (p *Proxy) rewriteCreate(r *http.Request) error {
 	body, err := io.ReadAll(r.Body)
 	r.Body.Close()
@@ -502,7 +523,8 @@ func (p *Proxy) label(create map[string]json.RawMessage) error {
 	return err
 }
 
-// decodeBindings decodes HostConfig.PortBindings, which is null if `raw` is nil.
+// decodeBindings decodes HostConfig.PortBindings, which is null if `raw` is nil. Each binding's
+// keys are first checked to be distinct, so that it then decodes as Docker decodes it.
 func decodeBindings(raw json.RawMessage) (map[string][]*binding, error) {
 	bindings := map[string][]*binding{}
 	if raw == nil {
@@ -527,7 +549,6 @@ func decodeBindings(raw json.RawMessage) (map[string][]*binding, error) {
 				continue
 			}
 
-			// Once its keys are known to be distinct, a binding decodes as Docker decodes it.
 			if _, err := decodeObject(raw); err != nil {
 				return nil, fmt.Errorf("port %s: %w", port, err)
 			}
@@ -606,6 +627,7 @@ func fold(key string) string {
 	return strings.Map(func(r rune) rune { return unicode.ToUpper(unicode.ToLower(r)) }, key)
 }
 
+// imagePorts are the ports `image` exposes, as "80/tcp", or none if it can't be inspected.
 func (p *Proxy) imagePorts(image string) []string {
 	var inspect struct {
 		Config struct{ ExposedPorts map[string]json.RawMessage }
@@ -694,9 +716,7 @@ func (p *Proxy) forwardContainer(id string) {
 // filters is the Docker API filter for the namespace's containers, with `more` filters.
 func (p *Proxy) filters(more map[string][]string) string {
 	filters := map[string][]string{"label": {Label + "=" + p.Name}}
-	for key, values := range more {
-		filters[key] = values
-	}
+	maps.Copy(filters, more)
 
 	encoded, _ := json.Marshal(filters)
 
@@ -704,7 +724,8 @@ func (p *Proxy) filters(more map[string][]string) string {
 }
 
 // sync forwards the ports of every running container of the namespace's, and closes the forwards
-// of containers that stopped.
+// of containers that stopped. A container missing from the list that runs all the same started
+// since, and has forwarded its own ports, so its forwards stay.
 func (p *Proxy) sync() {
 	var containers []struct {
 		ID string `json:"Id"`
@@ -732,7 +753,6 @@ func (p *Proxy) sync() {
 			State struct{ Running bool }
 		}
 
-		// A container that started since the list has its own forwards, so it stays.
 		if p.get("/containers/"+url.PathEscape(port.Owner)+"/json", &inspect) != nil ||
 			!inspect.State.Running {
 			p.Outbound.RemoveOwner(port.Owner)
@@ -828,6 +848,7 @@ func (p *Proxy) Close() {
 // a container's start forever.
 var upstreamClient = &http.Client{Timeout: 30 * time.Second}
 
+// get calls the Docker daemon's GET `path`, and decodes its JSON answer into `v`.
 func (p *Proxy) get(path string, v any) error {
 	request, err := http.NewRequestWithContext(
 		p.ctx,
@@ -846,7 +867,7 @@ func (p *Proxy) get(path string, v any) error {
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s", response.Status)
+		return errors.New(response.Status)
 	}
 
 	return json.NewDecoder(response.Body).Decode(v)
@@ -874,6 +895,7 @@ func pipe(client net.Conn, clientReader io.Reader, upstream net.Conn, upstreamRe
 	<-done
 }
 
+// closeWrite closes `conn`'s writing side, if it's a TCP connection, so the other end reads EOF.
 func closeWrite(conn net.Conn) {
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		_ = tcp.CloseWrite()

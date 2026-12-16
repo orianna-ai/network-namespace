@@ -1,6 +1,7 @@
 package tcpproxy
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"net/netip"
@@ -105,7 +106,7 @@ func (p *Outbound) List() []OutboundPort {
 		ports = append(ports, *port)
 	}
 
-	slices.SortFunc(ports, func(a, b OutboundPort) int { return int(a.Port) - int(b.Port) })
+	slices.SortFunc(ports, func(a, b OutboundPort) int { return cmp.Compare(a.Port, b.Port) })
 
 	return ports
 }

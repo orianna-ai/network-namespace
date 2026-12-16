@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -60,11 +61,11 @@ const controlFD = 3
 // as the subreaper of every command it starts. It brings the network up and tells the daemon
 // whether it did, then serves the daemon: it runs commands without capabilities, and opens sockets
 // inside the namespace. When the daemon goes away or tells it to end, it kills every process
-// started inside, and exits.
+// started inside, and exits. Commands inside don't inherit the socket the daemon talks to the
+// helper over.
 func RunHelper(arg string) int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)).With("process", "helper"))
 
-	// Commands inside mustn't inherit the socket the daemon talks to the helper over.
 	unix.CloseOnExec(controlFD)
 
 	var config helperConfig
@@ -146,8 +147,10 @@ type execReply struct {
 	err error
 }
 
+// run serves the daemon until it goes away, which ends the namespace, or a signal ends the helper,
+// and returns the helper's exit code. Commands are forked from its thread, which first drops the
+// capabilities they mustn't inherit.
 func (h *helper) run() int {
-	// Commands are forked from this thread, which drops the capabilities they mustn't inherit.
 	runtime.LockOSThread()
 
 	if err := dropCapabilities(); err != nil {
@@ -237,7 +240,9 @@ func dropCapabilities() error {
 	return unix.Capset(&header, &data[0])
 }
 
-// exec starts a command on the files it was passed: stdin, stdout, stderr and its exit socket.
+// exec starts a command on the files it was passed: stdin, stdout, stderr and its exit socket, and
+// returns its pid. It releases the process, which sets its Pid to -1, as signals go to the
+// command's process group by the pid returned.
 func (h *helper) exec(r request, files []*os.File) (int, error) {
 	defer seqpacket.Close(files[:3])
 
@@ -268,7 +273,6 @@ func (h *helper) exec(r request, files []*os.File) (int, error) {
 		return 0, err
 	}
 
-	// Release sets process.Pid to -1, and signals go to the command's process group by its pid.
 	pid := process.Pid
 
 	h.mu.Lock()
@@ -281,9 +285,8 @@ func (h *helper) exec(r request, files []*os.File) (int, error) {
 }
 
 // reap collects every exited child, as a subreaper must, and reports the exits of the commands it
-// ran.
+// ran. It holds mu while it reaps, so that signal can't send to a pid reaped since it looked.
 func (h *helper) reap() {
-	// Held while reaping, so that signal can't send to a pid reaped since it looked.
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -312,6 +315,7 @@ func (h *helper) reap() {
 	}
 }
 
+// serve answers the daemon's requests until the daemon goes away, and returns why it stopped.
 func (h *helper) serve() error {
 	for {
 		var r request
@@ -338,6 +342,8 @@ func (h *helper) serve() error {
 	}
 }
 
+// handle carries out the request `r`, which passed `files`, and returns the files and response to
+// send back. Only an exec keeps the files passed.
 func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, error) {
 	if r.Op != opExec {
 		seqpacket.Close(files)
@@ -515,6 +521,7 @@ func setupNetwork(config helperConfig) (*os.File, error) {
 	return tap, nil
 }
 
+// openTap creates the TAP device `name` and returns it open.
 func openTap(name string) (*os.File, error) {
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -542,8 +549,8 @@ func lookPath(name string, env []string) (string, error) {
 	path := "/usr/local/bin:/usr/bin:/bin"
 
 	for _, kv := range env {
-		if len(kv) > 5 && kv[:5] == "PATH=" {
-			path = kv[5:]
+		if value, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = value
 		}
 	}
 
