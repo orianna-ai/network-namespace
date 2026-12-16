@@ -1,0 +1,264 @@
+package dockerproxy
+
+import (
+	"encoding/json"
+	"maps"
+	"reflect"
+	"testing"
+)
+
+// TestRewriteBody checks that published ports are pinned to the namespace's Docker address.
+func TestRewriteBody(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want map[string][]map[string]string
+	}{
+		{
+			name: "wildcard, loopback and empty addresses move to the namespace's address",
+			body: `{"Image":"postgres","HostConfig":{"PortBindings":{
+				"5432/tcp":[{"HostIp":"","HostPort":"5432"}],
+				"6432/tcp":[{"HostIp":"0.0.0.0","HostPort":"6432"}],
+				"7432/tcp":[{"HostIp":"127.0.0.1","HostPort":"7432"}],
+				"8432/tcp":[{"HostIp":"::1","HostPort":"8432"}]}}}`,
+			want: map[string][]map[string]string{
+				"5432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "5432"}},
+				"6432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "6432"}},
+				"7432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "7432"}},
+				"8432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "8432"}},
+			},
+		},
+		{
+			name: "every loopback address moves, another namespace's too",
+			body: `{"HostConfig":{"PortBindings":{
+				"79/tcp":[{"HostIp":"127.0.0.3","HostPort":"79"}],
+				"80/tcp":[{"HostIp":"127.0.0.5","HostPort":"80"}],
+				"81/tcp":[{"HostIp":"::ffff:127.0.0.1","HostPort":"81"}],
+				"82/tcp":[{"HostIp":"0:0:0:0:0:0:0:0","HostPort":"82"}]}}}`,
+			want: map[string][]map[string]string{
+				"79/tcp": {{"HostIp": "127.0.0.2", "HostPort": "79"}},
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "80"}},
+				"81/tcp": {{"HostIp": "127.0.0.2", "HostPort": "81"}},
+				"82/tcp": {{"HostIp": "127.0.0.2", "HostPort": "82"}},
+			},
+		},
+		{
+			name: "the namespace's own address is kept",
+			body: `{"HostConfig":{"PortBindings":{
+				"80/tcp":[{"HostIp":"127.0.0.2","HostPort":"8080"}]}}}`,
+			want: map[string][]map[string]string{
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "8080"}},
+			},
+		},
+		{
+			name: "bindings that end up the same are published once",
+			body: `{"HostConfig":{"PortBindings":{
+				"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"80"},{"HostIp":"::","HostPort":"80"}],
+				"81/tcp":[{"HostIp":"127.0.0.1","HostPort":"81"},{"HostIp":"::1","HostPort":"81"}],
+				"82/tcp":[{"HostIp":"","HostPort":"82"},{"HostIp":"","HostPort":"83"}]}}}`,
+			want: map[string][]map[string]string{
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "80"}},
+				"81/tcp": {{"HostIp": "127.0.0.2", "HostPort": "81"}},
+				"82/tcp": {
+					{"HostIp": "127.0.0.2", "HostPort": "82"},
+					{"HostIp": "127.0.0.2", "HostPort": "83"},
+				},
+			},
+		},
+		{
+			name: "-P binds the image's and the request's exposed ports",
+			body: `{"Image":"nginx","ExposedPorts":{"9000/tcp":{}},
+				"HostConfig":{"PublishAllPorts":true}}`,
+			want: map[string][]map[string]string{
+				"80/tcp":   {{"HostIp": "127.0.0.2", "HostPort": ""}},
+				"9000/tcp": {{"HostIp": "127.0.0.2", "HostPort": ""}},
+			},
+		},
+		{
+			name: "keys match regardless of case, as Docker matches them",
+			body: `{"hostconfig":{"portbindings":{
+				"80/tcp":[{"hostip":"0.0.0.0","hostport":"80"}]}}}`,
+			want: map[string][]map[string]string{
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "80"}},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, _, _ := newProxy(t)
+
+			var got struct {
+				PortBindings    map[string][]map[string]string
+				PublishAllPorts bool
+			}
+			rewrite(t, proxy, test.body, "HostConfig", &got)
+
+			if !reflect.DeepEqual(got.PortBindings, test.want) {
+				t.Errorf("got %v, want %v", got.PortBindings, test.want)
+			}
+
+			if got.PublishAllPorts {
+				t.Error("PublishAllPorts is still on")
+			}
+		})
+	}
+}
+
+// TestRewriteBodyRefuses checks that a create request that could reach past the namespace, or
+// that the proxy can't read unambiguously, is refused.
+func TestRewriteBodyRefuses(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			"a non-local address",
+			`{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"10.0.0.5","HostPort":"80"}]}}}`,
+		},
+		{
+			"a non-local IPv6 address",
+			`{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"2001:db8::1","HostPort":"80"}]}}}`,
+		},
+		{
+			"an address that doesn't parse",
+			`{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"localhost","HostPort":"80"}]}}}`,
+		},
+		{"the host's network", `{"HostConfig":{"NetworkMode":"host"}}`},
+		{"the host's network, upcase", `{"HostConfig":{"NetworkMode":"HOST"}}`},
+		{
+			"another namespace's container's network",
+			`{"HostConfig":{"NetworkMode":"container:theirs"}}`,
+		},
+		{"the host's container's network", `{"HostConfig":{"NetworkMode":"container:hosts"}}`},
+		{"a missing container's network", `{"HostConfig":{"NetworkMode":"container:gone"}}`},
+		{"HostConfig twice, in another case", `{"HostConfig":{},"hostconfig":{}}`},
+		{"HostConfig twice", `{"HostConfig":{},"HostConfig":{}}`},
+		{
+			"PortBindings twice",
+			`{"HostConfig":{"PortBindings":{},
+			"portBindings":{"80/tcp":[{"HostPort":"80"}]}}}`,
+		},
+		{
+			"HostIp twice",
+			`{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"","hostip":"10.0.0.5","HostPort":"80"}]}}}`,
+		},
+		{"not an object", `[]`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, _, _ := newProxy(t)
+
+			if rewritten, err := proxy.rewriteBody([]byte(test.body)); err == nil {
+				t.Errorf("got %s, want an error", rewritten)
+			}
+		})
+	}
+}
+
+// TestRewriteBodyAllowsOwnContainersNetwork checks that a container can join the network of
+// another container in the same namespace.
+func TestRewriteBodyAllowsOwnContainersNetwork(t *testing.T) {
+	proxy, _, _ := newProxy(t)
+
+	if _, err := proxy.rewriteBody(
+		[]byte(`{"HostConfig":{"NetworkMode":"container:mine"}}`),
+	); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestRewriteBodyLabels checks that every container is labelled with its namespace, keeping the
+// request's other labels and overriding a label that names another namespace.
+func TestRewriteBodyLabels(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want map[string]string
+	}{
+		{"no labels", `{"Image":"postgres"}`, map[string]string{Label: "a"}},
+		{"null labels", `{"Labels":null}`, map[string]string{Label: "a"}},
+		{"another label", `{"Labels":{"app":"db"}}`, map[string]string{Label: "a", "app": "db"}},
+		{
+			"labels in another case",
+			`{"labels":{"app":"db"}}`,
+			map[string]string{Label: "a", "app": "db"},
+		},
+		{
+			"another namespace's label",
+			`{"Labels":{"app":"db","network-namespace.name":"b"}}`,
+			map[string]string{Label: "a", "app": "db"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, _, _ := newProxy(t)
+
+			var got map[string]string
+			rewrite(t, proxy, test.body, "Labels", &got)
+
+			if !maps.Equal(got, test.want) {
+				t.Errorf("%s: labels %v, want %v", test.body, got, test.want)
+			}
+		})
+	}
+}
+
+// TestRewriteBodyKeepsOtherFields checks that the rewrite changes only the ports and labels.
+func TestRewriteBodyKeepsOtherFields(t *testing.T) {
+	body := `{"Image":"postgres","Env":["A=1"],"Unknown":{"x":[1,2]},
+		"HostConfig":{"Memory":5,"Future":true,
+		"PortBindings":{"5432/tcp":[{"HostIp":"","HostPort":"5432"}]}}}`
+
+	proxy, _, _ := newProxy(t)
+
+	rewritten, err := proxy.rewriteBody([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got, want map[string]any
+	if err := json.Unmarshal(rewritten, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := json.Unmarshal([]byte(body), &want); err != nil {
+		t.Fatal(err)
+	}
+
+	want["Labels"] = map[string]any{Label: "a"}
+	want["HostConfig"].(map[string]any)["PortBindings"] = map[string]any{
+		"5432/tcp": []any{map[string]any{"HostIp": "127.0.0.2", "HostPort": "5432"}},
+	}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// rewrite rewrites a create request's `body` with `proxy`, and decodes the result's `key` into
+// `v`.
+func rewrite(t *testing.T, proxy *Proxy, body, key string, v any) {
+	t.Helper()
+
+	rewritten, err := proxy.rewriteBody([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var create map[string]json.RawMessage
+	if err := json.Unmarshal(rewritten, &create); err != nil {
+		t.Fatal(err)
+	}
+
+	_, raw := member(create, key)
+	if err := json.Unmarshal(raw, v); err != nil {
+		t.Fatal(err)
+	}
+}
