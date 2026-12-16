@@ -33,7 +33,8 @@ var configureCmd = &cobra.Command{
 	Use:   "configure NAME [flags]",
 	Short: "Create a network namespace, or add routes to a running one",
 	Long: `Create the namespace NAME if it isn't running, or add routes to it if it is, and
-print it as JSON. Commands running in it keep running.
+print it as JSON. Commands running in it keep running. NAME can be any string that isn't empty and
+has no control characters; put -- before one that starts with -.
 
 Routes:
   --inbound [[EXTERNAL_IP:]EXTERNAL_PORT:]INTERNAL_PORT
@@ -200,7 +201,7 @@ func start(name string, spec api.Spec) (api.Namespace, error) {
 	}
 	defer statusReader.Close()
 
-	process := exec.Command(self, daemonCommand, name)
+	process := exec.Command(self, daemonCommand, "--", name)
 	process.Stdin = bytes.NewReader(specJSON)
 	process.Stdout, process.Stderr = logFile, logFile
 	process.ExtraFiles = []*os.File{statusWriter}

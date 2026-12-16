@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -243,6 +244,7 @@ func notRunning(name string, err error) error {
 
 // Lock takes the namespace's lock, waiting for it if it's taken, and returns the function that
 // lets it go. configure holds it while it checks whether the namespace is running and starts it.
+// It writes the namespace's name in its directory, which list reads.
 func Lock(dir, name string) (func(), error) {
 	lock, err := namespaceLock(dir, name)
 	if err != nil {
@@ -251,6 +253,11 @@ func Lock(dir, name string) (func(), error) {
 
 	if err := lock.Lock(); err != nil {
 		return nil, fmt.Errorf("lock %s: %w", lock.Path(), err)
+	}
+
+	if err := os.WriteFile(api.NamePath(dir, name), []byte(name), 0o600); err != nil {
+		lock.Close()
+		return nil, err
 	}
 
 	return func() { lock.Close() }, nil
@@ -296,8 +303,17 @@ func List(dir string) ([]Listed, error) {
 	)
 
 	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() || api.ValidateName(name) != nil {
+		if !entry.IsDir() {
+			continue
+		}
+
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name(), "name"))
+		if err != nil {
+			continue
+		}
+
+		name := string(data)
+		if api.ValidateName(name) != nil || api.Dir(dir, name) != filepath.Join(dir, entry.Name()) {
 			continue
 		}
 

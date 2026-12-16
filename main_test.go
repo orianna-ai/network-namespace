@@ -18,6 +18,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
 // These tests run the real binary, so they need what it needs from the kernel: unprivileged user
@@ -64,7 +66,7 @@ func newCLI(t *testing.T) cli {
 		t.Fatal(buildErr)
 	}
 
-	home := t.TempDir()
+	home := shortTempDir(t)
 	c := cli{t: t, bin: binary, home: home, env: append(os.Environ(), "HOME="+home)}
 
 	probe := c.command("configure", "probe")
@@ -75,6 +77,27 @@ func newCLI(t *testing.T) cli {
 	_ = c.command("delete", "probe").Run()
 
 	return c
+}
+
+// dir is where the binary keeps namespaces.
+func (c cli) dir() string {
+	return filepath.Join(c.home, ".network-namespace")
+}
+
+// shortTempDir makes a directory with a short path, removed when the test ends. It's not
+// t.TempDir, whose path has the test's name in it, because a namespace's socket paths must fit in
+// 107 bytes.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("", "nn")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	return dir
 }
 
 func (c cli) command(args ...string) *exec.Cmd {
@@ -794,7 +817,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("api", "--outbound", "internet")
 
-	socket := filepath.Join(c.home, ".network-namespace", "api", "api.sock")
+	socket := api.SocketPath(c.dir(), "api")
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var dialer net.Dialer
@@ -854,12 +877,15 @@ func TestListBrokenNamespace(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fine")
 
-	dir := filepath.Join(c.home, ".network-namespace", "broken")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(api.Dir(c.dir(), "broken"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	l, err := net.Listen("unix", filepath.Join(dir, "api.sock"))
+	if err := os.WriteFile(api.NamePath(c.dir(), "broken"), []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := net.Listen("unix", api.SocketPath(c.dir(), "broken"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -884,17 +910,19 @@ func TestListBrokenNamespace(t *testing.T) {
 	}
 }
 
-// Names that could leave the namespaces' directory, and socket paths too long for Unix sockets,
-// are refused before anything is dialled.
+// Empty names and names with control characters, and socket paths too long for Unix sockets, are
+// refused before anything is dialled.
 func TestBadNamesAndPaths(t *testing.T) {
 	c := newCLI(t)
 
-	for _, args := range [][]string{
-		{"get", "../x"}, {"delete", "../x"}, {"exec", "../x", "true"}, {"configure", "../x"},
-	} {
-		if _, stderr, code := c.runWithStderr(args...); code != 125 ||
-			!strings.Contains(stderr, "isn't a name") {
-			t.Errorf("%v exited %d: %q", args, code, stderr)
+	for _, name := range []string{"", "a\nb", "a\tb"} {
+		for _, args := range [][]string{
+			{"get", name}, {"delete", name}, {"exec", name, "true"}, {"configure", name},
+		} {
+			if _, stderr, code := c.runWithStderr(args...); code != 125 ||
+				!strings.Contains(stderr, "name") {
+				t.Errorf("%q exited %d: %q", args, code, stderr)
+			}
 		}
 	}
 
@@ -935,7 +963,7 @@ func TestLogAppends(t *testing.T) {
 	c.run("delete", "logged")
 	c.namespace("logged")
 
-	log, err := os.ReadFile(filepath.Join(c.home, ".network-namespace", "logged", "log"))
+	log, err := os.ReadFile(api.LogPath(c.dir(), "logged"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1081,6 +1109,41 @@ func TestDockerExternalIPInUse(t *testing.T) {
 
 	c.namespace("a", "--outbound", "docker:127.0.0.3")
 	c.namespace("b", "--outbound", "docker:127.0.0.2")
+}
+
+// Any string without control characters names a namespace.
+func TestAnyName(t *testing.T) {
+	c := newCLI(t)
+
+	names := []string{"my app", "pr:123", "café", "../x", "-x", strings.Repeat("long", 50)}
+	for _, name := range names {
+		out, code := c.run("configure", "--", name)
+		if code != 0 || !strings.Contains(out, fmt.Sprintf(`"name": %q`, name)) {
+			t.Fatalf("configure -- %q exited %d: %s", name, code, out)
+		}
+
+		t.Cleanup(func() { _ = c.command("delete", "--", name).Run() })
+
+		out, code = c.run("exec", "--", name, "sh", "-c", "echo $NETWORK_NAMESPACE")
+		if code != 0 || out != name+"\n" {
+			t.Errorf("exec -- %q exited %d: %q", name, code, out)
+		}
+
+		if _, code := c.run("get", "--", name); code != 0 {
+			t.Errorf("get -- %q exited %d", name, code)
+		}
+	}
+
+	out, _ := c.run("list")
+	for _, name := range names {
+		if !strings.Contains(out, "\n"+name+" ") {
+			t.Errorf("list = %q, want %q in it", out, name)
+		}
+	}
+
+	if _, code := c.run(append([]string{"delete", "--"}, names...)...); code != 0 {
+		t.Errorf("delete exited %d", code)
+	}
 }
 
 // exec exits 125 when it fails itself, as when the namespace isn't running.
