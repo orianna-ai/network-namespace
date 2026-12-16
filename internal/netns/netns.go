@@ -282,8 +282,27 @@ func (n *Namespace) call(r request, files ...*os.File) ([]*os.File, response, er
 
 	if result.Error != "" {
 		seqpacket.Close(passed)
-		return nil, response{}, errors.New(result.Error)
+		return nil, response{}, &helperError{message: result.Error, errno: result.Errno}
 	}
 
 	return passed, result, nil
+}
+
+// helperError is an error the helper reported, which wraps its errno if it has one.
+type helperError struct {
+	// message is the helper's error.
+	message string
+
+	// errno is the errno behind it, or 0.
+	errno syscall.Errno
+}
+
+func (e *helperError) Error() string { return e.message }
+
+func (e *helperError) Unwrap() error {
+	if e.errno == 0 {
+		return nil
+	}
+
+	return e.errno
 }

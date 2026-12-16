@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -14,19 +14,21 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/server"
 )
 
-// daemonCommand is the hidden command configure runs in the background: the namespace's daemon.
+// daemonCommand is the hidden command configure runs in the background: the namespace's daemon,
+// which reads its spec as JSON on stdin.
 const daemonCommand = "__daemon"
 
 var daemonCmd = &cobra.Command{
-	Use:    daemonCommand + " NAME SPEC",
+	Use:    daemonCommand + " NAME",
 	Hidden: true,
-	Args:   cobra.ExactArgs(2),
+	Args:   cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 
-		var spec api.Spec
-		if err := json.Unmarshal([]byte(args[1]), &spec); err != nil {
-			return err
+		// The spec comes on stdin, as it can be too long for an argument.
+		spec, err := api.DecodeSpec(os.Stdin)
+		if err != nil {
+			return fmt.Errorf("read the spec: %w", err)
 		}
 
 		d, err := daemon.Start(args[0], spec)

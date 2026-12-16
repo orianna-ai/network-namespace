@@ -202,6 +202,7 @@ func (h *helper) serve() error {
 		reply := result
 		if err != nil {
 			reply = response{Error: err.Error()}
+			_ = errors.As(err, &reply.Errno)
 		}
 
 		sendErr := seqpacket.Send(controlFD, reply, passed...)
@@ -423,5 +424,5 @@ func lookPath(name string, env []string) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("%s: not found on PATH", name)
+	return "", fmt.Errorf("%s: not found on PATH (%w)", name, unix.ENOENT)
 }

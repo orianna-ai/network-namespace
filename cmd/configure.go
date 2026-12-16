@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -37,7 +39,8 @@ Routes:
   --inbound [[EXTERNAL_IP:]EXTERNAL_PORT:]INTERNAL_PORT
       Listen on EXTERNAL_PORT on the host, on EXTERNAL_IP or every address, and carry each
       connection to INTERNAL_PORT inside. A lone port is the same port on both sides.
-      EXTERNAL_PORT 0 takes a free port, which status.routes shows.
+      EXTERNAL_PORT 0 takes a free port, which status.routes shows. An IPv6 EXTERNAL_IP goes in
+      brackets: [::1]:8080:3000.
   --outbound internet[:EXTERNAL_PORT]
       Reach public addresses, on every port or only EXTERNAL_PORT, and the host's DNS resolvers.
   --outbound host[:[EXTERNAL_PORT:]INTERNAL_PORT]
@@ -48,6 +51,8 @@ Routes:
       Use the host's Docker daemon, at DOCKER_HOST inside. Containers publish their ports on
       EXTERNAL_IP on the host, and those ports reach localhost inside.
 Private and link-local addresses, such as the cloud's metadata server, are never reachable.
+A route given twice counts once. Routes given that listen on the same host port, or two routes to
+Docker, are an error.
 
 On a running namespace:
   - A route it already has stays as it is, so configuring it twice the same way changes nothing.
@@ -58,7 +63,13 @@ On a running namespace:
 Inbound routes that stay keep their host ports and connections. Outbound changes apply to new
 connections.
 
--f takes a namespace as JSON, as get prints it, ignoring status. Its routes count as given.`,
+-f takes a namespace as JSON, as get prints it, ignoring status. Its routes count as given.
+
+--subnet is a private IPv4 subnet, from /8 to /29, inside 10.0.0.0/8, 172.16.0.0/12,
+192.168.0.0/16 or 100.64.0.0/10. --mtu is from 68 to 65520.
+
+Concurrent configures of one name are safe: one creates the namespace, and the others add their
+routes to it.`,
 	Example: `  network-namespace configure web --inbound 32001:3000 --outbound internet
   network-namespace configure web --outbound host:15432:5432
   network-namespace configure web --overwrite --inbound 32001:3000
@@ -92,7 +103,7 @@ connections.
 				return err
 			}
 
-			spec.AddRoute(route)
+			spec.Routes = append(spec.Routes, route)
 		}
 
 		for _, s := range configureOutbound {
@@ -101,9 +112,10 @@ connections.
 				return err
 			}
 
-			spec.AddRoute(route)
+			spec.Routes = append(spec.Routes, route)
 		}
 
+		spec = spec.WithoutDuplicates()
 		spec.Subnet = cmp.Or(configureSubnet, spec.Subnet)
 		spec.MTU = cmp.Or(configureMTU, spec.MTU)
 
@@ -113,95 +125,137 @@ connections.
 
 		c := client.New(namespacesDir, name)
 
-		namespace, err := c.Get()
-		if err == nil {
-			if !configureOverwrite {
-				routes := spec.Routes
-
-				spec.Routes = namespace.Spec.Routes
-				for _, route := range routes {
-					spec.AddRoute(route)
-				}
+		update := func() (api.Namespace, error) {
+			if configureOverwrite {
+				return c.Update(spec)
 			}
 
-			updated, err := c.Update(spec)
-			if err != nil {
-				return err
-			}
-
-			return printJSON(cmd.OutOrStdout(), updated)
+			return c.Add(spec)
 		}
 
+		namespace, err := update()
 		if !errors.Is(err, client.ErrNotRunning) {
-			return err
+			return printOrFail(cmd.OutOrStdout(), namespace, err)
 		}
 
-		if err := os.MkdirAll(namespacesDir, 0o700); err != nil {
-			return err
-		}
-
-		logFile, err := os.Create(api.LogPath(namespacesDir, name))
+		// Another configure may be starting the namespace. Once it has, this one adds to it.
+		unlock, err := client.Lock(namespacesDir, name)
 		if err != nil {
 			return err
 		}
-		defer logFile.Close()
+		defer unlock()
 
-		specJSON, err := json.Marshal(spec)
-		if err != nil {
-			return err
+		namespace, err = update()
+		if !errors.Is(err, client.ErrNotRunning) {
+			return printOrFail(cmd.OutOrStdout(), namespace, err)
 		}
 
-		self, err := os.Executable()
-		if err != nil {
-			return err
-		}
+		namespace, err = start(name, spec)
 
-		process := exec.Command(self, daemonCommand, name, string(specJSON))
-		process.Stdout, process.Stderr = logFile, logFile
-		process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-
-		if err := process.Start(); err != nil {
-			return err
-		}
-
-		exited := make(chan struct{})
-
-		go func() {
-			_ = process.Wait()
-
-			close(exited)
-		}()
-
-		deadline := time.After(30 * time.Second)
-
-		for {
-			select {
-			case <-exited:
-				out, _ := os.ReadFile(api.LogPath(namespacesDir, name))
-				return fmt.Errorf("%s failed to start: %s", name, strings.TrimSpace(string(out)))
-			case <-deadline:
-				_ = process.Process.Kill()
-
-				return fmt.Errorf(
-					"%s didn't start within 30s; see %s",
-					name,
-					api.LogPath(namespacesDir, name),
-				)
-			case <-time.After(20 * time.Millisecond):
-			}
-
-			namespace, err := c.Get()
-			if errors.Is(err, client.ErrNotRunning) {
-				continue
-			}
-
-			if err != nil {
-				return err
-			}
-
-			return printJSON(cmd.OutOrStdout(), namespace)
-		}
+		return printOrFail(cmd.OutOrStdout(), namespace, err)
 	},
+}
+
+// start starts the namespace `name` as `spec` describes, in a daemon in the background, and waits
+// until it's serving. The caller holds the namespace's lock.
+func start(name string, spec api.Spec) (api.Namespace, error) {
+	logPath := api.LogPath(namespacesDir, name)
+
+	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return api.Namespace{}, err
+	}
+	defer logFile.Close()
+
+	if _, err := fmt.Fprintf(
+		logFile,
+		"--- %s: starting %s ---\n",
+		time.Now().Format(time.RFC3339),
+		name,
+	); err != nil {
+		return api.Namespace{}, err
+	}
+
+	logStart, err := logFile.Seek(0, io.SeekEnd)
+	if err != nil {
+		return api.Namespace{}, err
+	}
+
+	specJSON, err := json.Marshal(spec)
+	if err != nil {
+		return api.Namespace{}, err
+	}
+
+	self, err := os.Executable()
+	if err != nil {
+		return api.Namespace{}, err
+	}
+
+	process := exec.Command(self, daemonCommand, name)
+	process.Stdin = bytes.NewReader(specJSON)
+	process.Stdout, process.Stderr = logFile, logFile
+	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	if err := process.Start(); err != nil {
+		return api.Namespace{}, err
+	}
+
+	exited := make(chan struct{})
+
+	go func() {
+		_ = process.Wait()
+
+		close(exited)
+	}()
+
+	c := client.New(namespacesDir, name)
+	deadline := time.After(30 * time.Second)
+
+	for {
+		select {
+		case <-exited:
+			return api.Namespace{}, fmt.Errorf(
+				"%s failed to start: %s",
+				name,
+				strings.TrimSpace(readFrom(logPath, logStart)),
+			)
+		case <-deadline:
+			_ = process.Process.Kill()
+
+			return api.Namespace{}, fmt.Errorf("%s didn't start within 30s; see %s", name, logPath)
+		case <-time.After(20 * time.Millisecond):
+		}
+
+		namespace, err := c.Get()
+		if !errors.Is(err, client.ErrNotRunning) {
+			return namespace, err
+		}
+	}
+}
+
+// readFrom reads the file at `path` from `offset` on.
+func readFrom(path string, offset int64) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return err.Error()
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.NewSectionReader(file, offset, 1<<20))
+	if err != nil {
+		return err.Error()
+	}
+
+	return string(data)
+}
+
+// printOrFail prints `namespace` as JSON, or returns `err`.
+func printOrFail(w io.Writer, namespace api.Namespace, err error) error {
+	if err != nil {
+		return err
+	}
+
+	return printJSON(w, namespace)
 }
 
 func init() {
@@ -210,18 +264,20 @@ func init() {
 	flags := configureCmd.Flags()
 	flags.StringVarP(&configureFile, "filename", "f", "", "a namespace as JSON, or - for stdin")
 	flags.StringArrayVar(&configureInbound, "inbound", nil, "a route in; repeat for more")
-	flags.StringSliceVar(&configureOutbound, "outbound", nil, "a route out; repeat for more")
+	flags.StringArrayVar(&configureOutbound, "outbound", nil, "a route out; repeat for more")
 	flags.StringVar(&configureSubnet, "subnet", "",
-		"the IPv4 subnet between the namespace and its gateway (default "+api.DefaultSubnet+")")
+		"the private IPv4 subnet between the namespace and its gateway (default "+
+			api.DefaultSubnet+")")
 	flags.IntVar(&configureMTU, "mtu", 0,
-		"the MTU between the namespace and its gateway (default "+strconv.Itoa(api.DefaultMTU)+")")
+		"the MTU between the namespace and its gateway, from "+strconv.Itoa(api.MinMTU)+" to "+
+			strconv.Itoa(api.MaxMTU)+" (default "+strconv.Itoa(api.DefaultMTU)+")")
 	flags.BoolVar(&configureOverwrite, "overwrite", false,
 		"replace a running namespace's routes with the ones given, instead of adding them")
 }
 
 // readNamespace reads a namespace as JSON from `path`, or stdin if it's -.
 func readNamespace(path string) (api.Namespace, error) {
-	file := os.Stdin
+	file, source := os.Stdin, "stdin"
 
 	if path != "-" {
 		var err error
@@ -229,11 +285,17 @@ func readNamespace(path string) (api.Namespace, error) {
 			return api.Namespace{}, err
 		}
 		defer file.Close()
+
+		source = path
 	}
 
 	namespace, err := api.DecodeNamespace(file)
+	if errors.Is(err, api.ErrEmpty) {
+		return api.Namespace{}, fmt.Errorf("%s is empty", source)
+	}
+
 	if err != nil {
-		return api.Namespace{}, fmt.Errorf("%s: %w", path, err)
+		return api.Namespace{}, fmt.Errorf("%s: %w", source, err)
 	}
 
 	return namespace, nil

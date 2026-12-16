@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"net"
@@ -100,7 +101,7 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 	d.outbound = tcpproxy.NewOutbound(ns)
 
 	d.spec = api.Spec{Subnet: spec.Subnet, MTU: spec.MTU}
-	if err := d.Update(spec); err != nil {
+	if err := d.Update(spec, false); err != nil {
 		d.Close()
 		return nil, err
 	}
@@ -132,9 +133,10 @@ func (d *Daemon) Get() api.Namespace {
 	}
 }
 
-// Update changes the namespace's routes to `spec`'s. Its other fields must be empty or
-// what they are. If the change fails partway, the namespace goes back to its spec as it was.
-func (d *Daemon) Update(spec api.Spec) error {
+// Update changes the namespace's routes to `spec`'s, or, if `add`, adds `spec`'s routes to its own
+// as [api.Spec.AddRoute] does. `spec`'s other fields must be empty or what they are. If the change
+// fails partway, the namespace goes back to its spec as it was.
+func (d *Daemon) Update(spec api.Spec, add bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -147,6 +149,15 @@ func (d *Daemon) Update(spec api.Spec) error {
 
 	if err := spec.Validate(); err != nil {
 		return err
+	}
+
+	if add {
+		routes := spec.Routes
+
+		spec.Routes = slices.Clone(d.spec.Routes)
+		for _, route := range routes {
+			spec.AddRoute(route)
+		}
 	}
 
 	if err := d.apply(spec); err != nil {
@@ -281,7 +292,7 @@ func (d *Daemon) Exec(
 
 // env is a command's environment inside: `env`, naming the namespace, with DOCKER_HOST served
 // inside on `dockerPort` with a route to Docker, or moved from the host's loopback to the gateway
-// without.
+// without, on port 2375 if it names none.
 func (d *Daemon) env(env []string, dockerPort uint16) []string {
 	env = setEnv(env, "NETWORK_NAMESPACE", d.name)
 
@@ -298,7 +309,7 @@ func (d *Daemon) env(env []string, dockerPort uint16) []string {
 		if u, err := url.Parse(dockerHost); err == nil && u.Scheme == "tcp" {
 			if ip, err := netip.ParseAddr(u.Hostname()); (err == nil && ip.IsLoopback()) ||
 				u.Hostname() == "localhost" {
-				u.Host = net.JoinHostPort(d.gateway.String(), u.Port())
+				u.Host = net.JoinHostPort(d.gateway.String(), cmp.Or(u.Port(), "2375"))
 				env = setEnv(env, "DOCKER_HOST", u.String())
 			}
 		}
