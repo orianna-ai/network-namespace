@@ -142,7 +142,7 @@ func (d *Daemon) Get() api.Namespace {
 
 // apply makes the namespace's routes `spec`'s.
 func (d *Daemon) apply(spec api.NamespaceSpec) error {
-	if spec.Docker() != nil {
+	if spec.ToDocker() != nil {
 		return errors.New("routes to Docker aren't supported on macOS yet")
 	}
 
@@ -212,3 +212,6 @@ func (d *Daemon) Close() {
 func (d *Daemon) Done() <-chan struct{} {
 	return d.done
 }
+
+// removeDocker does nothing: on macOS a namespace has no route to Docker yet.
+func (d *Daemon) removeDocker(_, _ *api.ToDocker) {}

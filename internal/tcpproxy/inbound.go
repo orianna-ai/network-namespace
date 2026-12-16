@@ -9,7 +9,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -17,7 +16,6 @@ import (
 	"sync"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
-	"github.com/orianna-ai/network-namespace/internal/netstack"
 )
 
 // Network is the network inside a namespace, which the proxies dial and listen in.
@@ -34,17 +32,8 @@ type inboundPort struct {
 	// route is the route the port carries, with the host port it listens on.
 	route api.FromHost
 
-	// listener listens on the host port.
-	listener net.Listener
-
-	// mu guards conns and closed.
-	mu sync.Mutex
-
-	// conns are the connections open through the port, on both sides.
-	conns map[net.Conn]bool
-
-	// closed is whether the port was closed, after which it closes each connection it's given.
-	closed bool
+	// port listens on the host port, and holds the connections open through it.
+	*port
 }
 
 // Inbound carries a namespace's from_host routes: host ports that reach ports inside.
@@ -262,7 +251,7 @@ func listen(route api.FromHost) (*inboundPort, error) {
 
 	route.ExternalPort = uint16(listener.Addr().(*net.TCPAddr).Port)
 
-	return &inboundPort{route: route, listener: listener, conns: map[net.Conn]bool{}}, nil
+	return &inboundPort{route: route, port: newPort(listener)}, nil
 }
 
 // onPort reports whether one of `ports` listens on the host port `port`, which isn't 0.
@@ -321,98 +310,4 @@ func (p *Inbound) dialer(key netip.AddrPort) func() (net.Conn, error) {
 // Close closes every port.
 func (p *Inbound) Close() {
 	_, _ = p.Set(nil)
-}
-
-// serve accepts connections on `listener` until it closes, and handles each one with `handle`.
-func serve(listener net.Listener, handle func(client net.Conn)) {
-	for {
-		client, err := listener.Accept()
-		if err != nil {
-			if !errors.Is(err, net.ErrClosed) {
-				slog.Error("accept", "address", listener.Addr(), "err", err)
-			}
-
-			return
-		}
-
-		go handle(client)
-	}
-}
-
-// dialAndPipe pipes `client` to a connection `dial` opens, until both close.
-func dialAndPipe(client net.Conn, dial func() (net.Conn, error)) {
-	defer client.Close()
-
-	upstream, err := dial()
-	if err != nil {
-		return
-	}
-	defer upstream.Close()
-
-	netstack.Pipe(client, upstream)
-}
-
-// handler pipes each connection to the port to a connection `dial` opens.
-func (o *inboundPort) handler(dial func() (net.Conn, error)) func(client net.Conn) {
-	return func(client net.Conn) { o.pipe(client, dial) }
-}
-
-// pipe pipes `client` to a connection `dial` opens, until both close or the port does.
-func (o *inboundPort) pipe(client net.Conn, dial func() (net.Conn, error)) {
-	if !o.track(client) {
-		return
-	}
-	defer o.untrack(client)
-
-	upstream, err := dial()
-	if err != nil {
-		return
-	}
-
-	if !o.track(upstream) {
-		return
-	}
-	defer o.untrack(upstream)
-
-	netstack.Pipe(client, upstream)
-}
-
-// track adds `conn` to the port's connections, or, if the port was closed, closes it and reports
-// false.
-func (o *inboundPort) track(conn net.Conn) bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	if o.closed {
-		_ = conn.Close()
-		return false
-	}
-
-	o.conns[conn] = true
-
-	return true
-}
-
-// untrack closes `conn`, and removes it from the port's connections.
-func (o *inboundPort) untrack(conn net.Conn) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	_ = conn.Close()
-
-	delete(o.conns, conn)
-}
-
-// close stops listening, and closes the connections open through the port.
-func (o *inboundPort) close() {
-	_ = o.listener.Close()
-
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	o.closed = true
-
-	for conn := range o.conns {
-		_ = conn.Close()
-	}
 }

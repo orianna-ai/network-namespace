@@ -24,8 +24,8 @@ type OutboundPort struct {
 	// Owner is who added the port: the ID of the container it forwards.
 	Owner string
 
-	// listener listens on the port inside.
-	listener net.Listener
+	// port listens on the port inside, and holds the connections open through it.
+	port *port
 }
 
 // Outbound carries ports inside a namespace to ports on the host.
@@ -64,36 +64,41 @@ func (p *Outbound) Add(port uint16, target netip.AddrPort, owner string) (Outbou
 		return OutboundPort{}, err
 	}
 
-	proxied := &OutboundPort{Port: port, Target: target.String(), Owner: owner, listener: listener}
+	proxied := &OutboundPort{
+		Port:   port,
+		Target: target.String(),
+		Owner:  owner,
+		port:   newPort(listener),
+	}
 	p.ports[port] = proxied
 
 	dial := func() (net.Conn, error) { return net.Dial("tcp", target.String()) }
 
-	go serve(listener, func(client net.Conn) { dialAndPipe(client, dial) })
+	go serve(listener, proxied.port.handler(dial))
 
 	return *proxied, nil
 }
 
-// RemoveOwner closes every port of `owner`.
+// RemoveOwner closes every port of `owner`, with its connections.
 func (p *Outbound) RemoveOwner(owner string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	for port, existing := range p.ports {
 		if existing.Owner == owner {
-			existing.listener.Close()
+			existing.port.close()
 			delete(p.ports, port)
 		}
 	}
 }
 
-// Close closes every port.
-func (p *Outbound) Close() {
+// RemoveAll closes every port, with its connections. Ports can be added again afterwards.
+func (p *Outbound) RemoveAll() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	for port, existing := range p.ports {
-		existing.listener.Close()
+		existing.port.close()
 		delete(p.ports, port)
 	}
 }

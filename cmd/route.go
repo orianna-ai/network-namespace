@@ -24,12 +24,16 @@ type routeField struct {
 // routeFields are the flags that set a route's fields, in the order help lists them.
 var routeFields = []routeField{
 	{"external-ip", "the host `IP` from-host listens on, or Docker publishes on"},
-	{"external-port", "the host `PORT`"},
+	{
+		"external-port",
+		"the `PORT` outside: the host port for from-host and to-host, the destination port for " +
+			"to-internet",
+	},
 	{"internal-port", "the `PORT` inside the namespace"},
 	{
 		"docker-host",
 		"to-docker's Docker daemon, as `DOCKER_HOST` names one: unix:///PATH or tcp://HOST:PORT " +
-			"(default $DOCKER_HOST, or unix:///var/run/docker.sock)",
+			"(default $DOCKER_HOST, or " + api.DefaultDockerHost + ")",
 	},
 }
 
@@ -61,7 +65,7 @@ var routeCmd = &cobra.Command{
 	Short: "Add routes to a running network namespace, or remove routes from it",
 	Long: `Add a route of the kind KIND to the running namespace NAME, or, with --remove, remove
 the routes of that kind that have every field given. Then print the namespace as JSON. Commands
-running in it keep running. list shows routes in the same form this command takes them.
+running in it keep running. get prints the routes as JSON, which -f takes back.
 
 -f FILE is a namespace as JSON, in the form get prints, or - for stdin, and route adds its
 routes. -f doesn't go with a KIND or --remove. To make the namespace exactly what a file says,
@@ -200,14 +204,14 @@ func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
 		return api.Namespace{}, err
 	}
 
-	c := client.New(namespacesDir, args[0])
+	c := client.New(rootDir, args[0])
 	if routeRemove {
 		return c.RemoveRoutes(cmd.Context(), route)
 	}
 
 	spec := api.NamespaceSpec{Routes: []api.Route{route.AlsoBlockingDefaults()}}
 
-	return c.Add(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
+	return c.AddRoutes(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
 }
 
 // routeFromFile adds -f's routes to the namespace.
@@ -223,7 +227,7 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 
 	spec = spec.WithDockerHost(os.Getenv("DOCKER_HOST"))
 
-	return client.New(namespacesDir, args[0]).Add(cmd.Context(), spec)
+	return client.New(rootDir, args[0]).AddRoutes(cmd.Context(), spec)
 }
 
 // changedFields are the field flags given on the command line, as --name VALUE pairs.

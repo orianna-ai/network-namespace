@@ -38,9 +38,7 @@ func removeStale(name, path, execPath string) error {
 }
 
 // listen listens on a new Unix socket at `path`, and returns the socket as it is on disk. The
-// listener leaves the socket when it closes: Serve removes its sockets first, and only those it
-// made, so that a namespace started under the same name once they're gone keeps its own. exec.sock
-// goes before api.sock, as create starts a new daemon only once api.sock is gone.
+// listener leaves the socket when it closes, for Serve to remove.
 func listen(network, path string) (*net.UnixListener, os.FileInfo, error) {
 	listener, err := unixsocket.Listen(network, path)
 	if err != nil {
@@ -56,9 +54,10 @@ func listen(network, path string) (*net.UnixListener, os.FileInfo, error) {
 	return listener, info, nil
 }
 
-// removeIfSame removes the file at `path` if it's still `info`.
-func removeIfSame(path string, info os.FileInfo) {
-	if current, err := os.Stat(path); err == nil && os.SameFile(current, info) {
+// removeIfSame removes the socket at `path` if it's still `socket`, and not one a namespace
+// started since under the same name made.
+func removeIfSame(path string, socket os.FileInfo) {
+	if unixsocket.IsSame(path, socket) {
 		_ = os.Remove(path)
 	}
 }
@@ -120,7 +119,7 @@ func updateNamespace(w http.ResponseWriter, r *http.Request, d *daemon.Daemon) {
 
 	change := d.Replace
 	if r.Method == http.MethodPatch {
-		change = d.Add
+		change = d.AddRoutes
 	}
 
 	if err := change(spec); err != nil {
@@ -132,7 +131,7 @@ func updateNamespace(w http.ResponseWriter, r *http.Request, d *daemon.Daemon) {
 }
 
 // removeRoutes removes routes: DELETE removes the routes that match the route it's given, as
-// [api.Route.Matches] has it, and answers 404 if none does.
+// [api.Route.MatchesKey] has it, answers 404 if none does, and 422 if a setting it gives differs.
 func removeRoutes(d *daemon.Daemon) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodDelete {
@@ -188,7 +187,7 @@ func replyError(w http.ResponseWriter, status int, err error) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 
-// replyDecodeError says why the request's spec couldn't be read: 413 if it's too large, and 400
+// replyDecodeError says why the request's body couldn't be read: 413 if it's too large, and 400
 // otherwise.
 func replyDecodeError(w http.ResponseWriter, err error) {
 	tooLarge, isTooLarge := errors.AsType[*http.MaxBytesError](err)
@@ -198,12 +197,12 @@ func replyDecodeError(w http.ResponseWriter, err error) {
 		replyError(
 			w,
 			http.StatusRequestEntityTooLarge,
-			fmt.Errorf("the spec is over %d bytes", tooLarge.Limit),
+			fmt.Errorf("the request body is over %d bytes", tooLarge.Limit),
 		)
 	case errors.Is(err, api.ErrEmpty):
-		replyError(w, http.StatusBadRequest, errors.New("the request has no spec"))
+		replyError(w, http.StatusBadRequest, errors.New("the request has no body"))
 	default:
-		replyError(w, http.StatusBadRequest, fmt.Errorf("the spec: %w", err))
+		replyError(w, http.StatusBadRequest, fmt.Errorf("the request body: %w", err))
 	}
 }
 

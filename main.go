@@ -6,7 +6,7 @@ import (
 	"github.com/orianna-ai/network-namespace/cmd"
 )
 
-// main runs the command line.
+// main runs the helper when it's started as one inside a namespace, and the command line otherwise.
 func main() {
 	runHelper()
 

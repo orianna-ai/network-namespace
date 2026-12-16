@@ -1,5 +1,5 @@
-// Package api is the network namespace resource: what a namespace should be, its spec, and what
-// it is, its status.
+// Package api is what the CLI, client and daemon share: a namespace as JSON (its spec and status),
+// its routes and their command-line form, exec's messages, the exit codes and the version.
 package api
 
 import (

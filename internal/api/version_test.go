@@ -2,6 +2,7 @@ package api
 
 import "testing"
 
+// TestVersion checks that Version is the release a build names, or dev.
 func TestVersion(t *testing.T) {
 	tests := []struct {
 		name    string

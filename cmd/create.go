@@ -69,7 +69,7 @@ routes to it.`,
 			return err
 		}
 
-		namespace, err := client.Create(cmd.Context(), namespacesDir, name, spec)
+		namespace, err := client.Create(cmd.Context(), rootDir, name, spec)
 		if err != nil {
 			return err
 		}

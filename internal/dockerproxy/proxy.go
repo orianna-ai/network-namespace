@@ -83,8 +83,8 @@ type Proxy struct {
 	// the proxy, so a proxy that replaces this one keeps the forwards it made.
 	Outbound Outbound
 
-	// listener is where the proxy serves the Docker API.
-	listener net.Listener
+	// server serves the Docker API.
+	server *http.Server
 
 	// ctx is cancelled when the proxy closes.
 	ctx context.Context
@@ -105,18 +105,27 @@ type Proxy struct {
 // Start serves the Docker API on `listener` until the proxy is closed. It forwards the ports of the
 // namespace's running containers, and keeps forwarding them as they start and stop.
 func (p *Proxy) Start(listener net.Listener) {
-	p.listener = listener
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 
 	reverse := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: daemonHost})
 	reverse.Transport = p.daemonTransport()
 	reverse.FlushInterval = -1
 	reverse.ModifyResponse = p.afterStart
+	reverse.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		slog.Warn("pass a request to Docker", "path", r.URL.Path, "err", err)
+		refuse(w, http.StatusBadGateway, err)
+	}
+
+	p.server = &http.Server{
+		Handler:     p.handler(reverse),
+		BaseContext: func(net.Listener) context.Context { return p.ctx },
+		ErrorLog:    slog.NewLogLogger(slog.Default().Handler(), slog.LevelError),
+	}
 
 	p.watching.Go(p.watchEvents)
 
 	go func() {
-		if err := http.Serve(listener, p.handler(reverse)); err != nil && p.ctx.Err() == nil {
+		if err := p.server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("serve the Docker API", "err", err)
 		}
 	}()
@@ -175,11 +184,19 @@ func refuse(w http.ResponseWriter, status int, err error) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"message": "network-namespace: " + err.Error()})
 }
 
-// Close stops serving, and returns once the proxy has stopped changing forwards. The ports it
-// forwarded stay open until whoever owns Outbound closes them.
+// Close stops serving, ends the requests in flight and the connections tunneled, and returns once
+// the proxy has stopped changing forwards. The ports it forwarded stay open until whoever owns
+// Outbound closes them.
 func (p *Proxy) Close() {
 	p.cancel()
-	_ = p.listener.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), daemonTimeout)
+	defer cancel()
+
+	if p.server.Shutdown(ctx) != nil {
+		_ = p.server.Close()
+	}
+
 	p.watching.Wait()
 }
 

@@ -60,7 +60,7 @@ describes each command in full, including the JSON, the exit codes and the files
 | `from-host --internal-port PORT [--external-port PORT]` | the host reach a port inside, on its `127.0.0.1` |
 | `to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--blocked-domain NAME]...` | commands inside reach public addresses, and DNS |
 | `to-host [--internal-port PORT [--external-port PORT]]` | commands inside reach the host's `localhost` |
-| `to-docker [--docker-host DOCKER_HOST] [--external-ip IP]` | commands inside use a Docker daemon |
+| `to-docker [--docker-host DOCKER_HOST] [--external-ip IP] [--internal-port PORT]` | commands inside use a Docker daemon |
 
 Internal ports are inside the namespace, external ports on the host. A new `to-internet` route
 blocks the ranges that aren't on the internet: private (RFC 1918), link-local, such as the
@@ -88,7 +88,7 @@ as `DOCKER_HOST` is, by default the `DOCKER_HOST` of whoever runs `route`, or
 `unix:///var/run/docker.sock`. Ports containers publish land on a loopback address of the
 namespace's own, `--external-ip` or a free one it picks, and reach `localhost` inside, so two
 namespaces can each run a container on port 5432. `exec` sets `COMPOSE_PROJECT_NAME` to the
-namespace's name unless it's set, so two namespaces running Compose in same-named directories, or
+namespace's name, lower-cased with dots as dashes, unless it's set, so two namespaces running Compose in same-named directories, or
 with the same `name:`, get containers of their own. `delete` removes the containers, volumes and
 networks the namespace created.
 
@@ -111,6 +111,7 @@ Docker API inside for `to-docker`.
 | `netns` | Starts the helper inside the namespaces, and asks it for sockets and commands |
 | `netstack` | gVisor's TCP/IP stack on the TAP device, for connections out |
 | `firewall` | Where a connection out may go, by the routes |
+| `dnsfilter` | Answers DNS queries for blocked names with NXDOMAIN |
 | `tcpproxy` | Host ports to ports inside, and ports inside to containers on the host |
 | `dockerproxy` | The Docker API proxy: labels, publish addresses and port forwards |
 | `paths` | Where each namespace keeps its sockets, lock and log |

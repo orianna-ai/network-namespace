@@ -17,15 +17,25 @@ func ReadSpec(path, name string, stdin io.Reader) (NamespaceSpec, error) {
 	}
 
 	if namespace.Name != "" && namespace.Name != name {
-		return NamespaceSpec{}, fmt.Errorf("%s describes %s, not %s", path, namespace.Name, name)
+		return NamespaceSpec{}, fmt.Errorf("%s describes %s, not %s", source(path), namespace.Name,
+			name)
 	}
 
 	return namespace.WithoutDuplicates(), nil
 }
 
+// source names where `path` is read from, for errors: the file, or stdin if `path` is -.
+func source(path string) string {
+	if path == "-" {
+		return "stdin"
+	}
+
+	return path
+}
+
 // readNamespace reads a namespace as JSON from the file at `path`, or from `stdin` if `path` is -.
 func readNamespace(path string, stdin io.Reader) (Namespace, error) {
-	r, source := stdin, "stdin"
+	r := stdin
 
 	if path != "-" {
 		file, err := os.Open(path)
@@ -34,18 +44,18 @@ func readNamespace(path string, stdin io.Reader) (Namespace, error) {
 		}
 		defer file.Close()
 
-		r, source = file, path
+		r = file
 	}
 
 	var namespace Namespace
 
 	err := Decode(r, &namespace)
 	if errors.Is(err, ErrEmpty) {
-		return Namespace{}, fmt.Errorf("%s is empty", source)
+		return Namespace{}, fmt.Errorf("%s is empty", source(path))
 	}
 
 	if err != nil {
-		return Namespace{}, fmt.Errorf("%s: %w", source, err)
+		return Namespace{}, fmt.Errorf("%s: %w", source(path), err)
 	}
 
 	return namespace, nil

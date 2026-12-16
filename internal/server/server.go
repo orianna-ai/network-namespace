@@ -1,8 +1,8 @@
 //go:build linux
 
-// Package server serves a running namespace's API on Unix sockets in its directory. Get, update and
-// delete are HTTP on api.sock; exec passes the caller's stdin, stdout and stderr over the packet
-// socket exec.sock.
+// Package server serves a running namespace's API on Unix sockets in its directory. Get, replace
+// (PUT), adding routes (PATCH), removing routes (DELETE /v1/namespace/routes) and delete are HTTP
+// on api.sock; exec passes the caller's stdin, stdout and stderr over the packet socket exec.sock.
 package server
 
 import (
@@ -21,7 +21,10 @@ import (
 )
 
 // Serve serves `d`'s API for the namespace `name` in `root` until the returned function is called.
-// create holds the namespace's lock while the daemon starts, so nothing else serves it at once.
+// create and replace hold the namespace's lock while the daemon starts, so nothing else serves it
+// at once. The returned function removes the sockets first, and only those Serve made, so that a
+// namespace started under the same name once they're gone keeps its own; exec.sock goes before
+// api.sock, as create starts a new daemon only once api.sock is gone.
 func Serve(root, name string, d *daemon.Daemon) (func(), error) {
 	if err := os.MkdirAll(paths.NamespaceDir(root, name), 0o700); err != nil {
 		return nil, err

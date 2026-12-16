@@ -186,14 +186,17 @@ func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 	Pipe(conn, upstream)
 }
 
-// forwardUDP carries a UDP flow the namespace opens to where it may go, until it's idle or old.
+// forwardUDP carries a UDP flow the namespace opens to where it may go, until it's idle or old. It
+// returns false for a flow it can't carry, so that gVisor answers the datagram with an ICMP port
+// unreachable, as forwardTCP answers a refused connection with a reset, and the namespace's
+// client fails at once rather than waiting for a reply.
 func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 	id := request.ID()
 
 	upstream, err := s.config.Dial("udp", id.Local)
 	if err != nil {
 		slog.Debug("dial", "destination", id.Local, "err", err)
-		return true
+		return false
 	}
 
 	var queue waiter.Queue
@@ -201,7 +204,7 @@ func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 	endpoint, udpErr := request.CreateEndpoint(&queue)
 	if udpErr != nil {
 		upstream.Close()
-		return true
+		return false
 	}
 
 	conn := gonet.NewUDPConn(&queue, endpoint)

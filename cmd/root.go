@@ -17,18 +17,18 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-// namespacesDir is where namespaces serve their APIs and write their logs, ~/.network-namespace,
-// which setNamespacesDir sets before any command runs.
-var namespacesDir string
+// rootDir is ~/.network-namespace, which holds each namespace's folder and the IP locks. setRootDir
+// sets it before any command runs.
+var rootDir string
 
-// setNamespacesDir sets namespacesDir from the user's home folder.
-func setNamespacesDir(*cobra.Command, []string) error {
+// setRootDir sets rootDir from the user's home folder.
+func setRootDir(*cobra.Command, []string) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 
-	namespacesDir = filepath.Join(home, ".network-namespace")
+	rootDir = filepath.Join(home, ".network-namespace")
 
 	return nil
 }
@@ -74,7 +74,7 @@ error.`,
 	SilenceErrors:     true,
 	SilenceUsage:      true,
 	Version:           api.Version(),
-	PersistentPreRunE: setNamespacesDir,
+	PersistentPreRunE: setRootDir,
 }
 
 // exitError is the status exec exits with.

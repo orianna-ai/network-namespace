@@ -18,8 +18,9 @@ import (
 // setDocker serves the Docker API inside as `route` says, or stops serving it if `route` is nil. A
 // proxy that stays the same keeps serving. A proxy that replaces another keeps its forwards, so the
 // ports of running containers stay forwarded across a change, or a failed update's rollback. A
-// route's external IP is locked while the namespace uses it, so another namespace can't. A route
-// that names none keeps the one the namespace holds, or gets a free one.
+// route's external IP is locked while the namespace uses it, so another namespace can't, and stays
+// locked once the route is removed, until removeDocker has removed its containers. A route that
+// names none keeps the one the namespace holds, or gets a free one.
 func (d *Daemon) setDocker(route *api.ToDocker) error {
 	if route != nil && d.docker != nil && sameDocker(*route, d.dockerRoute) {
 		return nil
@@ -27,8 +28,7 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	if route == nil {
 		d.closeDocker()
-		d.outbound.Close()
-		d.setIPLock(nil)
+		d.outbound.RemoveAll()
 
 		return nil
 	}
@@ -64,6 +64,22 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	d.dockerRoute = running
 
 	return nil
+}
+
+// removeDocker removes the namespace's containers, volumes and networks from the Docker daemon of
+// `before`, the route to Docker it had, once a change has removed that route or moved it to
+// another daemon. Without a route to Docker, it then releases the external IP, which those
+// containers published on until now.
+func (d *Daemon) removeDocker(before, after *api.ToDocker) {
+	if before == nil || (after != nil && after.DockerHost == before.DockerHost) {
+		return
+	}
+
+	(&dockerproxy.Proxy{Name: d.name, DockerHost: before.DockerHost}).Remove()
+
+	if after == nil {
+		d.setIPLock(nil)
+	}
 }
 
 // closeDocker stops serving the Docker API inside, if it's served.
@@ -153,7 +169,7 @@ func (d *Daemon) tryLockIP(ip netip.Addr) (*heldIP, error) {
 		return nil, err
 	}
 
-	lock := flock.New(paths.IPLock(d.root, ip.String()))
+	lock := flock.New(paths.IPLockFile(d.root, ip.String()))
 
 	locked, err := lock.TryLock()
 	if err != nil {

@@ -3,8 +3,15 @@
 package daemon
 
 import (
+	"io"
+	"net"
+	"net/http"
 	"net/netip"
+	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
@@ -167,4 +174,130 @@ func TestDockerRollback(t *testing.T) {
 	if docker := *got[0].ToDocker; docker.InternalPort != 2375 || docker.ExternalIP == "" {
 		t.Errorf("route to Docker after the rollback = %+v, want port 2375 and its IP", docker)
 	}
+}
+
+// TestRemoveDocker checks that removing the route to Docker, or moving it to another Docker daemon,
+// removes the namespace's containers, volumes and networks from the daemon it used, and that a
+// change that keeps the daemon removes nothing.
+func TestRemoveDocker(t *testing.T) {
+	tests := []struct {
+		name string
+
+		// change changes the routes of a namespace whose route to Docker reaches `dockerHost`.
+		change func(d *Daemon, dockerHost string) error
+
+		// removes is whether the namespace's objects are removed.
+		removes bool
+	}{
+		{
+			name: "removing the route",
+			change: func(d *Daemon, _ string) error {
+				return d.RemoveRoutes(api.Route{ToDocker: &api.ToDocker{}})
+			},
+			removes: true,
+		},
+		{
+			name: "another docker_host",
+			change: func(d *Daemon, dockerHost string) error {
+				return d.Replace(api.NamespaceSpec{Routes: []api.Route{
+					{ToDocker: &api.ToDocker{DockerHost: dockerHost + "-other"}},
+				}})
+			},
+			removes: true,
+		},
+		{
+			name: "another internal_port",
+			change: func(d *Daemon, dockerHost string) error {
+				return d.Replace(api.NamespaceSpec{Routes: []api.Route{
+					{ToDocker: &api.ToDocker{InternalPort: 2376, DockerHost: dockerHost}},
+				}})
+			},
+			removes: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			docker := startRemoveDocker(t)
+			route := api.Route{ToDocker: &api.ToDocker{DockerHost: docker.host}}
+
+			d, err := Start(t.TempDir(), "removes", api.NamespaceSpec{Routes: []api.Route{route}})
+			if err != nil {
+				t.Skipf("can't start a namespace here: %v", err)
+			}
+			defer d.Close()
+
+			if err := test.change(d, docker.host); err != nil {
+				t.Fatal(err)
+			}
+
+			want := []string(nil)
+			if test.removes {
+				want = []string{"/containers/c1", "/volumes/v1", "/networks/n1"}
+			}
+
+			if got := docker.removed(); !slices.Equal(got, want) {
+				t.Errorf("removed %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// removeDocker is a fake Docker daemon with one container, volume and network, which records
+// what's removed.
+type removeDocker struct {
+	// host is the daemon's address, as DOCKER_HOST names it.
+	host string
+
+	// mu guards deleted.
+	mu sync.Mutex
+
+	// deleted are the paths of the objects removed.
+	deleted []string
+}
+
+// startRemoveDocker serves a fake Docker daemon on a Unix socket until the test ends.
+func startRemoveDocker(t *testing.T) *removeDocker {
+	t.Helper()
+
+	socket := filepath.Join(t.TempDir(), "d.sock")
+
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	docker := &removeDocker{host: "unix://" + socket}
+	server := &http.Server{Handler: docker, ReadHeaderTimeout: time.Minute}
+
+	go func() { _ = server.Serve(listener) }()
+
+	t.Cleanup(func() { _ = server.Close() })
+
+	return docker
+}
+
+func (f *removeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodDelete:
+		f.mu.Lock()
+		f.deleted = append(f.deleted, r.URL.Path)
+		f.mu.Unlock()
+	case r.URL.Path == "/containers/json":
+		_, _ = io.WriteString(w, `[{"Id":"c1"}]`)
+	case r.URL.Path == "/volumes":
+		_, _ = io.WriteString(w, `{"Volumes":[{"Name":"v1"}]}`)
+	case r.URL.Path == "/networks":
+		_, _ = io.WriteString(w, `[{"Id":"n1"}]`)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// removed is the paths of the objects removed so far.
+func (f *removeDocker) removed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.deleted)
 }

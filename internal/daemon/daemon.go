@@ -193,7 +193,7 @@ func (d *Daemon) Get() api.Namespace {
 // apply makes the namespace's routes `spec`'s. The firewall and the status change only once
 // everything else has.
 func (d *Daemon) apply(spec api.NamespaceSpec) error {
-	if err := d.setDocker(spec.Docker()); err != nil {
+	if err := d.setDocker(spec.ToDocker()); err != nil {
 		return err
 	}
 
@@ -263,7 +263,7 @@ func (d *Daemon) Close() {
 		}
 
 		if d.outbound != nil {
-			d.outbound.Close()
+			d.outbound.RemoveAll()
 		}
 
 		d.setIPLock(nil)

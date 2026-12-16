@@ -2,6 +2,7 @@ package api
 
 import "testing"
 
+// TestKey checks that a route's key holds its kind's key fields and leaves its settings out.
 func TestKey(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -45,6 +46,8 @@ func TestKey(t *testing.T) {
 	}
 }
 
+// TestMatchesKey checks that a filter matches a route of its kind that has each key field it
+// sets, whatever the route's settings.
 func TestMatchesKey(t *testing.T) {
 	tests := []struct {
 		name    string

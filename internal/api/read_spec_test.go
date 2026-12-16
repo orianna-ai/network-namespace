@@ -7,6 +7,8 @@ import (
 	"testing"
 )
 
+// TestReadSpec checks that ReadSpec reads a file or stdin, keeps routes given twice once, and
+// says which it read when it fails.
 func TestReadSpec(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "web.json")
 

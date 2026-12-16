@@ -27,7 +27,7 @@ var daemonCmd = &cobra.Command{
 
 		status := statusPipe()
 
-		closeAPI, d, err := startDaemon(args[0])
+		d, closeAPI, err := startDaemon(args[0])
 		if err != nil {
 			_, _ = fmt.Fprint(status, err)
 			return err
@@ -62,22 +62,22 @@ func statusPipe() *os.File {
 
 // startDaemon starts the namespace `name` as the spec on stdin describes, and serves its API. The
 // spec comes on stdin, as it can be too long for an argument.
-func startDaemon(name string) (func(), *daemon.Daemon, error) {
+func startDaemon(name string) (*daemon.Daemon, func(), error) {
 	var spec api.NamespaceSpec
 	if err := api.Decode(os.Stdin, &spec); err != nil {
 		return nil, nil, fmt.Errorf("read the spec: %w", err)
 	}
 
-	d, err := daemon.Start(namespacesDir, name, spec)
+	d, err := daemon.Start(rootDir, name, spec)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	closeAPI, err := server.Serve(namespacesDir, name, d)
+	closeAPI, err := server.Serve(rootDir, name, d)
 	if err != nil {
 		d.Close()
 		return nil, nil, err
 	}
 
-	return closeAPI, d, nil
+	return d, closeAPI, nil
 }

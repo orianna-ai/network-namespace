@@ -41,13 +41,6 @@ const (
 
 	// MaxMTU is the largest MTU the link takes.
 	MaxMTU = 65520
-
-	// DefaultDockerHost is the Docker daemon a route to Docker reaches if neither it nor
-	// DOCKER_HOST gives one.
-	DefaultDockerHost = "unix:///var/run/docker.sock"
-
-	// DefaultDockerInternalPort is where a route to Docker serves the API inside if it gives none.
-	DefaultDockerInternalPort = 2375
 )
 
 // WithDefaults fills in the spec's empty fields that have defaults.
@@ -109,7 +102,7 @@ func (s NamespaceSpec) Validate() error {
 		}
 
 		for j, other := range s.Routes[:i] {
-			if other.FromHost != nil && other.Clashes(route) {
+			if other.Clashes(route) {
 				errs = append(errs, fmt.Errorf(
 					"routes %d, %s, and %d, %s, listen on the same host port: give one",
 					j, other, i, route,
@@ -197,7 +190,9 @@ func (s NamespaceSpec) WithoutDuplicates() NamespaceSpec {
 // mergeRoute merges `route` into the spec's route of the same key, as [Route.Key] has it, and
 // reports whether it had one.
 func (s *NamespaceSpec) mergeRoute(route Route) bool {
-	i := slices.IndexFunc(s.Routes, func(r Route) bool { return r.Key() == route.Key() })
+	key := route.Key()
+
+	i := slices.IndexFunc(s.Routes, func(r Route) bool { return r.Key() == key })
 	if i < 0 {
 		return false
 	}
@@ -213,7 +208,7 @@ func (s NamespaceSpec) HasRoute(kind string) bool {
 }
 
 // AddRoute adds `route`. A route of the same key takes its settings, as [Route.Key] has it.
-// Otherwise it replaces the route it would clash with, an inbound route on the same host port and
+// Otherwise it replaces the route it would clash with, a from_host route on the same host port and
 // address, or it's added.
 func (s *NamespaceSpec) AddRoute(route Route) {
 	if s.mergeRoute(route) {
@@ -242,8 +237,8 @@ func (s NamespaceSpec) WithDefaultBlocks() NamespaceSpec {
 	return s
 }
 
-// Docker is the spec's route to Docker, if any.
-func (s NamespaceSpec) Docker() *ToDocker {
+// ToDocker is the spec's route to Docker, if any.
+func (s NamespaceSpec) ToDocker() *ToDocker {
 	for _, route := range s.Routes {
 		if route.ToDocker != nil {
 			return route.ToDocker

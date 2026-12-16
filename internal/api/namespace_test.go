@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// TestValidateName checks which strings can name a namespace.
 func TestValidateName(t *testing.T) {
 	tests := []struct {
 		name  string

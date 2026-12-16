@@ -3,7 +3,9 @@
 package dockerproxy
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -156,6 +158,17 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 
+	case r.URL.Path == "/containers/live/attach":
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\n"+
+			"Upgrade: tcp\r\n\r\n")
+		_, _ = io.Copy(io.Discard, conn)
+		_ = conn.Close()
+
 	case strings.HasSuffix(r.URL.Path, "/attach"):
 		http.Error(w, `{"message":"no such container"}`, http.StatusNotFound)
 
@@ -282,6 +295,68 @@ func startProxy(t *testing.T, proxy *Proxy) string {
 	t.Cleanup(proxy.Close)
 
 	return listener.Addr().String()
+}
+
+// TestCloseEndsConnections checks that Close ends the requests in flight and the connections it
+// tunnels, so none outlives the route to Docker.
+func TestCloseEndsConnections(t *testing.T) {
+	tests := []struct {
+		name    string
+		request string
+	}{
+		{
+			name:    "a stream",
+			request: "GET /events HTTP/1.1\r\nHost: docker\r\n\r\n",
+		},
+		{
+			name: "a tunnel",
+			request: "POST /containers/live/attach HTTP/1.1\r\nHost: docker\r\n" +
+				"Connection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 0\r\n\r\n",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, _, _ := newProxy(t)
+			address := startProxy(t, proxy)
+
+			conn, err := net.Dial("tcp", address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+
+			_, _ = io.WriteString(conn, test.request)
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+			reader := bufio.NewReader(conn)
+
+			response, err := http.ReadResponse(reader, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			closed := make(chan struct{})
+
+			go func() {
+				proxy.Close()
+				close(closed)
+			}()
+
+			var timeout net.Error
+
+			_, err = io.Copy(io.Discard, io.MultiReader(response.Body, reader))
+			if errors.As(err, &timeout) && timeout.Timeout() {
+				t.Errorf("the connection didn't end: %v", err)
+			}
+
+			select {
+			case <-closed:
+			case <-time.After(5 * time.Second):
+				t.Error("Close didn't return")
+			}
+		})
+	}
 }
 
 // TestLabelsVolumesAndNetworks checks that the volumes and networks created inside are labelled

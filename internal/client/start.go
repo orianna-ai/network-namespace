@@ -33,7 +33,7 @@ const startTimeout = 30 * time.Second
 // Create adds `spec`'s routes to the running namespace `name` in `root`, or starts the namespace if
 // it isn't running.
 func Create(ctx context.Context, root, name string, spec api.NamespaceSpec) (api.Namespace, error) {
-	return startOr(ctx, root, name, spec, New(root, name).Add)
+	return startOr(ctx, root, name, spec, New(root, name).AddRoutes)
 }
 
 // Replace makes the running namespace `name` in `root` what `spec` says, replacing its routes, or
@@ -43,7 +43,7 @@ func Replace(
 	root, name string,
 	spec api.NamespaceSpec,
 ) (api.Namespace, error) {
-	return startOr(ctx, root, name, spec, New(root, name).Update)
+	return startOr(ctx, root, name, spec, New(root, name).Replace)
 }
 
 // startOr applies `spec` to the running namespace with `change`, or starts the namespace with
@@ -56,18 +56,18 @@ func startOr(
 	change func(context.Context, api.NamespaceSpec) (api.Namespace, error),
 ) (api.Namespace, error) {
 	namespace, err := change(ctx, spec)
-	if !errors.Is(err, ErrNotRunning) {
+	if !errors.Is(err, errNotRunning) {
 		return namespace, err
 	}
 
-	unlock, err := Lock(root, name)
+	unlock, err := lock(root, name)
 	if err != nil {
 		return api.Namespace{}, err
 	}
 	defer unlock()
 
 	namespace, err = change(ctx, spec)
-	if !errors.Is(err, ErrNotRunning) {
+	if !errors.Is(err, errNotRunning) {
 		return namespace, err
 	}
 
@@ -96,7 +96,7 @@ func start(ctx context.Context, root, name string, spec api.NamespaceSpec) (api.
 	}
 
 	namespace, err := New(root, name).Get(ctx)
-	if errors.Is(err, ErrNotRunning) {
+	if errors.Is(err, errNotRunning) {
 		why := readFrom(logPath, logStart)
 		return api.Namespace{}, fmt.Errorf("%s failed to start: %s", name, why)
 	}

@@ -22,12 +22,12 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
 
-// DeleteTimeout is how long Delete waits for the namespace to end, which includes removing its
+// deleteTimeout is how long Delete waits for the namespace to end, which includes removing its
 // Docker containers, volumes and networks.
-const DeleteTimeout = 90 * time.Second
+const deleteTimeout = 90 * time.Second
 
-// CallTimeout is how long a call to a namespace's API can take. Exec has no timeout.
-const CallTimeout = 30 * time.Second
+// callTimeout is how long a call to a namespace's API can take. Exec has no timeout.
+const callTimeout = 30 * time.Second
 
 // Client calls a running namespace's API.
 type Client struct {
@@ -46,7 +46,7 @@ func New(root, name string) *Client {
 	socket := paths.APISocket(root, name)
 
 	return &Client{root: root, name: name, httpClient: &http.Client{
-		Timeout: CallTimeout,
+		Timeout: callTimeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return unixsocket.Dial(ctx, "unix", socket)
@@ -61,21 +61,22 @@ func (c *Client) Get(ctx context.Context) (api.Namespace, error) {
 	return namespace, c.call(ctx, http.MethodGet, "/v1/namespace", nil, &namespace)
 }
 
-// Update replaces the namespace's routes with `spec`'s, and returns the namespace as it is then.
-func (c *Client) Update(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {
+// Replace replaces the namespace's routes with `spec`'s, and returns the namespace as it is then.
+func (c *Client) Replace(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {
 	var namespace api.Namespace
 	return namespace, c.call(ctx, http.MethodPut, "/v1/namespace", spec, &namespace)
 }
 
-// Add adds `spec`'s routes to the namespace's, as [api.NamespaceSpec.AddRoute] does, and returns
-// the namespace as it is then.
-func (c *Client) Add(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {
+// AddRoutes adds `spec`'s routes to the namespace's, as [api.NamespaceSpec.AddRoute] does, and
+// returns the namespace as it is then.
+func (c *Client) AddRoutes(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {
 	var namespace api.Namespace
 	return namespace, c.call(ctx, http.MethodPatch, "/v1/namespace", spec, &namespace)
 }
 
-// RemoveRoutes removes the routes that match `filter`, as [api.Route.Matches] has it, and returns
-// the namespace as it is then. It's an error if none does.
+// RemoveRoutes removes the routes that match `filter`, as [api.Route.MatchesKey] has it, and
+// returns the namespace as it is then. It's an error if none does, or if a setting `filter` gives
+// differs.
 func (c *Client) RemoveRoutes(ctx context.Context, filter api.Route) (api.Namespace, error) {
 	var namespace api.Namespace
 	return namespace, c.call(ctx, http.MethodDelete, "/v1/namespace/routes", filter, &namespace)
@@ -96,9 +97,9 @@ func (c *Client) Delete(ctx context.Context) error {
 		return err
 	}
 
-	deadline := time.Now().Add(DeleteTimeout)
+	deadline := time.Now().Add(deleteTimeout)
 	for time.Now().Before(deadline) {
-		if !sameSocket(path, socket) {
+		if !unixsocket.IsSame(path, socket) {
 			return removeDir(c.root, c.name)
 		}
 
@@ -109,14 +110,14 @@ func (c *Client) Delete(ctx context.Context) error {
 		}
 	}
 
-	return fmt.Errorf("%s didn't end within %s", c.name, DeleteTimeout)
+	return fmt.Errorf("%s didn't end within %s", c.name, deleteTimeout)
 }
 
 // removeDir removes the namespace's folder, with its log and lock, once the namespace has ended,
 // unless a create has started it again meanwhile. It holds the namespace's lock, so no create
 // starts it while it does.
 func removeDir(root, name string) error {
-	unlock, err := Lock(root, name)
+	unlock, err := lock(root, name)
 	if err != nil {
 		return err
 	}
@@ -127,14 +128,6 @@ func removeDir(root, name string) error {
 	}
 
 	return os.RemoveAll(paths.NamespaceDir(root, name))
-}
-
-// sameSocket reports whether the file at `path` is still `socket`. A new socket can reuse the old
-// one's inode once it's removed, so its modification time must match too.
-func sameSocket(path string, socket os.FileInfo) bool {
-	current, err := os.Stat(path)
-
-	return err == nil && os.SameFile(current, socket) && current.ModTime().Equal(socket.ModTime())
 }
 
 // call sends `body` as JSON with `method` to `path` on the namespace's API, and decodes the reply
@@ -165,7 +158,7 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 			return fmt.Errorf(
 				"%s didn't answer within %s; see %s",
 				c.name,
-				CallTimeout,
+				callTimeout,
 				paths.LogFile(c.root, c.name),
 			)
 		}
@@ -210,14 +203,14 @@ func decodeReply(response *http.Response, result any) error {
 	return json.NewDecoder(response.Body).Decode(result)
 }
 
-// ErrNotRunning is returned when no namespace of the name is running.
-var ErrNotRunning = errors.New("no namespace of that name is running")
+// errNotRunning is returned when no namespace of the name is running.
+var errNotRunning = errors.New("no namespace of that name is running")
 
-// notRunning returns ErrNotRunning for a dial error that means nothing serves the namespace.
+// notRunning returns errNotRunning for a dial error that means nothing serves the namespace.
 func notRunning(name string, err error) error {
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.ENOENT) {
-		return fmt.Errorf("%s: %w", name, ErrNotRunning)
+		return fmt.Errorf("%s: %w", name, errNotRunning)
 	}
 
 	return err
