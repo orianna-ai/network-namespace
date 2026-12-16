@@ -3,8 +3,10 @@ package api
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func TestParseRoutes(t *testing.T) {
@@ -222,6 +224,13 @@ func TestDecode(t *testing.T) {
 
 	if _, err := DecodeNamespace(strings.NewReader("")); !errors.Is(err, ErrEmpty) {
 		t.Errorf("decoding nothing: %v, want ErrEmpty", err)
+	}
+
+	errRead := errors.New("read failed")
+	r := io.MultiReader(strings.NewReader("{}  "), iotest.ErrReader(errRead))
+
+	if _, err := DecodeSpec(r); !errors.Is(err, errRead) {
+		t.Errorf("a read error after the object: %v, want it wrapped", err)
 	}
 }
 

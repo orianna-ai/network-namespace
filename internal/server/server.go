@@ -55,6 +55,16 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 		return nil, err
 	}
 
+	execSocket, execErr := os.Stat(execPath)
+	socket, err := os.Stat(path)
+
+	if err = errors.Join(execErr, err); err != nil {
+		execListener.Close()
+		listener.Close()
+
+		return nil, err
+	}
+
 	// The sockets are removed before the listeners close, so that a namespace started under the
 	// same name once they're gone keeps its own.
 	execListener.SetUnlinkOnClose(false)
@@ -75,12 +85,21 @@ func Serve(dir, name string, d *daemon.Daemon) (func(), error) {
 	}()
 
 	return func() {
-		_ = os.Remove(path)
-		_ = os.Remove(execPath)
+		// exec.sock goes first, as configure starts a new daemon only once api.sock is gone, and
+		// a socket that a new daemon has bound since stays.
+		removeIfSame(execPath, execSocket)
+		removeIfSame(path, socket)
 
 		server.Close()
 		execListener.Close()
 	}, nil
+}
+
+// removeIfSame removes the file at `path` if it's still `info`.
+func removeIfSame(path string, info os.FileInfo) {
+	if current, err := os.Stat(path); err == nil && os.SameFile(current, info) {
+		_ = os.Remove(path)
+	}
 }
 
 // handler serves the HTTP API. Every error is JSON: {"error": "..."}.

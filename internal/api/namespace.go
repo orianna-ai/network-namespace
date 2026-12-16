@@ -66,8 +66,10 @@ func Decode(r io.Reader, v any) error {
 		return errors.New("null isn't an object")
 	}
 
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+	if _, err := decoder.Token(); err == nil {
 		return errors.New("more after the JSON object: give one object")
+	} else if !errors.Is(err, io.EOF) {
+		return fmt.Errorf("more after the JSON object: %w", err)
 	}
 
 	strict := json.NewDecoder(bytes.NewReader(raw))

@@ -688,6 +688,14 @@ func TestExecStartFailure(t *testing.T) {
 	if out != "/\n" {
 		t.Errorf("exec fail ls -d / = %q", out)
 	}
+
+	onPath := c
+	onPath.env = append(slices.Clone(c.env), "PATH="+filepath.Dir(file)+":"+os.Getenv("PATH"))
+
+	_, stderr, code := onPath.runWithStderr("exec", "fail", "not-executable")
+	if code != 126 || !strings.Contains(stderr, "not executable") {
+		t.Errorf("exec of a file on PATH that isn't executable exited %d: %q", code, stderr)
+	}
 }
 
 // A spec too big for a command line still creates a namespace.
@@ -737,6 +745,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 		{"PUT", "/v1/namespace/spec", `{"routes": []} {}`, 400},
 		{"PUT", "/v1/namespace/spec", ``, 400},
 		{"PUT", "/v1/namespace/spec", `{"routes": [{}]}`, 422},
+		{"PUT", "/v1/namespace/spec", `{"routes": []}` + strings.Repeat(" ", 17<<20), 413},
 		{"POST", "/v1/namespace", ``, 405},
 		{"GET", "/v1/nothing", ``, 404},
 	}
