@@ -88,6 +88,9 @@ Private, link-local and other special-purpose addresses, such as the cloud's met
 never reachable. Refused connections fail at once, and are logged to the
 namespace's `log` (see [How it works](#how-it-works)), once a minute for each destination.
 
+Routes keep honest commands from reaching what they shouldn't by mistake. They aren't a boundary
+against hostile code inside, which can reach this tool's API sockets and change its own routes.
+
 ### Changing routes
 
 `route` changes a running namespace's routes, and commands in it keep running. It doesn't create
@@ -199,8 +202,9 @@ inbound routes listen on, `status.dir` the namespace's folder, which holds its l
 - Publishing on any other address, `--network host`, the network of a container created elsewhere,
   and swarm services are refused, for containers and for builds through `POST /build`.
 - BuildKit's `/grpc` and `/session` pass through unchecked. `docker build` uses them when buildx
-  is installed, so `docker build --network host` then runs its steps on the host's network.
-  `RUN --network=host` needs the daemon to allow the `network.host` entitlement.
+  is installed, so `docker build --network host`, and `RUN --network=host` with
+  `--allow network.host`, run build steps on the host's network. To refuse both, set
+  `"builder": {"entitlements": {"network-host": false}}` in the daemon's `daemon.json`.
 
 `external_ip` is a loopback address other than `127.0.0.1`, such as `127.0.0.2`, and each namespace
 needs its own: a namespace locks it while it uses it, with `~/.network-namespace/ip/IP/lock`. The
@@ -215,6 +219,8 @@ namespace's routes don't limit them.
 **`to_docker` gives commands inside full control of the host's Docker daemon, which is equivalent
 to root on the host.** A container can mount the host's files or run privileged. The namespace keeps
 containers' ports apart, but it isn't a security boundary between namespaces with routes to Docker.
+With `to_host` as well, a command can reach the host's Docker daemon directly, if it listens on the
+host's `localhost`, and bypass the proxy's rules.
 
 ## How it works
 
