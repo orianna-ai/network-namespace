@@ -405,33 +405,6 @@ func (f FromHost) HostAddress() netip.AddrPort {
 	return netip.AddrPortFrom(ip.Unmap(), f.ExternalPort)
 }
 
-// ParseRoute parses a route as String writes it and route add takes it: its kind, as from-host,
-// to-internet, to-host or to-docker, then its fields as flags, each --name VALUE or --name=VALUE.
-// A field left out is empty.
-func ParseRoute(args []string) (Route, error) {
-	if len(args) == 0 {
-		return Route{}, fmt.Errorf("a route needs its kind: %s", strings.Join(commandKinds(), ", "))
-	}
-
-	route, err := newRoute(args[0])
-	if err != nil {
-		return Route{}, err
-	}
-
-	values, err := parseFlags(args[1:])
-	if err != nil {
-		return Route{}, err
-	}
-
-	for _, value := range values {
-		if err := route.set(value[0], value[1]); err != nil {
-			return Route{}, err
-		}
-	}
-
-	return route, nil
-}
-
 // field is one of a route's fields, by its flag's name.
 type field struct {
 	// name is the field's flag, without its dashes: its JSON name, with - for _, in the
@@ -482,8 +455,8 @@ func (r Route) fields() []field {
 	}
 }
 
-// set parses `value` into the field `name`.
-func (r Route) set(name, value string) error {
+// Set parses `value` into the field `name`, as route's flag --name gives it, or adds it to a list.
+func (r Route) Set(name, value string) error {
 	for _, f := range r.fields() {
 		if f.name == name {
 			return f.set(value)
@@ -584,8 +557,9 @@ func portField(name string, p *uint16) field {
 	}
 }
 
-// newRoute is an empty route of the kind `kind`, as route names it.
-func newRoute(kind string) (Route, error) {
+// NewRoute is an empty route of the kind `kind`, as route names it: from-host, to-internet,
+// to-host or to-docker. [Route.Set] sets its fields.
+func NewRoute(kind string) (Route, error) {
 	switch kind {
 	case commandKind(KindFromHost):
 		return Route{FromHost: &FromHost{}}, nil
@@ -617,30 +591,4 @@ func commandKinds() []string {
 	}
 
 	return kinds
-}
-
-// parseFlags parses `args` as flags, each --name VALUE or --name=VALUE, into names and values.
-func parseFlags(args []string) ([][2]string, error) {
-	var values [][2]string
-
-	for i := 0; i < len(args); i++ {
-		name, ok := strings.CutPrefix(args[i], "--")
-		if !ok || name == "" {
-			return nil, fmt.Errorf("%q isn't a flag: give each field as --name VALUE", args[i])
-		}
-
-		if name, value, ok := strings.Cut(name, "="); ok {
-			values = append(values, [2]string{name, value})
-			continue
-		}
-
-		if i+1 == len(args) {
-			return nil, fmt.Errorf("--%s needs a value", name)
-		}
-
-		values = append(values, [2]string{name, args[i+1]})
-		i++
-	}
-
-	return values, nil
 }
