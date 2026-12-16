@@ -3,6 +3,7 @@
 package client
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -79,7 +80,7 @@ func startCommand(conn *net.UnixConn, command []string) error {
 		return err
 	}
 
-	if started.Error == "" {
+	if started.Started {
 		return nil
 	}
 
@@ -88,7 +89,7 @@ func startCommand(conn *net.UnixConn, command []string) error {
 		code = *started.ExitCode
 	}
 
-	return &StartError{Code: code, Message: started.Error}
+	return &StartError{Code: code, Message: cmp.Or(started.Error, "the command didn't start")}
 }
 
 // forwardSignals passes the signals exec passes on to the command over `conn` until the returned

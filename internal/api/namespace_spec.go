@@ -109,7 +109,7 @@ func (s NamespaceSpec) Validate() error {
 		}
 
 		for j, other := range s.Routes[:i] {
-			if other.FromHost != nil && other.Clashes(route) {
+			if other.Clashes(route) {
 				errs = append(errs, fmt.Errorf(
 					"routes %d, %s, and %d, %s, listen on the same host port: give one",
 					j, other, i, route,
@@ -197,7 +197,9 @@ func (s NamespaceSpec) WithoutDuplicates() NamespaceSpec {
 // mergeRoute merges `route` into the spec's route of the same key, as [Route.Key] has it, and
 // reports whether it had one.
 func (s *NamespaceSpec) mergeRoute(route Route) bool {
-	i := slices.IndexFunc(s.Routes, func(r Route) bool { return r.Key() == route.Key() })
+	key := route.Key()
+
+	i := slices.IndexFunc(s.Routes, func(r Route) bool { return r.Key() == key })
 	if i < 0 {
 		return false
 	}
@@ -213,7 +215,7 @@ func (s NamespaceSpec) HasRoute(kind string) bool {
 }
 
 // AddRoute adds `route`. A route of the same key takes its settings, as [Route.Key] has it.
-// Otherwise it replaces the route it would clash with, an inbound route on the same host port and
+// Otherwise it replaces the route it would clash with, a from_host route on the same host port and
 // address, or it's added.
 func (s *NamespaceSpec) AddRoute(route Route) {
 	if s.mergeRoute(route) {

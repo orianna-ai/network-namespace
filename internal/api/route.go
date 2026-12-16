@@ -369,14 +369,9 @@ func (r Route) validate() error {
 	}
 }
 
-// Clashes reports whether `r` and `other` can't both be routes: two inbound routes listening on
-// the same host port and address, or two routes to Docker. An inbound route with host port 0
-// clashes with none.
+// Clashes reports whether `r` and `other` are two from_host routes listening on the same host port
+// and address, which can't both be routes. One with host port 0 clashes with none.
 func (r Route) Clashes(other Route) bool {
-	if r.ToDocker != nil && other.ToDocker != nil {
-		return true
-	}
-
 	if r.FromHost == nil || other.FromHost == nil || r.FromHost.ExternalPort == 0 ||
 		r.FromHost.ExternalPort != other.FromHost.ExternalPort {
 		return false
