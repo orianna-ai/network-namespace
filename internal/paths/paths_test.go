@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// TestCheckSockets checks that socket paths are too long only when the namespaces' folder makes
-// them so, as every name hashes to the same length.
-func TestCheckSockets(t *testing.T) {
+// TestCheckSocketLengths checks that socket paths are too long only when the namespaces' folder
+// makes them so, as every name hashes to the same length.
+func TestCheckSocketLengths(t *testing.T) {
 	tests := []struct {
 		name, root string
 		ok         bool
@@ -17,21 +17,21 @@ func TestCheckSockets(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		err := New(test.root, "web").CheckSockets()
+		err := Namespace(test.root, "web").CheckSocketLengths()
 		if (err == nil) != test.ok {
 			t.Errorf("%s: %v, want ok %v", test.name, err, test.ok)
 		}
 	}
 }
 
-// TestNew checks that names that differ get files of their own, even when one name extends the
-// other.
-func TestNew(t *testing.T) {
+// TestNamespace checks that names that differ get files of their own, even when one name extends
+// the other.
+func TestNamespace(t *testing.T) {
 	seen := map[string]bool{}
 
 	for _, name := range []string{"x", "x.exec"} {
-		n := New("/d", name)
-		for _, path := range []string{n.Socket, n.ExecSocket, n.Log, n.Lock, n.NameFile} {
+		f := Namespace("/d", name)
+		for _, path := range []string{f.APISocket, f.ExecSocket, f.Log, f.Lock, f.NameFile} {
 			if seen[path] {
 				t.Errorf("%s is used twice", path)
 			}

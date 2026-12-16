@@ -386,7 +386,7 @@ func (d *Daemon) lockExternalIP(route *api.ToDocker) (*flock.Flock, error) {
 		return nil, nil
 	}
 
-	path := paths.IPLock(d.dir, route.ExternalIP)
+	path := paths.DockerIPLock(d.dir, route.ExternalIP)
 	if d.ipLock != nil && d.ipLock.Path() == path {
 		return d.ipLock, nil
 	}
