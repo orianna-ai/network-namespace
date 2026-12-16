@@ -146,7 +146,7 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 				"%s didn't answer within %s; see %s",
 				c.name,
 				Timeout,
-				paths.Log(c.root, c.name),
+				paths.LogFile(c.root, c.name),
 			)
 		}
 

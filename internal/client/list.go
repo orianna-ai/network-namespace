@@ -40,7 +40,7 @@ func (l Listed) MarshalJSON() ([]byte, error) {
 // List lists the namespaces running in `root`, by name, and removes the sockets of ones that
 // aren't. A namespace that can't be read is listed with the error.
 func List(ctx context.Context, root string) ([]Listed, error) {
-	entries, err := os.ReadDir(paths.Namespaces(root))
+	entries, err := os.ReadDir(paths.NamespacesDir(root))
 	if errors.Is(err, os.ErrNotExist) {
 		return []Listed{}, nil
 	}
