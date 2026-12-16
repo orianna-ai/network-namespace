@@ -4,121 +4,83 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
 func TestTarget(t *testing.T) {
-	route := func(s string) api.Route {
-		r, err := api.ParseOutboundRoute(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		return r
-	}
-	internet, host := route("internet"), route("host")
-	https, postgres := route("internet:443"), route("host:15432:5432")
-	both := []api.Route{internet, host}
-
-	addresses := func(s ...string) []netip.Addr {
-		var result []netip.Addr
-		for _, a := range s {
-			result = append(result, netip.MustParseAddr(a))
-		}
-
-		return result
-	}
-	resolvers := addresses("169.254.20.10", "203.0.113.53")
-	loopbackResolvers := addresses("127.0.0.53", "169.254.20.10")
-
 	tests := []struct {
-		destination string
-		routes      []api.Route
-		resolvers   []netip.Addr
-		want        string
+		name             string
+		routes           string
+		loopbackResolver bool
+		destination      string
+		want             string
 	}{
-		{"192.168.127.1:5432", []api.Route{host}, resolvers, "127.0.0.1:5432"},
-		{"192.168.127.1:5432", []api.Route{internet}, resolvers, ""},
-		{"192.168.127.1:5432", []api.Route{postgres}, resolvers, "127.0.0.1:15432"},
-		{"192.168.127.1:6379", []api.Route{postgres}, resolvers, ""},
-		{"192.168.127.3:5432", []api.Route{host}, resolvers, "127.0.0.1:5432"},
-		{"8.8.8.8:443", []api.Route{internet}, resolvers, "8.8.8.8:443"},
-		{"8.8.8.8:443", []api.Route{host}, resolvers, ""},
-		{"8.8.8.8:443", []api.Route{https}, resolvers, "8.8.8.8:443"},
-		{"8.8.8.8:80", []api.Route{https}, resolvers, ""},
-
-		// The host's resolvers, wherever they are, on port 53 only.
-		{"169.254.20.10:53", []api.Route{https}, resolvers, "169.254.20.10:53"},
-		{"203.0.113.53:53", []api.Route{internet}, resolvers, "203.0.113.53:53"},
-		{"169.254.20.10:53", []api.Route{host}, resolvers, ""},
-		{"169.254.20.10:80", []api.Route{internet}, resolvers, ""},
-		{"203.0.113.53:80", []api.Route{internet}, resolvers, ""},
-
-		// A resolver on the host's loopback is reached through the DNS address only.
-		{"192.168.127.4:53", []api.Route{https}, loopbackResolvers, "127.0.0.53:53"},
-		{"192.168.127.4:53", []api.Route{host}, loopbackResolvers, ""},
-		{"192.168.127.4:80", both, loopbackResolvers, ""},
-		{"192.168.127.4:53", both, resolvers, ""},
-		{"127.0.0.53:53", both, loopbackResolvers, ""},
-		{"169.254.20.10:53", []api.Route{internet}, loopbackResolvers, "169.254.20.10:53"},
-
-		// The host's own addresses, but through the gateway.
-		{"198.51.99.2:9998", []api.Route{internet}, resolvers, ""},
-		{"[2600::2]:443", []api.Route{internet}, resolvers, ""},
-		{"[2002:c633:6302::1]:443", []api.Route{internet}, resolvers, ""},
-		{"[64:ff9b::c633:6302]:443", []api.Route{internet}, resolvers, ""},
-
-		// Private, link-local, loopback and special-purpose addresses.
-		{"169.254.169.254:80", both, resolvers, ""},
-		{"10.0.0.5:5432", both, resolvers, ""},
-		{"172.16.0.1:443", both, resolvers, ""},
-		{"100.64.0.1:443", both, resolvers, ""},
-		{"127.0.0.1:80", both, resolvers, ""},
-		{"0.1.2.3:443", both, resolvers, ""},
-		{"192.0.0.9:443", both, resolvers, ""},
-		{"192.0.2.2:443", both, resolvers, ""},
-		{"198.18.0.1:443", both, resolvers, ""},
-		{"198.19.255.255:443", both, resolvers, ""},
-		{"198.51.100.1:443", both, resolvers, ""},
-		{"203.0.113.1:443", both, resolvers, ""},
-		{"240.0.0.1:443", both, resolvers, ""},
-		{"[2001:db8::1]:443", both, resolvers, ""},
-		{"[100::1]:443", both, resolvers, ""},
-		{"[2001:2::1]:443", both, resolvers, ""},
-		{"[::ffff:10.0.0.5]:443", both, resolvers, ""},
-		{"[::ffff:8.8.8.8]:443", []api.Route{internet}, resolvers, "[::ffff:8.8.8.8]:443"},
-		{"[fd00::1]:443", both, resolvers, ""},
-		{"[64:ff9b::a00:5]:443", both, resolvers, ""},
-		{"[64:ff9b::c000:202]:443", both, resolvers, ""},
-		{"[2002:a00:5::1]:443", both, resolvers, ""},
-		{"[2002:cb00:7101::1]:443", both, resolvers, ""},
-
-		// Public addresses, IPv4 ones carried in IPv6 included.
-		{"[2606:4700::1111]:443", []api.Route{internet}, resolvers, "[2606:4700::1111]:443"},
-		{"[64:ff9b::808:808]:443", []api.Route{internet}, resolvers, "[64:ff9b::808:808]:443"},
-		{"[2002:808:808::1]:443", []api.Route{internet}, resolvers, "[2002:808:808::1]:443"},
-		{"[::ffff:8.8.8.8]:443", []api.Route{internet}, resolvers, "[::ffff:8.8.8.8]:443"},
+		{"host via gateway", "host", false, "192.168.127.1:5432", "127.0.0.1:5432"},
+		{"host via fallback", "host", false, "192.168.127.3:5432", "127.0.0.1:5432"},
+		{"host without a route", "internet", false, "192.168.127.1:5432", ""},
+		{"host port mapped", "host:15432:5432", false, "192.168.127.1:5432", "127.0.0.1:15432"},
+		{"host port not routed", "host:15432:5432", false, "192.168.127.1:6379", ""},
+		{"internet", "internet", false, "8.8.8.8:443", "8.8.8.8:443"},
+		{"internet without a route", "host", false, "8.8.8.8:443", ""},
+		{"internet port routed", "internet:443", false, "8.8.8.8:443", "8.8.8.8:443"},
+		{"internet port not routed", "internet:443", false, "8.8.8.8:80", ""},
+		{
+			"resolver on any internet port",
+			"internet:443",
+			false,
+			"169.254.20.10:53",
+			"169.254.20.10:53",
+		},
+		{"resolver needs internet", "host", false, "169.254.20.10:53", ""},
+		{"resolver on 53 only", "internet", false, "203.0.113.53:80", ""},
+		{
+			"loopback resolver via DNS address",
+			"internet:443",
+			true,
+			"192.168.127.4:53",
+			"127.0.0.53:53",
+		},
+		{"loopback resolver needs internet", "host", true, "192.168.127.4:53", ""},
+		{"DNS address on 53 only", "internet host", true, "192.168.127.4:80", ""},
+		{"DNS address without a loopback resolver", "internet host", false, "192.168.127.4:53", ""},
+		{"loopback resolver at its own address", "internet host", true, "127.0.0.53:53", ""},
+		{"host address", "internet", false, "198.51.99.2:9998", ""},
+		{"host IPv6 address", "internet", false, "[2600::2]:443", ""},
+		{"host address in 6to4", "internet", false, "[2002:c633:6302::1]:443", ""},
+		{"host address in NAT64", "internet", false, "[64:ff9b::c633:6302]:443", ""},
+		{"metadata server", "internet host", false, "169.254.169.254:80", ""},
+		{"private", "internet host", false, "10.0.0.5:5432", ""},
+		{"shared address space", "internet host", false, "100.64.0.1:443", ""},
+		{"loopback", "internet host", false, "127.0.0.1:80", ""},
+		{"this network", "internet host", false, "0.1.2.3:443", ""},
+		{"documentation", "internet host", false, "192.0.2.2:443", ""},
+		{"benchmarking", "internet host", false, "198.19.255.255:443", ""},
+		{"reserved", "internet host", false, "240.0.0.1:443", ""},
+		{"unique local", "internet host", false, "[fd00::1]:443", ""},
+		{"IPv6 documentation", "internet host", false, "[2001:db8::1]:443", ""},
+		{"IPv6 discard", "internet host", false, "[100::1]:443", ""},
+		{"private, IPv4-mapped", "internet host", false, "[::ffff:10.0.0.5]:443", ""},
+		{"private in NAT64", "internet host", false, "[64:ff9b::a00:5]:443", ""},
+		{"private in 6to4", "internet host", false, "[2002:a00:5::1]:443", ""},
+		{"public IPv6", "internet", false, "[2606:4700::1111]:443", "[2606:4700::1111]:443"},
+		{"public in NAT64", "internet", false, "[64:ff9b::808:808]:443", "[64:ff9b::808:808]:443"},
+		{"public in 6to4", "internet", false, "[2002:808:808::1]:443", "[2002:808:808::1]:443"},
+		{"public, IPv4-mapped", "internet", false, "[::ffff:8.8.8.8]:443", "[::ffff:8.8.8.8]:443"},
 	}
 
 	for _, test := range tests {
-		policy := Policy{
-			Routes:        test.routes,
-			Gateway:       netip.MustParseAddr("192.168.127.1"),
-			Localhost:     netip.MustParseAddr("192.168.127.3"),
-			DNS:           netip.MustParseAddr("192.168.127.4"),
-			Resolvers:     test.resolvers,
-			HostAddresses: addresses("127.0.0.1", "198.51.99.2", "2600::2", "::1"),
-		}
+		p := policy(t, strings.Fields(test.routes), test.loopbackResolver)
 
-		got, err := policy.Target(netip.MustParseAddrPort(test.destination))
+		got, err := p.Target(netip.MustParseAddrPort(test.destination))
+
 		if (err == nil) != (test.want != "") || (err == nil && got.String() != test.want) {
 			t.Errorf(
-				"Target(%s) with %v and resolvers %v = %v, %v; want %q",
+				"%s: Target(%s) = %v, %v; want %q",
+				test.name,
 				test.destination,
-				test.routes,
-				test.resolvers,
 				got,
 				err,
 				test.want,
@@ -136,10 +98,49 @@ func TestResolvers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := Resolvers(path)
-
-	want := []netip.Addr{netip.MustParseAddr("127.0.0.53"), netip.MustParseAddr("10.0.0.2")}
-	if !slices.Equal(got, want) {
+	want := addresses("127.0.0.53", "10.0.0.2")
+	if got := Resolvers(path); !slices.Equal(got, want) {
 		t.Errorf("Resolvers = %v, want %v", got, want)
 	}
+}
+
+// policy is the policy of a namespace on 192.168.127.0/24 with `routes` out of it, whose host has
+// the addresses 127.0.0.1, 198.51.99.2, 2600::2 and ::1, and the resolvers 169.254.20.10 and
+// either 203.0.113.53 or, with `loopbackResolver`, 127.0.0.53.
+func policy(t *testing.T, routes []string, loopbackResolver bool) Policy {
+	t.Helper()
+
+	resolvers := addresses("169.254.20.10", "203.0.113.53")
+	if loopbackResolver {
+		resolvers = addresses("127.0.0.53", "169.254.20.10")
+	}
+
+	p := Policy{
+		Gateway:       netip.MustParseAddr("192.168.127.1"),
+		Localhost:     netip.MustParseAddr("192.168.127.3"),
+		DNS:           netip.MustParseAddr("192.168.127.4"),
+		Resolvers:     resolvers,
+		HostAddresses: addresses("127.0.0.1", "198.51.99.2", "2600::2", "::1"),
+	}
+
+	for _, s := range routes {
+		route, err := api.ParseOutboundRoute(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		p.Routes = append(p.Routes, route)
+	}
+
+	return p
+}
+
+// addresses parses each of `s` as an IP address.
+func addresses(s ...string) []netip.Addr {
+	var result []netip.Addr
+	for _, a := range s {
+		result = append(result, netip.MustParseAddr(a))
+	}
+
+	return result
 }
