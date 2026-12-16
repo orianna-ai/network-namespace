@@ -40,10 +40,12 @@ Routes:
       EXTERNAL_PORT 0 takes a free port, which status.routes shows.
   --outbound internet[:EXTERNAL_PORT]
       Reach public addresses, on every port or only EXTERNAL_PORT, and the host's DNS resolvers.
+      The host's own addresses aren't public.
   --outbound host[:[EXTERNAL_PORT:]INTERNAL_PORT]
-      Reach the host's localhost, on every port or only one. 127.0.0.1:INTERNAL_PORT inside
-      reaches the host's EXTERNAL_PORT (the same port by default), unless a command inside
-      listens on it. status.gateway reaches the host too.
+      Reach the host's localhost, on every port or only one. TCP to 127.0.0.1:INTERNAL_PORT
+      inside reaches the host's EXTERNAL_PORT (the same port by default), unless a command
+      inside listens on it. TCP and UDP to status.gateway reach the host too, as do other
+      namespaces' inbound ports and Docker's published ports.
   --outbound docker:EXTERNAL_IP
       Use the host's Docker daemon, at DOCKER_HOST inside. Containers publish their ports on
       EXTERNAL_IP on the host, and those ports reach localhost inside.
