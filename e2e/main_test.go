@@ -93,8 +93,8 @@ func newCLI(t *testing.T) cli {
 }
 
 // dir is where the binary keeps namespaces.
-func (c cli) dir() paths.Root {
-	return paths.Root(filepath.Join(c.home, ".network-namespace"))
+func (c cli) dir() paths.RootDir {
+	return paths.RootDir(filepath.Join(c.home, ".network-namespace"))
 }
 
 // with is `c` reporting to `t`, such as a subtest's.

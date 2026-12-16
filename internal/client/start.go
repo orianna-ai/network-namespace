@@ -35,7 +35,7 @@ const startTimeout = 30 * time.Second
 // it, so when another create is starting it, this one waits, then adds `spec`'s routes to it.
 func Create(
 	ctx context.Context,
-	root paths.Root,
+	root paths.RootDir,
 	name string,
 	spec api.NamespaceSpec,
 ) (api.Namespace, error) {
@@ -65,7 +65,7 @@ func Create(
 // logged.
 func start(
 	ctx context.Context,
-	root paths.Root,
+	root paths.RootDir,
 	name string,
 	spec api.NamespaceSpec,
 ) (api.Namespace, error) {

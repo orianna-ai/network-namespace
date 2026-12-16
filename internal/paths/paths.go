@@ -1,4 +1,4 @@
-// Package paths says where namespaces keep their files, as typed folders: a [Root] holds a
+// Package paths says where namespaces keep their files, as typed folders: a [RootDir] holds a
 // [NamespaceDir] for each namespace and an [IPDir] for each IP a namespace's Docker containers
 // publish on.
 package paths
@@ -8,20 +8,22 @@ import (
 	"path/filepath"
 )
 
-// Root is the folder that holds every namespace's folder and every IP's folder, which create, the
-// daemon and the client agree on.
-type Root string
+// RootDir is the folder that holds every namespace's folder and every IP's folder, which create,
+// the daemon and the client agree on.
+type RootDir string
 
 // Namespaces is the folder that holds every namespace's folder, which list reads.
-func (r Root) Namespaces() string { return filepath.Join(string(r), "namespace") }
+func (r RootDir) Namespaces() string { return filepath.Join(string(r), "namespace") }
 
 // Namespace is the folder of the namespace `name`.
-func (r Root) Namespace(name string) NamespaceDir {
+func (r RootDir) Namespace(name string) NamespaceDir {
 	return NamespaceDir(filepath.Join(r.Namespaces(), name))
 }
 
 // IP is the folder of `ip`, an address a namespace's Docker containers publish ports on.
-func (r Root) IP(ip netip.Addr) IPDir { return IPDir(filepath.Join(string(r), "ip", ip.String())) }
+func (r RootDir) IP(ip netip.Addr) IPDir {
+	return IPDir(filepath.Join(string(r), "ip", ip.String()))
+}
 
 // NamespaceDir is a namespace's folder, which holds its sockets, log and lock.
 type NamespaceDir string

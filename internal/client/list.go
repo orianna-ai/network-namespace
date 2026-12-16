@@ -41,7 +41,7 @@ func (l ListEntry) MarshalJSON() ([]byte, error) {
 
 // List lists the namespaces running in `root`, by name, and removes the sockets of ones that
 // aren't. A namespace that can't be read is listed with the error.
-func List(ctx context.Context, root paths.Root) ([]ListEntry, error) {
+func List(ctx context.Context, root paths.RootDir) ([]ListEntry, error) {
 	entries, err := os.ReadDir(root.Namespaces())
 	if errors.Is(err, os.ErrNotExist) {
 		return []ListEntry{}, nil
@@ -94,7 +94,7 @@ func List(ctx context.Context, root paths.Root) ([]ListEntry, error) {
 
 // removeStale removes the sockets of a namespace that isn't running, unless create is
 // starting it.
-func removeStale(ctx context.Context, root paths.Root, name string) {
+func removeStale(ctx context.Context, root paths.RootDir, name string) {
 	dir := root.Namespace(name)
 
 	lock, err := namespaceLock(dir)

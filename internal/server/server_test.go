@@ -21,7 +21,7 @@ import (
 func TestSilentConnectionsClose(t *testing.T) {
 	requestTimeout = 100 * time.Millisecond
 
-	root := paths.Root(t.TempDir())
+	root := paths.RootDir(t.TempDir())
 
 	closeAPI, err := Serve(root, "web", nil)
 	if err != nil {
