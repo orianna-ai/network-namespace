@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -157,7 +158,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	d.outbound = tcpproxy.NewOutbound(ns)
 
 	d.spec = api.NamespaceSpec{Subnet: spec.Subnet, MTU: spec.MTU}
-	if err := d.Update(spec, false); err != nil {
+	if err := d.Replace(spec); err != nil {
 		d.Close()
 		return nil, err
 	}
@@ -190,38 +191,61 @@ func (d *Daemon) Get() api.Namespace {
 	}
 }
 
-// Update changes the namespace's routes to `spec`'s, or, if `add`, adds `spec`'s routes to its own
-// as [api.NamespaceSpec.AddRoute] does. `spec`'s other fields must be empty or what they are. If
-// the change fails partway, the namespace goes back to its spec as it was.
-func (d *Daemon) Update(spec api.NamespaceSpec, add bool) error {
+// Replace changes the namespace's routes to `spec`'s. `spec`'s other fields must be empty or what
+// they are. If the change fails partway, the namespace goes back to its spec as it was.
+func (d *Daemon) Replace(spec api.NamespaceSpec) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if d.closed {
-		return ErrClosed
-	}
-
-	if err := spec.Validate(); err != nil {
+	spec, err := d.checkUpdate(spec)
+	if err != nil {
 		return err
-	}
-
-	if err := d.fixed(spec); err != nil {
-		return err
-	}
-
-	spec.Subnet, spec.MTU = d.spec.Subnet, d.spec.MTU
-	spec = spec.WithDefaults()
-
-	if add {
-		routes := spec.Routes
-
-		spec.Routes = slices.Clone(d.spec.Routes)
-		for _, route := range routes {
-			d.addRoute(&spec, route)
-		}
 	}
 
 	return d.change(spec)
+}
+
+// Add adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does. `spec`'s other
+// fields must be empty or what they are. If the change fails partway, the namespace goes back to
+// its spec as it was.
+func (d *Daemon) Add(spec api.NamespaceSpec) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	spec, err := d.checkUpdate(spec)
+	if err != nil {
+		return err
+	}
+
+	routes := spec.Routes
+
+	spec.Routes = slices.Clone(d.spec.Routes)
+	for _, route := range routes {
+		d.addRoute(&spec, route)
+	}
+
+	return d.change(spec)
+}
+
+// checkUpdate checks `spec` as a change to the namespace, with mu held, and returns it with the
+// namespace's subnet and MTU and the defaults filled in. It refuses it once Close has begun, if
+// it's invalid, and if it changes the subnet or MTU.
+func (d *Daemon) checkUpdate(spec api.NamespaceSpec) (api.NamespaceSpec, error) {
+	if d.closed {
+		return api.NamespaceSpec{}, ErrClosed
+	}
+
+	if err := spec.Validate(); err != nil {
+		return api.NamespaceSpec{}, err
+	}
+
+	if err := d.checkImmutable(spec); err != nil {
+		return api.NamespaceSpec{}, err
+	}
+
+	spec.Subnet, spec.MTU = d.spec.Subnet, d.spec.MTU
+
+	return spec.WithDefaults(), nil
 }
 
 // ErrClosed is returned when the routes are changed once the namespace has begun to end.
@@ -435,8 +459,8 @@ func (d *Daemon) setIPLock(lock *flock.Flock) {
 	d.ipLock = lock
 }
 
-// fixed reports a change to a field update can't change.
-func (d *Daemon) fixed(spec api.NamespaceSpec) error {
+// checkImmutable reports a change to a field that can't change while the namespace runs.
+func (d *Daemon) checkImmutable(spec api.NamespaceSpec) error {
 	var changed []string
 
 	if spec.Subnet != "" && spec.Subnet != d.spec.Subnet {
@@ -472,7 +496,7 @@ func (d *Daemon) Exec(
 
 // env is a command's environment inside: `env`, naming the namespace, with DOCKER_HOST served
 // inside on `dockerPort` with a route to Docker, or moved from the host's loopback to the gateway
-// without, on port 2375 if it names none.
+// without, on Docker's port 2375 if it names none.
 func (d *Daemon) env(env []string, dockerPort uint16) []string {
 	env = setEnv(env, "NETWORK_NAMESPACE", d.name)
 
@@ -489,7 +513,8 @@ func (d *Daemon) env(env []string, dockerPort uint16) []string {
 		if u, err := url.Parse(dockerHost); err == nil && u.Scheme == "tcp" {
 			if ip, err := netip.ParseAddr(u.Hostname()); (err == nil && ip.IsLoopback()) ||
 				u.Hostname() == "localhost" {
-				u.Host = net.JoinHostPort(d.gateway.String(), cmp.Or(u.Port(), "2375"))
+				port := cmp.Or(u.Port(), strconv.Itoa(api.DefaultDockerInternalPort))
+				u.Host = net.JoinHostPort(d.gateway.String(), port)
 				env = setEnv(env, "DOCKER_HOST", u.String())
 			}
 		}
@@ -498,7 +523,8 @@ func (d *Daemon) env(env []string, dockerPort uint16) []string {
 	return env
 }
 
-func setEnv(env []string, key string, value string) []string {
+// setEnv is `env` with `key` set to `value`, in place of any value it had.
+func setEnv(env []string, key, value string) []string {
 	result := slices.DeleteFunc(
 		slices.Clone(env),
 		func(kv string) bool { return strings.HasPrefix(kv, key+"=") },
@@ -595,29 +621,32 @@ func (d *Daemon) listeningInside(port uint16) bool {
 
 	return slices.ContainsFunc(listeners, func(l sockdiag.Socket) bool {
 		return l.Port == port &&
-			(l.Address.IsUnspecified() || l.Address == netip.AddrFrom4([4]byte{127, 0, 0, 1}))
+			(l.Address.IsUnspecified() || l.Address == api.Localhost)
 	})
 }
 
-// listening lists the ports commands listen on inside, leaving out the namespace's own.
+// listening lists the ports commands inside listen on, which include the ports the namespace's
+// containers publish, as they're forwarded to localhost inside. The Docker API's own port isn't
+// one.
 func (d *Daemon) listening() []uint16 {
 	listeners, err := d.ns.Listeners()
 	if err != nil {
 		return []uint16{}
 	}
 
-	ours := map[uint16]bool{}
-	for _, r := range d.outbound.List() {
-		ours[r.Port] = true
-	}
-
 	d.mu.Lock()
-	if d.dockerRoute.InternalPort != 0 {
-		ours[d.dockerRoute.InternalPort] = true
-	}
+	dockerPort := d.dockerRoute.InternalPort
 	d.mu.Unlock()
 
-	listeners = slices.DeleteFunc(listeners, func(l sockdiag.Socket) bool { return ours[l.Port] })
+	return listeningPorts(listeners, dockerPort)
+}
+
+// listeningPorts are the ports of `listeners`, but for `dockerPort`, the Docker API's.
+func listeningPorts(listeners []sockdiag.Socket, dockerPort uint16) []uint16 {
+	listeners = slices.DeleteFunc(
+		slices.Clone(listeners),
+		func(l sockdiag.Socket) bool { return dockerPort != 0 && l.Port == dockerPort },
+	)
 
 	ports := sockdiag.Ports(listeners)
 	if ports == nil {
@@ -640,6 +669,7 @@ func loopbackResolvers(resolvers []netip.Addr) []netip.Addr {
 	})
 }
 
+// onOff writes `on` as "on" or "off", for the log.
 func onOff(on bool) string {
 	if on {
 		return "on"

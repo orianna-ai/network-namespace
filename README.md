@@ -176,7 +176,8 @@ ignoring `status`. Names are case-sensitive, and an unknown or repeated name is 
 
 Each route sets exactly one kind. `status.routes` are the routes as they run, with the host ports
 inbound routes listen on, `status.dir` the namespace's folder, which holds its log, and
-`status.listening_ports` the ports commands inside listen on.
+`status.listening_ports` the ports listening on localhost inside: those commands inside listen on,
+and those the namespace's containers publish.
 
 `subnet` is a private IPv4 subnet, from /8 to /29, inside `10.0.0.0/8`, `172.16.0.0/12`,
 `192.168.0.0/16` or `100.64.0.0/10`, with no host bits set, as `10.8.0.0/24`. `mtu` is from 68
@@ -231,10 +232,16 @@ host's `localhost`, and bypass the proxy's rules.
 ## How it works
 
 `create` starts a daemon in the background, which runs until `delete`. The daemon starts a helper
-as pid 1 of new user, mount, network, pid, IPC and UTS namespaces. The user namespace maps only the
-caller's uid, so this needs no privileges, setuid helpers or subordinate ids. The helper brings up
-loopback and a TAP device, mounts a `/proc` of the namespace's own pids, and starts commands without
-any capabilities. When the daemon ends, the helper and every process in the namespace end with it.
+in new user, network, IPC and UTS namespaces. The user namespace maps only the caller's uid, so this
+needs no privileges, setuid helpers or subordinate ids. The helper brings up loopback and a TAP
+device, and starts commands without any capabilities. It's their subreaper, so every process started
+inside stays its descendant, also one that daemonizes or starts a session of its own. When the
+daemon ends, or is killed, the helper kills each of them, and exits. Only a SIGKILL of the helper
+itself can leave them running.
+
+Commands share the host's pids, so `$$`, `/proc`, `ps`, `pkill` and `lsof` work inside as they do
+outside. A pid namespace would need a `/proc` of its own, which hosts that cover part of theirs,
+as Kubernetes pods do, don't let an unprivileged namespace mount.
 
 - **Outbound.** gVisor's TCP/IP stack serves the TAP device in the daemon. It terminates each TCP
   connection and UDP flow a command opens, checks it against the routes, and carries it on over an
@@ -249,10 +256,11 @@ any capabilities. When the daemon ends, the helper and every process in the name
 - **Exec** passes the caller's stdin, stdout and stderr to the helper, which starts the command on
   them and passes back its exit status.
 
-Only the network and pids are private. Commands inside see the host's filesystem, except `/proc`,
-as the same user, so Unix sockets and other filesystem IPC aren't isolated. They reach the host's
+Only the network is private. Commands inside see the host's filesystem and processes, as the same
+user, so Unix sockets and other filesystem IPC aren't isolated. They reach the host's
 Docker socket if the user is in the docker group, the systemd user bus, ssh-agent, and this tool's
-own API sockets, so they can run `network-namespace` too, and create namespaces of their own.
+own API sockets, so they can run `network-namespace` too, and create namespaces of their own. They
+can also signal the user's other processes.
 
 A multithreaded Go process can't enter a user namespace, so the helper opens sockets inside on the
 daemon's behalf and passes them back over a Unix socket.

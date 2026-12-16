@@ -20,7 +20,10 @@ import (
 
 // Network is the network inside a namespace, which the proxies dial and listen in.
 type Network interface {
+	// Dial connects to `port` on localhost inside.
 	Dial(port uint16) (net.Conn, error)
+
+	// Listen listens on the TCP `address` inside.
 	Listen(address string) (net.Listener, error)
 }
 

@@ -152,6 +152,7 @@ func decode(data, control []byte, flags int, message any) ([]*os.File, error) {
 	return files, nil
 }
 
+// parseRights returns the files a received control message carried.
 func parseRights(control []byte) ([]*os.File, error) {
 	if len(control) == 0 {
 		return nil, nil

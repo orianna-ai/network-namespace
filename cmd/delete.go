@@ -10,6 +10,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
+// deleteCmd is the delete command.
 var deleteCmd = &cobra.Command{
 	Use:   "delete NAME...",
 	Short: "Delete network namespaces, and end everything in them",

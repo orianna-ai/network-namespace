@@ -41,15 +41,15 @@ type Client struct {
 	// name names the namespace.
 	name string
 
-	// http calls the namespace's API socket.
-	http *http.Client
+	// httpClient calls the namespace's API socket.
+	httpClient *http.Client
 }
 
 // New returns a client for the namespace `name` in `root`.
 func New(root, name string) *Client {
 	socket := paths.APISocket(root, name)
 
-	return &Client{root: root, name: name, http: &http.Client{
+	return &Client{root: root, name: name, httpClient: &http.Client{
 		Timeout: Timeout,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -130,6 +130,7 @@ type StartError struct {
 	Message string
 }
 
+// Error says why the command didn't start.
 func (e *StartError) Error() string { return e.Message }
 
 // Exec runs `command` in the namespace on the caller's stdin, stdout and stderr, passes on the
@@ -238,7 +239,7 @@ func (c *Client) call(method, path string, body, result any) error {
 		return err
 	}
 
-	response, err := c.http.Do(request)
+	response, err := c.httpClient.Do(request)
 	if err != nil {
 		if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 			return fmt.Errorf(

@@ -15,8 +15,11 @@ import (
 
 // The sizes of the kernel's inet_diag_req_v2 and inet_diag_msg, which x/sys doesn't define.
 const (
+	// sizeofInetDiagReqV2 is the size of an inet_diag_req_v2.
 	sizeofInetDiagReqV2 = 56
-	sizeofInetDiagMsg   = 72
+
+	// sizeofInetDiagMsg is the size of an inet_diag_msg.
+	sizeofInetDiagMsg = 72
 )
 
 // Socket is a listening TCP socket.
@@ -136,14 +139,12 @@ func parse(msg []byte) (Socket, error) {
 
 // Ports returns the sorted, distinct ports of sockets.
 func Ports(sockets []Socket) []uint16 {
-	var ports []uint16
+	ports := make([]uint16, 0, len(sockets))
 	for _, socket := range sockets {
-		if !slices.Contains(ports, socket.Port) {
-			ports = append(ports, socket.Port)
-		}
+		ports = append(ports, socket.Port)
 	}
 
 	slices.Sort(ports)
 
-	return ports
+	return slices.Compact(ports)
 }

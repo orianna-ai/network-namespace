@@ -30,6 +30,9 @@ type Route struct {
 // host, and other namespaces through their gateways, reach it.
 const DefaultExternalIP = "127.0.0.1"
 
+// Localhost is 127.0.0.1, the address of the host's localhost and of the namespace's own.
+var Localhost = netip.MustParseAddr(DefaultExternalIP)
+
 // FromHost listens on a host port and carries each connection to a port inside.
 type FromHost struct {
 	// ExternalIP is the host address it listens on, DefaultExternalIP if empty. 0.0.0.0 or ::
@@ -43,6 +46,7 @@ type FromHost struct {
 	InternalPort uint16 `json:"internal_port"`
 }
 
+// validate reports what's wrong with the route, if anything.
 func (f FromHost) validate() error {
 	if f.InternalPort == 0 {
 		return errors.New("a route from the host needs its port inside")
@@ -76,6 +80,7 @@ type ToHost struct {
 	ExternalPort uint16 `json:"external_port,omitempty"`
 }
 
+// validate reports what's wrong with the route, if anything.
 func (t ToHost) validate() error {
 	if t.InternalPort == 0 && t.ExternalPort != 0 {
 		return errors.New("a route to a host port needs the port inside it maps to")
@@ -97,11 +102,10 @@ type ToDocker struct {
 	ExternalIP string `json:"external_ip"`
 }
 
+// validate reports what's wrong with the route, if anything.
 func (t ToDocker) validate() error {
-	localhost := netip.AddrFrom4([4]byte{127, 0, 0, 1})
-
 	ip, err := netip.ParseAddr(t.ExternalIP)
-	if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == localhost {
+	if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == Localhost {
 		return fmt.Errorf(
 			"docker external_ip %q isn't a loopback address other than 127.0.0.1, "+
 				"such as 127.0.0.2",
@@ -165,10 +169,17 @@ func notInDNSName(c rune) bool {
 
 // The kinds of route, by their field's name.
 const (
-	KindFromHost   = "from_host"
+	// KindFromHost is a route from a host port to a port inside.
+	KindFromHost = "from_host"
+
+	// KindToInternet is a route to public addresses.
 	KindToInternet = "to_internet"
-	KindToHost     = "to_host"
-	KindToDocker   = "to_docker"
+
+	// KindToHost is a route to the host's localhost.
+	KindToHost = "to_host"
+
+	// KindToDocker is a route to the host's Docker daemon.
+	KindToDocker = "to_docker"
 )
 
 // Kind is the name of the route's kind, or "" if it has none or several.
@@ -220,6 +231,8 @@ func (r Route) String() string {
 	return strings.Join(words, " ")
 }
 
+// validate reports what's wrong with the route, if anything: that it isn't of exactly one kind,
+// or what's wrong with its kind's fields.
 func (r Route) validate() error {
 	switch {
 	case r.Kind() == "":

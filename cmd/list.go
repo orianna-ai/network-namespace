@@ -8,6 +8,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/client"
 )
 
+// listCmd is the list command.
 var listCmd = &cobra.Command{
 	Use:   "list",
 	Short: "Print the network namespaces running as JSON",

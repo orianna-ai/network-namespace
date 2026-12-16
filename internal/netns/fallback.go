@@ -14,6 +14,7 @@ import (
 	"github.com/vishvananda/netlink/nl"
 	"golang.org/x/sys/unix"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
 
@@ -327,7 +328,7 @@ func (f *fallback) sync() error {
 	listening := map[uint16]bool{}
 
 	for _, l := range listeners {
-		if l.Address.IsUnspecified() || l.Address == netip.AddrFrom4([4]byte{127, 0, 0, 1}) {
+		if l.Address.IsUnspecified() || l.Address == api.Localhost {
 			listening[l.Port] = true
 		}
 	}
@@ -371,6 +372,7 @@ func (f *fallback) sync() error {
 	return nil
 }
 
+// element is `port` as an element of the set.
 func element(port uint16) nftables.SetElement {
 	return nftables.SetElement{Key: binary.BigEndian.AppendUint16(nil, port)}
 }

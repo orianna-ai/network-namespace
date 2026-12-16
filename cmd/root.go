@@ -15,16 +15,26 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-// namespacesDir is where namespaces serve their APIs and write their logs.
-var namespacesDir = func() string {
+// namespacesDir is where namespaces serve their APIs and write their logs, ~/.network-namespace,
+// which setNamespacesDir sets before any command runs.
+var namespacesDir string
+
+// setNamespacesDir sets namespacesDir from the user's home folder.
+func setNamespacesDir(*cobra.Command, []string) error {
 	home, err := os.UserHomeDir()
-	cobra.CheckErr(err)
+	if err != nil {
+		return err
+	}
 
-	return filepath.Join(home, ".network-namespace")
-}()
+	namespacesDir = filepath.Join(home, ".network-namespace")
 
+	return nil
+}
+
+// version is the version --version prints, which a release build sets.
 var version = "dev"
 
+// rootCmd is the network-namespace command, which the others are under.
 var rootCmd = &cobra.Command{
 	Use:   "network-namespace",
 	Short: "Run commands in network namespaces of their own, with routes in and out",
@@ -55,9 +65,10 @@ Exit status: exec exits with its command's status, or 128+N if signal N ended it
 doesn't start, exec exits 127 if it wasn't found and 126 if it couldn't be run. If exec itself
 fails, as when the namespace isn't running, it exits 125. The other commands exit 0, or 125 on an
 error.`,
-	SilenceErrors: true,
-	SilenceUsage:  true,
-	Version:       version,
+	SilenceErrors:     true,
+	SilenceUsage:      true,
+	Version:           version,
+	PersistentPreRunE: setNamespacesDir,
 }
 
 // exitError is the status exec exits with.
@@ -69,6 +80,7 @@ type exitError struct {
 	err error
 }
 
+// Error is the exit status, as an error message.
 func (e *exitError) Error() string {
 	return fmt.Sprintf("exit status %d", e.code)
 }

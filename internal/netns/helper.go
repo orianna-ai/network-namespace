@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
@@ -55,12 +56,13 @@ type helperConfig struct {
 // controlFD is the helper's end of the socket pair, passed as its first extra file.
 const controlFD = 3
 
-// RunHelper is the helper's main. It runs as pid 1 of new user, mount, network, pid, IPC and UTS
-// namespaces, with CAP_NET_ADMIN and CAP_SYS_ADMIN as ambient capabilities so that it can set up
-// the network and /proc without being root. It brings the network up and tells the daemon whether
-// it did, then serves the daemon: it runs commands without capabilities, and opens sockets inside
-// the namespace. When the daemon goes away, so does the helper, and with it every process in the
-// namespace. Commands inside don't inherit the socket the daemon talks to the helper over.
+// RunHelper is the helper's main. It runs in new user, network, IPC and UTS namespaces, with
+// CAP_NET_ADMIN as an ambient capability so that it can set up the network without being root, and
+// as the subreaper of every command it starts. It brings the network up and tells the daemon
+// whether it did, then serves the daemon: it runs commands without capabilities, and opens sockets
+// inside the namespace. When the daemon goes away or tells it to end, it kills every process
+// started inside, and exits. Commands inside don't inherit the socket the daemon talks to the
+// helper over.
 func RunHelper(arg string) int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)).With("process", "helper"))
 
@@ -74,8 +76,11 @@ func RunHelper(arg string) int {
 		return api.ExitFailure
 	}
 
-	if err := mountProc(); err != nil {
-		slog.Warn("mount the namespace's own /proc", "err", err)
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		slog.Error("become the commands' subreaper", "err", err)
+		_ = seqpacket.Send(controlFD, response{Error: "become a subreaper: " + err.Error()})
+
+		return 125
 	}
 
 	tap, err := setupNetwork(config)
@@ -167,6 +172,8 @@ func (h *helper) run() int {
 	for {
 		select {
 		case <-served:
+			h.end()
+
 			return 0
 		case e := <-h.execs:
 			pid, err := h.exec(e.request, e.files)
@@ -177,9 +184,41 @@ func (h *helper) run() int {
 				continue
 			}
 
+			h.end()
+
 			return api.SignalExit(sig.(syscall.Signal))
 		}
 	}
+}
+
+// endSweeps is how many times end looks for processes left inside before it gives up.
+const endSweeps = 100
+
+// end kills every process started inside, as the namespace ends, and reaps them. As their
+// subreaper, the helper is an ancestor of each, also of ones that daemonize or start their own
+// session. It looks again until none is left, in case one forked while it killed, and gives up
+// after endSweeps looks.
+func (h *helper) end() {
+	for range endSweeps {
+		processes, err := descendants("/proc", os.Getpid())
+		if err != nil {
+			slog.Error("list the processes inside", "err", err)
+		}
+
+		h.reap()
+
+		if len(processes) == 0 {
+			return
+		}
+
+		for _, p := range processes {
+			p.kill("/proc")
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	slog.Error("processes inside outlived the namespace", "sweeps", endSweeps)
 }
 
 // dropCapabilities empties the calling thread's ambient and inheritable capabilities, so that
@@ -245,8 +284,8 @@ func (h *helper) exec(r request, files []*os.File) (int, error) {
 	return pid, nil
 }
 
-// reap collects every exited child, as pid 1 must, and reports the exits of the commands it ran.
-// It holds mu while it reaps, so that signal can't send to a pid reaped since it looked.
+// reap collects every exited child, as a subreaper must, and reports the exits of the commands it
+// ran. It holds mu while it reaps, so that signal can't send to a pid reaped since it looked.
 func (h *helper) reap() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -276,6 +315,7 @@ func (h *helper) reap() {
 	}
 }
 
+// serve answers the daemon's requests until the daemon goes away, and returns why it stopped.
 func (h *helper) serve() error {
 	for {
 		var r request
@@ -302,6 +342,8 @@ func (h *helper) serve() error {
 	}
 }
 
+// handle carries out the request `r`, which passed `files`, and returns the files and response to
+// send back. Only an exec keeps the files passed.
 func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, error) {
 	if r.Op != opExec {
 		seqpacket.Close(files)
@@ -431,23 +473,6 @@ func (h *helper) setFallback(enable bool) error {
 	return nil
 }
 
-// mountProc mounts a /proc of the namespace's pid namespace over the host's, so that commands
-// inside see their own pids in it, and pkill, ps and a nested create work. Mounts first become
-// slaves of the host's, so the mount stays inside while mounts made on the host still appear. Some
-// hosts refuse the mount, as when their /proc is partly covered; commands then see the host's.
-func mountProc() error {
-	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_SLAVE, ""); err != nil {
-		return fmt.Errorf("make / a slave: %w", err)
-	}
-
-	err := unix.Mount("proc", "/proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "")
-	if err != nil {
-		return fmt.Errorf("mount /proc: %w", err)
-	}
-
-	return nil
-}
-
 // setupNetwork brings up loopback and a TAP device with a default route through the gateway, and
 // returns the TAP device for the daemon to serve.
 func setupNetwork(config helperConfig) (*os.File, error) {
@@ -496,6 +521,7 @@ func setupNetwork(config helperConfig) (*os.File, error) {
 	return tap, nil
 }
 
+// openTap creates the TAP device `name` and returns it open.
 func openTap(name string) (*os.File, error) {
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
