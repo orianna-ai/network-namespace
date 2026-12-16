@@ -3,9 +3,11 @@ package sockdiag
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 )
 
+// Sockets lists a listening socket, and not the sockets of connections to it.
 func TestSockets(t *testing.T) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -13,38 +15,29 @@ func TestSockets(t *testing.T) {
 	}
 	defer l.Close()
 
-	want := Socket{
-		Address: netip.MustParseAddr("127.0.0.1"),
-		Port:    uint16(l.Addr().(*net.TCPAddr).Port),
-	}
-
-	// A connection to it, which isn't listening, mustn't be listed.
 	conn, err := net.Dial("tcp", l.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
 
-	local := uint16(conn.LocalAddr().(*net.TCPAddr).Port)
-
 	sockets, err := Sockets()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	found := false
-
-	for _, socket := range sockets {
-		if socket == want {
-			found = true
-		}
-
-		if socket.Port == local {
-			t.Errorf("listed the connection's port %d", local)
-		}
+	listener := Socket{Address: netip.MustParseAddr("127.0.0.1"), Port: port(l.Addr())}
+	if !slices.Contains(sockets, listener) {
+		t.Errorf("Sockets() = %v, want %v in it", sockets, listener)
 	}
 
-	if !found {
-		t.Errorf("Sockets() = %v, want %v in it", sockets, want)
+	client := port(conn.LocalAddr())
+	if slices.ContainsFunc(sockets, func(s Socket) bool { return s.Port == client }) {
+		t.Errorf("Sockets() = %v, want the connection's port %d left out", sockets, client)
 	}
+}
+
+// port is the port of a TCP address.
+func port(addr net.Addr) uint16 {
+	return uint16(addr.(*net.TCPAddr).Port)
 }
