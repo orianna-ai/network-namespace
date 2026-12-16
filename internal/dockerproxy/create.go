@@ -343,7 +343,7 @@ func (p *Proxy) imagePorts(image string) []string {
 		slog.Warn("inspect image", "image", image, "err", err)
 	}
 
-	var ports []string
+	ports := make([]string, 0, len(inspect.Config.ExposedPorts))
 	for port := range inspect.Config.ExposedPorts {
 		ports = append(ports, port)
 	}

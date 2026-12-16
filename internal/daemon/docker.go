@@ -21,22 +21,20 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 		return nil
 	}
 
-	lock, err := d.lockExternalIP(route)
-	if err != nil {
-		return err
-	}
-
-	if d.docker != nil {
-		d.docker.Close()
-		d.docker, d.dockerRoute = nil, api.ToDocker{}
-	}
-
 	if route == nil {
+		d.closeDocker()
 		d.outbound.Close()
 		d.setIPLock(nil)
 
 		return nil
 	}
+
+	lock, err := d.lockExternalIP(route)
+	if err != nil {
+		return err
+	}
+
+	d.closeDocker()
 
 	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.InternalPort))
 	if err != nil {
@@ -61,15 +59,19 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	return nil
 }
 
+// closeDocker stops serving the Docker API inside, if it's served.
+func (d *Daemon) closeDocker() {
+	if d.docker != nil {
+		d.docker.Close()
+		d.docker, d.dockerRoute = nil, api.ToDocker{}
+	}
+}
+
 // lockExternalIP reserves `route`'s external IP for this namespace, unless it holds it already,
-// and returns the lock to hold while `route` is the route to Docker, or nil without one. Docker,
+// and returns the lock to hold while `route` is the route to Docker. Docker,
 // not the daemon, binds the ports containers publish on the external IP, so two namespaces sharing
 // one would never see a bind fail.
 func (d *Daemon) lockExternalIP(route *api.ToDocker) (*flock.Flock, error) {
-	if route == nil {
-		return nil, nil
-	}
-
 	path := paths.IPLock(d.root, route.ExternalIP)
 	if d.ipLock != nil && d.ipLock.Path() == path {
 		return d.ipLock, nil
