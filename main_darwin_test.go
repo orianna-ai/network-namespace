@@ -763,5 +763,12 @@ func (c cli) waitFor(url, want string) {
 		c.t.Logf("%s:\n%s", log, data)
 	}
 
+	pids, _ := exec.Command("pgrep", "-f", "http.server").Output()
+	for pid := range strings.FieldsSeq(string(pids)) {
+		sockets, _ := exec.Command("lsof", "-nP", "-a", "-p", pid, "-i").CombinedOutput()
+		stack, _ := exec.Command("sample", pid, "1").CombinedOutput()
+		c.t.Logf("process %s:\n%s\n%s", pid, sockets, stack)
+	}
+
 	c.t.Fatalf("GET %s = %q, %v; want %q\n%s\n%s", url, got, err, want, verbose, listening)
 }
