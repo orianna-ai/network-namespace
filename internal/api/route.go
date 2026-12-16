@@ -30,6 +30,9 @@ type Route struct {
 // host, and other namespaces through their gateways, reach it.
 const DefaultExternalIP = "127.0.0.1"
 
+// Localhost is 127.0.0.1, the address of the host's localhost and of the namespace's own.
+var Localhost = netip.MustParseAddr(DefaultExternalIP)
+
 // FromHost listens on a host port and carries each connection to a port inside.
 type FromHost struct {
 	// ExternalIP is the host address it listens on, DefaultExternalIP if empty. 0.0.0.0 or ::
@@ -98,10 +101,8 @@ type ToDocker struct {
 }
 
 func (t ToDocker) validate() error {
-	localhost := netip.AddrFrom4([4]byte{127, 0, 0, 1})
-
 	ip, err := netip.ParseAddr(t.ExternalIP)
-	if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == localhost {
+	if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == Localhost {
 		return fmt.Errorf(
 			"docker external_ip %q isn't a loopback address other than 127.0.0.1, "+
 				"such as 127.0.0.2",

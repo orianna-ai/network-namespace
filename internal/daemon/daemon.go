@@ -594,7 +594,7 @@ func (d *Daemon) listeningInside(port uint16) bool {
 
 	return slices.ContainsFunc(listeners, func(l sockdiag.Socket) bool {
 		return l.Port == port &&
-			(l.Address.IsUnspecified() || l.Address == netip.AddrFrom4([4]byte{127, 0, 0, 1}))
+			(l.Address.IsUnspecified() || l.Address == api.Localhost)
 	})
 }
 
