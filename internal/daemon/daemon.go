@@ -180,7 +180,7 @@ func (d *Daemon) Get() api.Namespace {
 		Name:          d.name,
 		NamespaceSpec: spec,
 		Status: &api.NamespaceStatus{
-			Pid:            d.ns.Pid(),
+			PID:            d.ns.PID(),
 			Address:        d.address.String(),
 			Gateway:        d.gateway.String(),
 			Routes:         routes,

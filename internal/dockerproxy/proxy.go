@@ -230,11 +230,11 @@ func (p *Proxy) rewriteCreate(r *http.Request) error {
 
 // binding is where a container port is published on the host.
 type binding struct {
-	// HostIp is the host address, every address if empty.
-	HostIp string
+	// HostIP is the host address, every address if empty.
+	HostIP string `json:"HostIp"`
 
 	// HostPort is the host port, or range of ports, a free one if empty.
-	HostPort string
+	HostPort string `json:"HostPort"`
 }
 
 // rewriteBody rewrites a container create request's body. It labels the container with the
@@ -451,23 +451,23 @@ func (p *Proxy) rewriteBindings(list []*binding) ([]*binding, error) {
 			continue
 		}
 
-		if b.HostIp != "" {
-			ip, err := netip.ParseAddr(b.HostIp)
+		if b.HostIP != "" {
+			ip, err := netip.ParseAddr(b.HostIP)
 			if err != nil {
-				return nil, fmt.Errorf("host address %q: %w", b.HostIp, err)
+				return nil, fmt.Errorf("host address %q: %w", b.HostIP, err)
 			}
 
 			ip = ip.Unmap()
 			if !ip.IsLoopback() && !ip.IsUnspecified() && ip != p.Address {
 				return nil, fmt.Errorf(
 					"can't publish on %s: publish on %s, a loopback address or every address",
-					b.HostIp,
+					b.HostIP,
 					p.Address,
 				)
 			}
 		}
 
-		b.HostIp = p.Address.String()
+		b.HostIP = p.Address.String()
 		if !seen[*b] {
 			seen[*b] = true
 
@@ -674,7 +674,7 @@ func (p *Proxy) forwardContainer(id string) {
 
 		for _, binding := range bindings {
 			n, err := strconv.ParseUint(binding.HostPort, 10, 16)
-			if err != nil || binding.HostIp != p.Address.String() {
+			if err != nil || binding.HostIP != p.Address.String() {
 				continue
 			}
 

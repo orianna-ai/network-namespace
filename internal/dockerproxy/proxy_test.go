@@ -590,18 +590,18 @@ var testContainers = map[string]fakeContainer{
 		Labels:  map[string]string{Label: "a"},
 		Running: true,
 		Ports: map[string][]binding{
-			"80/tcp": {{HostIp: "127.0.0.2", HostPort: "8080"}},
-			"53/udp": {{HostIp: "127.0.0.2", HostPort: "5353"}},
+			"80/tcp": {{HostIP: "127.0.0.2", HostPort: "8080"}},
+			"53/udp": {{HostIP: "127.0.0.2", HostPort: "5353"}},
 		},
 	},
 	"theirs": {
 		Labels:  map[string]string{Label: "b"},
 		Running: true,
-		Ports:   map[string][]binding{"80/tcp": {{HostIp: "127.0.0.2", HostPort: "8081"}}},
+		Ports:   map[string][]binding{"80/tcp": {{HostIP: "127.0.0.2", HostPort: "8081"}}},
 	},
 	"hosts": {
 		Running: true,
-		Ports:   map[string][]binding{"80/tcp": {{HostIp: "127.0.0.2", HostPort: "8082"}}},
+		Ports:   map[string][]binding{"80/tcp": {{HostIP: "127.0.0.2", HostPort: "8082"}}},
 	},
 }
 

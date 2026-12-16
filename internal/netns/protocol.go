@@ -26,8 +26,8 @@ type request struct {
 	// Dir is the command's working directory.
 	Dir string `json:"dir,omitempty"`
 
-	// Pid is the command whose process group to signal.
-	Pid int `json:"pid,omitempty"`
+	// PID is the command whose process group to signal.
+	PID int `json:"pid,omitempty"`
 
 	// Signal is the signal to send.
 	Signal int `json:"signal,omitempty"`
@@ -47,8 +47,8 @@ type response struct {
 	// Listeners are the listening sockets inside.
 	Listeners []listener `json:"listeners,omitempty"`
 
-	// Pid is the pid of the command the helper started.
-	Pid int `json:"pid,omitempty"`
+	// PID is the pid of the command the helper started.
+	PID int `json:"pid,omitempty"`
 }
 
 // listener is a listening TCP socket inside.

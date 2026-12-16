@@ -327,10 +327,10 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 
 		result := <-reply
 
-		return nil, response{Pid: result.pid}, result.err
+		return nil, response{PID: result.pid}, result.err
 
 	case opSignal:
-		return nil, response{}, h.signal(r.Pid, syscall.Signal(r.Signal))
+		return nil, response{}, h.signal(r.PID, syscall.Signal(r.Signal))
 
 	case opSocket:
 		file, err := openSocket(r.IPv6)

@@ -169,8 +169,8 @@ func (n *Namespace) waitReady() error {
 	return nil
 }
 
-// Pid is the helper's pid in the caller's pid namespace.
-func (n *Namespace) Pid() int {
+// PID is the helper's pid in the caller's pid namespace.
+func (n *Namespace) PID() int {
 	return n.helper.Process.Pid
 }
 
@@ -191,8 +191,8 @@ func (n *Namespace) Tap() (*os.File, error) {
 
 // Process is a command running inside the namespace.
 type Process struct {
-	// Pid is the command's pid inside the namespace.
-	Pid int
+	// PID is the command's pid inside the namespace.
+	PID int
 
 	// n is the namespace the command runs in.
 	n *Namespace
@@ -221,7 +221,7 @@ func (n *Namespace) Exec(command, env []string, dir string, stdio [3]*os.File) (
 		return nil, err
 	}
 
-	return &Process{Pid: result.Pid, n: n, status: status}, nil
+	return &Process{PID: result.PID, n: n, status: status}, nil
 }
 
 // Wait waits for the process to exit, and returns its exit code: 128 plus the signal if one ended
@@ -239,7 +239,7 @@ func (p *Process) Wait() int {
 
 // Signal sends `sig` to the process's process group.
 func (p *Process) Signal(sig syscall.Signal) error {
-	_, _, err := p.n.call(request{Op: opSignal, Pid: p.Pid, Signal: int(sig)})
+	_, _, err := p.n.call(request{Op: opSignal, PID: p.PID, Signal: int(sig)})
 	return err
 }
 
