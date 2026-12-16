@@ -208,6 +208,18 @@ func (t ToHost) validate() error {
 	return nil
 }
 
+const (
+	// DefaultDockerHost is the Docker daemon a route to Docker reaches if neither it nor
+	// DOCKER_HOST gives one.
+	DefaultDockerHost = "unix:///var/run/docker.sock"
+
+	// DefaultDockerInternalPort is where a route to Docker serves the API inside if it gives none.
+	DefaultDockerInternalPort = 2375
+
+	// dockerTCPPort is the port a DOCKER_HOST of tcp://HOST dials, as Docker has it.
+	dockerTCPPort = "2375"
+)
+
 // ToDocker serves a Docker daemon's API inside, at DOCKER_HOST. Containers publish their ports on
 // `external_ip` on the host, and those ports reach localhost inside.
 type ToDocker struct {
@@ -264,7 +276,7 @@ func ParseDockerHost(dockerHost string) (string, string, error) {
 	case u.Scheme == "unix" && u.Host == "" && u.Path != "":
 		return "unix", u.Path, nil
 	case u.Scheme == "tcp" && u.Hostname() != "" && (u.Path == "" || u.Path == "/"):
-		port, err := strconv.ParseUint(cmp.Or(u.Port(), "2375"), 10, 16)
+		port, err := strconv.ParseUint(cmp.Or(u.Port(), dockerTCPPort), 10, 16)
 		if err != nil || port == 0 {
 			return "", "", invalid
 		}
