@@ -53,11 +53,12 @@ type helperConfig struct {
 // controlFD is the helper's end of the socket pair, passed as its first extra file.
 const controlFD = 3
 
-// RunHelper is the helper's main. It runs as pid 1 of new user, network, pid, IPC and UTS
-// namespaces, with CAP_NET_ADMIN as an ambient capability so that it can set up the network
-// without being root. It brings the network up and tells the daemon whether it did, then serves
-// the daemon: it runs commands without the capability, and opens sockets inside the namespace.
-// When the daemon goes away, so does the helper, and with it every process in the namespace.
+// RunHelper is the helper's main. It runs as pid 1 of new user, mount, network, pid, IPC and UTS
+// namespaces, with CAP_NET_ADMIN and CAP_SYS_ADMIN as ambient capabilities so that it can set up
+// the network and /proc without being root. It brings the network up and tells the daemon whether
+// it did, then serves the daemon: it runs commands without capabilities, and opens sockets inside
+// the namespace. When the daemon goes away, so does the helper, and with it every process in the
+// namespace.
 func RunHelper(arg string) int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)).With("process", "helper"))
 
@@ -70,6 +71,10 @@ func RunHelper(arg string) int {
 		_ = seqpacket.Send(controlFD, response{Error: "read the helper's config: " + err.Error()})
 
 		return 125
+	}
+
+	if err := mountProc(); err != nil {
+		slog.Warn("mount the namespace's own /proc", "err", err)
 	}
 
 	tap, err := setupNetwork(config)
@@ -140,7 +145,7 @@ func (h *helper) run() int {
 	// Commands are forked from this thread, which drops the capabilities they mustn't inherit.
 	runtime.LockOSThread()
 
-	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
+	if err := dropCapabilities(); err != nil {
 		slog.Error("drop capabilities", "err", err)
 		return 125
 	}
@@ -173,6 +178,25 @@ func (h *helper) run() int {
 			return 128 + int(sig.(syscall.Signal))
 		}
 	}
+}
+
+// dropCapabilities empties the calling thread's ambient and inheritable capabilities, so that
+// commands it starts get none of the helper's, whether or not their files have capabilities.
+func dropCapabilities() error {
+	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
+		return err
+	}
+
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&header, &data[0]); err != nil {
+		return err
+	}
+
+	data[0].Inheritable, data[1].Inheritable = 0, 0
+
+	return unix.Capset(&header, &data[0])
 }
 
 // exec starts a command on the files it was passed: stdin, stdout, stderr and its exit socket.
@@ -399,6 +423,23 @@ func (h *helper) setFallback(enable bool) error {
 		h.fallback = nil
 
 		return err
+	}
+
+	return nil
+}
+
+// mountProc mounts a /proc of the namespace's pid namespace over the host's, so that commands
+// inside see their own pids in it, and pkill, ps and a nested create work. Mounts first become
+// slaves of the host's, so the mount stays inside while mounts made on the host still appear. Some
+// hosts refuse the mount, as when their /proc is partly covered; commands then see the host's.
+func mountProc() error {
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_SLAVE, ""); err != nil {
+		return fmt.Errorf("make / a slave: %w", err)
+	}
+
+	err := unix.Mount("proc", "/proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "")
+	if err != nil {
+		return fmt.Errorf("mount /proc: %w", err)
 	}
 
 	return nil

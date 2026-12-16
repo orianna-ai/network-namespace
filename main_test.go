@@ -355,6 +355,39 @@ func TestExecDoesNotInheritTheHelperSocket(t *testing.T) {
 	}
 }
 
+// TestOwnProc checks that /proc inside shows the namespace's own pids, so that a command's pid is
+// its pid in /proc, and that a command inside can create a namespace of its own.
+func TestOwnProc(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("proc")
+
+	script := `echo $$; exec cut -d" " -f1 /proc/self/stat`
+
+	out, code := c.run("exec", "proc", "--", "sh", "-c", script)
+	if lines := strings.Fields(out); code != 0 || len(lines) != 2 || lines[0] != lines[1] {
+		t.Errorf("exec: %d, %q; want the shell's pid twice", code, out)
+	}
+
+	out, code = c.run("exec", "proc", "--", c.bin, "create", "nested")
+	if code != 0 {
+		t.Errorf("create inside: %d, %q; want 0", code, out)
+	}
+
+	_ = c.command("delete", "nested").Run()
+}
+
+// TestExecHasNoCapabilities checks that commands inside have no capabilities, nor any they could
+// gain from a file's inheritable capabilities.
+func TestExecHasNoCapabilities(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("caps")
+
+	out, code := c.run("exec", "caps", "--", "grep", "^Cap[IPEA]", "/proc/self/status")
+	if code != 0 || strings.Count(out, "0000000000000000") != 4 {
+		t.Errorf("exec: %d, %q; want no capabilities", code, out)
+	}
+}
+
 // TestListAndDelete checks that list shows a running namespace, and delete ends the commands in it
 // and the namespace.
 func TestListAndDelete(t *testing.T) {
