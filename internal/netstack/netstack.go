@@ -112,16 +112,18 @@ func Start(tap *os.File, options Options) (*Stack, error) {
 // configure gives the stack its NIC on `endpoint`, with the gateway's addresses, accepting and
 // answering for every destination, and forwards the TCP connections and UDP flows it terminates.
 // The NIC's goroutine reads the TAP device from when it's created until the stack is destroyed,
-// so it's created disabled and enabled once the rest is set.
+// so it's created disabled and enabled once the rest is set. It's created first, as the endpoint's
+// goroutines start with it and only stop once it's attached to the stack, which Start then
+// destroys if a later step fails.
 func (s *Stack) configure(endpoint stack.LinkEndpoint) error {
-	sack := tcpip.TCPSACKEnabled(true)
-	if err := s.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil {
-		return fmt.Errorf("enable SACK: %s", err)
-	}
-
 	err := s.stack.CreateNICWithOptions(nicID, endpoint, stack.NICOptions{Disabled: true})
 	if err != nil {
 		return fmt.Errorf("create NIC: %s", err)
+	}
+
+	sack := tcpip.TCPSACKEnabled(true)
+	if err := s.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil {
+		return fmt.Errorf("enable SACK: %s", err)
 	}
 
 	if err := s.addAddresses(); err != nil {
