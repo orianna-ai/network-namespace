@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/orianna-ai/network-namespace/internal/netstack"
 )
@@ -31,17 +32,30 @@ func newPort(listener net.Listener) *port {
 	return &port{listener: listener, conns: map[net.Conn]bool{}}
 }
 
+// maxAcceptDelay bounds how long serve waits before it accepts again after an error.
+const maxAcceptDelay = time.Second
+
 // serve accepts connections on `listener` until it closes, and handles each one with `handle`.
+// After another error, such as running out of file descriptors, it waits, twice as long each
+// time up to maxAcceptDelay, and accepts again, as net/http does.
 func serve(listener net.Listener, handle func(client net.Conn)) {
+	var delay time.Duration
+
 	for {
 		client, err := listener.Accept()
-		if err != nil {
-			if !errors.Is(err, net.ErrClosed) {
-				slog.Error("accept", "address", listener.Addr(), "err", err)
-			}
-
+		if errors.Is(err, net.ErrClosed) {
 			return
 		}
+
+		if err != nil {
+			delay = min(max(2*delay, 5*time.Millisecond), maxAcceptDelay)
+			slog.Error("accept", "address", listener.Addr(), "retry_in", delay, "err", err)
+			time.Sleep(delay)
+
+			continue
+		}
+
+		delay = 0
 
 		go handle(client)
 	}
