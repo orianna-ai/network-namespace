@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"syscall"
 	"time"
 
@@ -143,7 +144,25 @@ func handler(d *daemon.Daemon) http.Handler {
 		replyError(w, http.StatusNotFound, fmt.Errorf("no %s in the API", r.URL.Path))
 	})
 
-	return mux
+	return cleanPaths(mux)
+}
+
+// cleanPaths answers a request whose path isn't clean, such as //v1/namespace, with a 404 in JSON,
+// where ServeMux would redirect it with an HTML page.
+func cleanPaths(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if clean := path.Clean(r.URL.Path); clean != r.URL.Path {
+			replyError(
+				w,
+				http.StatusNotFound,
+				fmt.Errorf("no %s in the API: use %s", r.URL.Path, clean),
+			)
+
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 // update changes the namespace to the spec in the request: PUT replaces its routes with the
