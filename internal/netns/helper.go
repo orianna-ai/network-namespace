@@ -216,7 +216,7 @@ func (h *helper) serve() error {
 		if err != nil {
 			seqpacket.CloseFiles(passed)
 			passed, reply = nil, response{Error: err.Error()}
-			_ = errors.As(err, &reply.Errno)
+			reply.Errno, _ = errors.AsType[unix.Errno](err)
 		}
 
 		sendErr := seqpacket.Send(controlFD, reply, passed...)

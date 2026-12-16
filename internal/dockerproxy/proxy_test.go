@@ -388,10 +388,8 @@ func TestCloseEndsConnections(t *testing.T) {
 				close(closed)
 			}()
 
-			var timeout net.Error
-
 			_, err = io.Copy(io.Discard, io.MultiReader(response.Body, reader))
-			if errors.As(err, &timeout) && timeout.Timeout() {
+			if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
 				t.Errorf("the connection didn't end: %v", err)
 			}
 
