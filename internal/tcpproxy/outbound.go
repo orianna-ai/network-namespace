@@ -27,8 +27,8 @@ type OutboundPort struct {
 
 // Outbound carries ports inside a namespace to ports on the host.
 type Outbound struct {
-	// namespace is the namespace the ports are in.
-	namespace Namespace
+	// network is the network inside the namespace, which the ports are in.
+	network Network
 
 	// mu guards ports.
 	mu sync.Mutex
@@ -37,9 +37,9 @@ type Outbound struct {
 	ports map[uint16]*OutboundPort
 }
 
-// NewOutbound returns an outbound proxy for `namespace`.
-func NewOutbound(namespace Namespace) *Outbound {
-	return &Outbound{namespace: namespace, ports: map[uint16]*OutboundPort{}}
+// NewOutbound returns an outbound proxy out of `network`.
+func NewOutbound(network Network) *Outbound {
+	return &Outbound{network: network, ports: map[uint16]*OutboundPort{}}
 }
 
 // Add listens on `port` on localhost inside the namespace, and carries each connection to `target`
@@ -56,7 +56,7 @@ func (p *Outbound) Add(port uint16, target netip.AddrPort, owner string) (Outbou
 		return OutboundPort{}, fmt.Errorf("port %d already reaches %s", port, existing.Target)
 	}
 
-	listener, err := p.namespace.Listen(net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
+	listener, err := p.network.Listen(net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))))
 	if err != nil {
 		return OutboundPort{}, err
 	}

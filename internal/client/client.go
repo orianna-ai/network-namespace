@@ -42,7 +42,7 @@ type Client struct {
 
 // New returns a client for the namespace `name` in `dir`.
 func New(dir, name string) *Client {
-	files := paths.Namespace(dir, name)
+	files := paths.New(dir, name)
 
 	return &Client{files: files, name: name, http: &http.Client{
 		Timeout: Timeout,
@@ -266,7 +266,7 @@ func Lock(dir, name string) (func(), error) {
 		return nil, fmt.Errorf("lock %s: %w", lock.Path(), err)
 	}
 
-	if err := os.WriteFile(paths.Namespace(dir, name).NameFile, []byte(name), 0o600); err != nil {
+	if err := os.WriteFile(paths.New(dir, name).NameFile, []byte(name), 0o600); err != nil {
 		lock.Close()
 		return nil, err
 	}
@@ -276,7 +276,7 @@ func Lock(dir, name string) (func(), error) {
 
 // namespaceLock is the namespace's lock file, in its folder.
 func namespaceLock(dir, name string) (*flock.Flock, error) {
-	files := paths.Namespace(dir, name)
+	files := paths.New(dir, name)
 	if err := os.MkdirAll(files.Dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -325,7 +325,7 @@ func List(dir string) ([]Listed, error) {
 		}
 
 		name := string(data)
-		files := paths.Namespace(dir, name)
+		files := paths.New(dir, name)
 
 		if api.ValidateName(name) != nil || files.Dir != filepath.Join(dir, entry.Name()) {
 			continue
@@ -372,7 +372,7 @@ func removeStale(dir, name string) {
 	}
 
 	if _, err := New(dir, name).Get(); errors.Is(err, ErrNotRunning) {
-		files := paths.Namespace(dir, name)
+		files := paths.New(dir, name)
 		_ = os.Remove(files.APISocket)
 		_ = os.Remove(files.ExecSocket)
 	}

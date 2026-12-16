@@ -17,20 +17,20 @@ func TestCheckSocketLengths(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		err := Namespace(test.root, "web").CheckSocketLengths()
+		err := New(test.root, "web").CheckSocketLengths()
 		if (err == nil) != test.ok {
 			t.Errorf("%s: %v, want ok %v", test.name, err, test.ok)
 		}
 	}
 }
 
-// TestNamespace checks that names that differ get files of their own, even when one name extends
+// TestNew checks that names that differ get files of their own, even when one name extends
 // the other.
-func TestNamespace(t *testing.T) {
+func TestNew(t *testing.T) {
 	seen := map[string]bool{}
 
 	for _, name := range []string{"x", "x.exec"} {
-		f := Namespace("/d", name)
+		f := New("/d", name)
 		for _, path := range []string{f.APISocket, f.ExecSocket, f.Log, f.Lock, f.NameFile} {
 			if seen[path] {
 				t.Errorf("%s is used twice", path)
