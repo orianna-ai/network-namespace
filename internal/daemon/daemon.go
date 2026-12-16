@@ -28,22 +28,30 @@ import (
 
 // Daemon serves one network namespace.
 type Daemon struct {
-	name      string
-	gateway   netip.Addr
-	address   netip.Addr
+	// name names the namespace.
+	name string
+
+	// gateway is the address on the host's side of the link, which reaches the host.
+	gateway netip.Addr
+
+	// address is the namespace's address.
+	address netip.Addr
+
+	// localhost is where connections to 127.0.0.1 inside go when nothing inside listens on their
+	// port.
 	localhost netip.Addr
-	dns       netip.Addr
 
-	ns      *netns.Namespace
-	stack   *netstack.Stack
+	// dns is where DNS queries to a loopback resolver go.
+	dns netip.Addr
+
+	// ns is the namespace's helper.
+	ns *netns.Namespace
+
+	// stack is the network stack that serves the namespace's TAP device.
+	stack *netstack.Stack
+
+	// inbound listens on the host ports of routes from the host.
 	inbound *tcpproxy.Inbound
-	routes  []api.Route
-
-	// docker serves the Docker API inside, or is nil without a route to Docker.
-	docker *dockerproxy.Proxy
-
-	// dockerRoute is the route docker serves.
-	dockerRoute api.ToDocker
 
 	// outbound forwards the ports of the namespace's containers to localhost inside. It outlives
 	// each proxy, and closes when the route to Docker is removed.
@@ -52,8 +60,11 @@ type Daemon struct {
 	// dir holds the namespaces' state, and the locks on the addresses their containers publish on.
 	dir string
 
-	// dockerLock locks dockerRoute's external IP, or is nil without a route to Docker.
-	dockerLock *dockerLock
+	// closeOnce makes Close end the namespace once.
+	closeOnce sync.Once
+
+	// done is closed when the namespace has ended.
+	done chan struct{}
 
 	// policy decides where connections commands inside open may go.
 	policy atomic.Pointer[firewall.Policy]
@@ -61,12 +72,26 @@ type Daemon struct {
 	// denied is when each destination was last refused, a time.Time by netip.AddrPort.
 	denied sync.Map
 
-	mu       sync.Mutex
-	spec     api.Spec
-	fallback bool
+	// mu guards the fields below it.
+	mu sync.Mutex
 
-	closeOnce sync.Once
-	done      chan struct{}
+	// spec is what the namespace is configured with.
+	spec api.Spec
+
+	// routes are the spec's routes as they run, with the host ports inbound routes listen on.
+	routes []api.Route
+
+	// docker serves the Docker API inside, or is nil without a route to Docker.
+	docker *dockerproxy.Proxy
+
+	// dockerRoute is the route docker serves.
+	dockerRoute api.ToDocker
+
+	// dockerLock locks dockerRoute's external IP, or is nil without a route to Docker.
+	dockerLock *dockerLock
+
+	// fallback is whether the localhost fallback is on.
+	fallback bool
 }
 
 // Start starts the namespace `name` as `spec` describes, with the namespaces' state in `dir`.

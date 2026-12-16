@@ -55,9 +55,9 @@ const controlFD = 3
 
 // RunHelper is the helper's main. It runs as pid 1 of new user, network, pid, IPC and UTS
 // namespaces, with CAP_NET_ADMIN as an ambient capability so that it can set up the network
-// without being root. It brings the network up, then serves the daemon: it runs commands
-// without the capability, and opens sockets inside the namespace. When the daemon goes away,
-// so does the helper, and with it every process in the namespace.
+// without being root. It brings the network up and tells the daemon whether it did, then serves
+// the daemon: it runs commands without the capability, and opens sockets inside the namespace.
+// When the daemon goes away, so does the helper, and with it every process in the namespace.
 func RunHelper(arg string) int {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)).With("process", "helper"))
 
@@ -67,17 +67,25 @@ func RunHelper(arg string) int {
 	var config helperConfig
 	if err := json.Unmarshal([]byte(arg), &config); err != nil {
 		slog.Error("read the helper's config", "err", err)
+		_ = seqpacket.Send(controlFD, response{Error: "read the helper's config: " + err.Error()})
+
 		return 125
 	}
 
 	tap, err := setupNetwork(config)
 	if err != nil {
 		slog.Error("set up the network", "err", err)
+		_ = seqpacket.Send(controlFD, response{Error: "set up the network: " + err.Error()})
+
 		return 125
 	}
 
 	if err := setupDNS(config.TapName, config.Resolvers, config.DNS); err != nil {
 		slog.Warn("send DNS queries to the host's resolver", "err", err)
+	}
+
+	if err := seqpacket.Send(controlFD, response{}); err != nil {
+		return 125
 	}
 
 	h := &helper{config: config, tap: tap, execs: make(chan execRequest), exits: map[int]*os.File{}}
