@@ -37,3 +37,23 @@ func IPDir(root, ip string) string { return filepath.Join(root, "ip", ip) }
 // IPLockFile is the file that reserves `ip` for the one namespace whose Docker containers publish
 // their ports on it.
 func IPLockFile(root, ip string) string { return filepath.Join(IPDir(root, ip), "lock") }
+
+// ShimDir is the folder that holds the library macOS loads into each command, built once for each
+// version of its source.
+func ShimDir(root string) string { return filepath.Join(root, "shim") }
+
+// ShimRoutesFile is the file that holds the namespace's routes, for the library in its commands to
+// read, on macOS.
+func ShimRoutesFile(root, name string) string {
+	return filepath.Join(NamespaceDir(root, name), "shim_routes.txt")
+}
+
+// PIDsDir is the folder that holds a file for each process in the namespace, named for its PID, on
+// macOS.
+func PIDsDir(root, name string) string { return filepath.Join(NamespaceDir(root, name), "pids") }
+
+// ListeningPortsDir is the folder that holds a file for each port commands in the namespace
+// listened on, named for the port, on macOS.
+func ListeningPortsDir(root, name string) string {
+	return filepath.Join(NamespaceDir(root, name), "listening_ports")
+}
