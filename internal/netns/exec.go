@@ -37,7 +37,8 @@ func dropCapabilities() error {
 }
 
 // start starts the command `r` asks for on `stdio`, in a process group of its own. A command
-// named without a slash is looked for on the PATH in its own environment.
+// named without a slash is looked for on the PATH in its own environment. If it can't start
+// because its working directory can't be reached, the error says so: Go would name the command.
 func start(r request, stdio []*os.File) (*os.Process, error) {
 	if len(r.Command) == 0 {
 		return nil, errors.New("no command")
@@ -53,12 +54,19 @@ func start(r request, stdio []*os.File) (*os.Process, error) {
 		path = found
 	}
 
-	return os.StartProcess(path, r.Command, &os.ProcAttr{
+	process, err := os.StartProcess(path, r.Command, &os.ProcAttr{
 		Dir:   r.Dir,
 		Env:   r.Env,
 		Files: stdio,
 		Sys:   &syscall.SysProcAttr{Setpgid: true},
 	})
+	if err != nil && r.Dir != "" {
+		if dirErr := unix.Access(r.Dir, unix.X_OK); dirErr != nil {
+			return nil, fmt.Errorf("working directory %s: %w", r.Dir, dirErr)
+		}
+	}
+
+	return process, err
 }
 
 // defaultPath is the PATH a command whose environment sets none is looked for on.

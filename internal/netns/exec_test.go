@@ -4,8 +4,10 @@ package netns
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -74,6 +76,51 @@ func TestLookPath(t *testing.T) {
 
 			if err != nil || got != test.want {
 				t.Errorf("lookPath(%q) = %q, %v; want %q", test.command, got, err, test.want)
+			}
+		})
+	}
+}
+
+// TestStart checks that start runs a command in its working directory, and that when the command
+// can't start, the error names the working directory if that's what can't be reached and the
+// command otherwise.
+func TestStart(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+
+	tests := []struct {
+		name    string
+		command string
+		dir     string
+		wantErr string
+	}{
+		{name: "runs", command: "/bin/true", dir: dir},
+		{
+			name:    "a working directory that can't be reached",
+			command: "/bin/true",
+			dir:     missing,
+			wantErr: "working directory " + missing + ": no such file or directory",
+		},
+		{
+			name:    "a command that isn't there",
+			command: missing,
+			dir:     dir,
+			wantErr: "fork/exec " + missing + ": no such file or directory",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stdio := []*os.File{os.Stdin, os.Stdout, os.Stderr}
+
+			process, err := start(request{Command: []string{test.command}, Dir: test.dir}, stdio)
+			if err == nil {
+				_, err = process.Wait()
+			}
+
+			if got := fmt.Sprint(err); test.wantErr == "" && err != nil ||
+				!strings.Contains(got, test.wantErr) {
+				t.Errorf("start(%q in %s) = %v, want %q", test.command, test.dir, err, test.wantErr)
 			}
 		})
 	}
