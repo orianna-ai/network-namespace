@@ -4,6 +4,7 @@ package netstack
 
 import (
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -296,4 +297,51 @@ func echoUDP(t *testing.T) string {
 	}()
 
 	return conn.LocalAddr().String()
+}
+
+// TestUDPFlowIdle checks that a UDP flow lasts while datagrams go either way, even if only one
+// way, and ends once none has gone either way for its idle time.
+func TestUDPFlowIdle(t *testing.T) {
+	const idle = 200 * time.Millisecond
+
+	tests := []struct {
+		name     string
+		sends    int
+		wait     time.Duration
+		wantOpen bool
+	}{
+		{name: "busy one way", sends: 12, wait: idle / 4, wantOpen: true},
+		{name: "idle both ways", sends: 0, wait: 2 * idle, wantOpen: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			inside, namespace := net.Pipe()
+			upstream, destination := net.Pipe()
+
+			flow := newUDPFlow(inside, upstream, idle)
+			t.Cleanup(flow.close)
+
+			go flow.relayDatagrams(inside, upstream, nil)
+			go flow.relayDatagrams(upstream, inside, nil)
+			go func() { _, _ = io.Copy(io.Discard, destination) }()
+
+			for range test.sends {
+				if _, err := namespace.Write([]byte("ping")); err != nil {
+					t.Fatalf("the flow ended while busy: %v", err)
+				}
+
+				time.Sleep(idle / 4)
+			}
+
+			time.Sleep(test.wait)
+
+			_ = namespace.SetWriteDeadline(time.Now().Add(idle))
+
+			_, err := namespace.Write([]byte("ping"))
+			if open := err == nil; open != test.wantOpen {
+				t.Errorf("open = %v (%v), want %v", open, err, test.wantOpen)
+			}
+		})
+	}
 }
