@@ -122,7 +122,7 @@ network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
 ## The namespace as JSON
 
 `get`, `create` and `route` print a namespace, and `create -f` and `route -f` take the same JSON,
-ignoring `status`:
+ignoring `status`. Names are case-sensitive, and an unknown or repeated name is an error:
 
 ```json
 {

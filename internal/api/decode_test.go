@@ -20,20 +20,34 @@ func TestDecode(t *testing.T) {
 }
 
 func TestDecodeRefuses(t *testing.T) {
-	tests := map[string]string{
-		" \n":                        "empty",
-		"null":                       "null",
-		`{"routes": [], "bogus": 1}`: "unknown field",
-		`{"routes": []} {}`:          "more after",
-		`{"routes": [}`:              "invalid character",
-		`[]`:                         "cannot unmarshal",
+	tests := []struct {
+		name string
+		json string
+		want string
+	}{
+		{"whitespace", " \n", "empty"},
+		{"null", "null", "null"},
+		{"an unknown name", `{"routes": [], "bogus": 1}`, "unknown object member"},
+		{"two objects", `{"routes": []} {}`, "more after"},
+		{"invalid JSON", `{"routes": [}`, "invalid character"},
+		{"an array", `[]`, "cannot unmarshal"},
+		{"a name in another case", `{"Routes": []}`, "unknown"},
+		{"a nested name in another case", `{"routes": [{"TO_HOST": {}}]}`, "unknown"},
+		{"a name twice", `{"routes": [{"to_internet": {}}], "routes": []}`, "duplicate"},
+		{
+			"a nested name twice",
+			`{"routes": [{"to_host": {"internal_port": 1, "internal_port": 2}}]}`,
+			"duplicate",
+		},
 	}
 
-	for json, want := range tests {
-		err := Decode(strings.NewReader(json), &NamespaceSpec{})
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%q: %v, want an error with %q", json, err, want)
-		}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := Decode(strings.NewReader(test.json), &NamespaceSpec{})
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("%q: %v, want an error with %q", test.json, err, test.want)
+			}
+		})
 	}
 }
 

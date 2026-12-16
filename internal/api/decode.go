@@ -1,8 +1,8 @@
 package api
 
 import (
-	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -11,30 +11,35 @@ import (
 // ErrEmpty is returned when there's no JSON to decode.
 var ErrEmpty = errors.New("empty")
 
-// Decode decodes one JSON object from `r` into `v`. It refuses fields `v` doesn't have, null, and
-// anything after the object, and returns [ErrEmpty] if `r` has no JSON in it.
+// Decode decodes one JSON object from `r` into `v`. It refuses names that aren't exactly one of
+// `v`'s fields, a name given twice, null, and anything after the object, and returns [ErrEmpty] if
+// `r` has no JSON in it. The value is cloned, as the decoder's next read reuses its buffer.
 func Decode(r io.Reader, v any) error {
-	decoder := json.NewDecoder(r)
+	decoder := jsontext.NewDecoder(r)
 
-	var raw json.RawMessage
-	if err := decoder.Decode(&raw); errors.Is(err, io.EOF) {
+	value, err := decoder.ReadValue()
+	if errors.Is(err, io.EOF) {
 		return ErrEmpty
-	} else if err != nil {
+	}
+
+	if err != nil {
 		return err
 	}
 
-	if bytes.Equal(raw, []byte("null")) {
+	value = value.Clone()
+
+	if value.Kind() == 'n' {
 		return errors.New("null isn't an object")
 	}
 
-	if _, err := decoder.Token(); err == nil {
+	_, err = decoder.ReadToken()
+	if err == nil {
 		return errors.New("more after the JSON object: give one object")
-	} else if !errors.Is(err, io.EOF) {
+	}
+
+	if !errors.Is(err, io.EOF) {
 		return fmt.Errorf("more after the JSON object: %w", err)
 	}
 
-	strict := json.NewDecoder(bytes.NewReader(raw))
-	strict.DisallowUnknownFields()
-
-	return strict.Decode(v)
+	return json.Unmarshal(value, v, json.RejectUnknownMembers(true))
 }
