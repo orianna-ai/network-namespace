@@ -5,11 +5,11 @@ type NamespaceStatus struct {
 	// PID is the pid of the namespace's helper, which every command inside descends from.
 	PID int `json:"pid"`
 
-	// Address is the namespace's address on its link to the gateway.
-	Address string `json:"address"`
+	// IP is the namespace's IPv4 address on its link to the gateway.
+	IP string `json:"ip"`
 
-	// Gateway is the address commands inside reach the host at.
-	Gateway string `json:"gateway"`
+	// GatewayIP is the gateway's IPv4 address, which commands inside reach the host at.
+	GatewayIP string `json:"gateway_ip"`
 
 	// Routes are the spec's routes as they are, with the host ports routes into the namespace
 	// listen on.

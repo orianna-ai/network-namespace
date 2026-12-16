@@ -60,7 +60,7 @@ Kinds and their fields:
   to-host [--internal-port PORT [--external-port PORT]]
       Reach the host's localhost, on every port or only one. TCP to 127.0.0.1:--internal-port
       inside reaches the host's --external-port (the same port by default), unless a command
-      inside listens on it. TCP and UDP to status.gateway reach the host too, as do other
+      inside listens on it. TCP and UDP to status.gateway_ip reach the host too, as do other
       namespaces' from-host ports and Docker's published ports.
   to-docker --external-ip IP [--external-address HOST:PORT] [--internal-port PORT]
       Use the host's Docker daemon, at DOCKER_HOST inside, on --internal-port (2375 by default).
