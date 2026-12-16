@@ -162,7 +162,8 @@ Its limits:
   `#!/usr/bin/env` scripts, but other programs there, such as `/usr/bin/curl` and
   `/usr/bin/python3`, and programs signed to refuse `DYLD_` variables, run without it, so their
   `localhost` is the host's. CI's Macs run with System Integrity Protection off, so its behavior
-  with it on is unverified.
+  with it on is unverified: `scripts/macos-check.sh` checks it on your own Mac, and its first
+  lines say how.
 - `exec` becomes its command, so a command a signal ends is reported as signalled, not as an
   exit of 128+N.
 - `to-docker` serves the Docker API on the namespace's own address, and containers publish their
