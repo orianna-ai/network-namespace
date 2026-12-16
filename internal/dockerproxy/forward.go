@@ -17,16 +17,46 @@ import (
 	"time"
 )
 
-// containerOwner is the name of the namespace that created a container, or "" if none did.
-func (p *Proxy) containerOwner(id string) (string, error) {
+// container is what the proxy reads of a container.
+type container struct {
+	// ID is the container's full ID.
+	ID string
+
+	// Labels are the container's labels.
+	Labels map[string]string
+
+	// Running is whether the container runs.
+	Running bool
+
+	// Ports are where the container publishes its ports, by its port, as "80/tcp".
+	Ports map[string][]binding
+}
+
+// inspectContainer reads the container `id`, which is an ID or a name.
+func (p *Proxy) inspectContainer(id string) (container, error) {
 	var inspect struct {
-		Config struct{ Labels map[string]string }
+		ID              string `json:"Id"`
+		Config          struct{ Labels map[string]string }
+		State           struct{ Running bool }
+		NetworkSettings struct{ Ports map[string][]binding }
 	}
 	if err := p.get("/containers/"+url.PathEscape(id)+"/json", &inspect); err != nil {
-		return "", err
+		return container{}, err
 	}
 
-	return inspect.Config.Labels[Label], nil
+	return container{
+		ID:      inspect.ID,
+		Labels:  inspect.Config.Labels,
+		Running: inspect.State.Running,
+		Ports:   inspect.NetworkSettings.Ports,
+	}, nil
+}
+
+// containerOwner is the name of the namespace that created a container, or "" if none did.
+func (p *Proxy) containerOwner(id string) (string, error) {
+	inspected, err := p.inspectContainer(id)
+
+	return inspected.Labels[Label], err
 }
 
 // afterStart forwards a container's ports before its start returns, so a boot can connect to
@@ -44,25 +74,17 @@ func (p *Proxy) afterStart(response *http.Response) error {
 // forwardContainer forwards the TCP ports a container of the namespace's publishes on its
 // address. A port it can't forward is logged.
 func (p *Proxy) forwardContainer(id string) {
-	var inspect struct {
-		ID     string `json:"Id"`
-		Config struct {
-			Labels map[string]string
-		}
-		NetworkSettings struct {
-			Ports map[string][]binding
-		}
-	}
-	if err := p.get("/containers/"+url.PathEscape(id)+"/json", &inspect); err != nil {
+	inspected, err := p.inspectContainer(id)
+	if err != nil {
 		slog.Warn("inspect container", "container", id, "err", err)
 		return
 	}
 
-	if inspect.Config.Labels[Label] != p.namespace || p.ctx.Err() != nil {
+	if inspected.Labels[Label] != p.namespace || p.ctx.Err() != nil {
 		return
 	}
 
-	for port, bindings := range inspect.NetworkSettings.Ports {
+	for port, bindings := range inspected.Ports {
 		if !strings.HasSuffix(port, "/tcp") {
 			continue
 		}
@@ -74,10 +96,10 @@ func (p *Proxy) forwardContainer(id string) {
 			}
 
 			target := netip.AddrPortFrom(p.externalIP, uint16(n))
-			if _, err := p.outbound.Add(uint16(n), target, inspect.ID); err != nil {
+			if _, err := p.outbound.Add(uint16(n), target, inspected.ID); err != nil {
 				slog.Warn(
 					"forward a container's port",
-					"container", inspect.ID,
+					"container", inspected.ID,
 					"port", n,
 					"err", err,
 				)
@@ -110,9 +132,9 @@ func (p *Proxy) sync() {
 
 	checked := map[string]bool{}
 
-	for _, container := range containers {
-		checked[container.ID] = true
-		p.forwardContainer(container.ID)
+	for _, listed := range containers {
+		checked[listed.ID] = true
+		p.forwardContainer(listed.ID)
 	}
 
 	for _, port := range p.outbound.List() {
@@ -122,12 +144,7 @@ func (p *Proxy) sync() {
 
 		checked[port.Owner] = true
 
-		var inspect struct {
-			State struct{ Running bool }
-		}
-
-		if p.get("/containers/"+url.PathEscape(port.Owner)+"/json", &inspect) != nil ||
-			!inspect.State.Running {
+		if inspected, err := p.inspectContainer(port.Owner); err != nil || !inspected.Running {
 			p.outbound.RemoveOwner(port.Owner)
 		}
 	}
