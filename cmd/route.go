@@ -1,0 +1,110 @@
+package cmd
+
+import (
+	"github.com/spf13/cobra"
+
+	"github.com/orianna-ai/network-namespace/internal/api"
+	"github.com/orianna-ai/network-namespace/internal/client"
+)
+
+// routeFields are the flags that set a route's fields, by name.
+var routeFields = map[string]string{
+	"external-ip":      "the host address from-host listens on, or Docker publishes on",
+	"external-port":    "the host port",
+	"internal-port":    "the port inside",
+	"external-address": "to-docker's Docker daemon on the host (default 127.0.0.1:2375)",
+}
+
+var routeRemove bool
+
+var routeCmd = &cobra.Command{
+	Use:   "route NAME KIND [--FIELD VALUE]... [--remove]",
+	Short: "Add a route to a running network namespace, or remove routes from it",
+	Long: `Add a route of the kind KIND to the running namespace NAME, or, with --remove, remove
+the routes of that kind that have every field given, and print the namespace as JSON. Commands
+running in it keep running. get shows its routes: each reads as this command takes it.
+
+Kinds and their fields:
+  from-host --internal-port PORT [--external-port PORT] [--external-ip IP]
+      Listen on the host's --external-port, on --external-ip or every address, and carry each
+      connection to --internal-port inside. Without --external-port, it takes a free port, which
+      status.routes shows.
+  to-internet [--external-port PORT]
+      Reach public addresses, on every port or only --external-port, and the host's DNS
+      resolvers. The host's own addresses aren't public.
+  to-host [--internal-port PORT [--external-port PORT]]
+      Reach the host's localhost, on every port or only one. TCP to 127.0.0.1:--internal-port
+      inside reaches the host's --external-port (the same port by default), unless a command
+      inside listens on it. TCP and UDP to status.gateway reach the host too, as do other
+      namespaces' from-host ports and Docker's published ports.
+  to-docker --external-ip IP [--external-address HOST:PORT] [--internal-port PORT]
+      Use the host's Docker daemon, at DOCKER_HOST inside, on --internal-port (2375 by default).
+      Containers publish their ports on --external-ip, a loopback address other than 127.0.0.1,
+      and those ports reach localhost inside.
+Private, link-local and special-purpose addresses, such as the cloud's metadata server, are
+never reachable.
+
+Adding a route the namespace has changes nothing. A from-host route on a host port the namespace
+already listens on replaces that route, and a to-docker route replaces the one it has. A
+from-host route on a host port something else uses is an error, and changes nothing.
+
+--remove with no fields removes every route of the kind. A from-host route whose host port was
+picked matches that port too. It's an error if no route matches.`,
+	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
+  network-namespace route web to-internet
+  network-namespace route web to-host --internal-port 5432 --external-port 15432
+  network-namespace route web to-docker --external-ip 127.0.0.2
+  network-namespace route web to-internet --remove`,
+	Args: cobra.ExactArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		name := args[0]
+		if err := api.ValidateName(name); err != nil {
+			return err
+		}
+
+		route, err := api.ParseRoute(append([]string{args[1]}, changedFields(cmd)...))
+		if err != nil {
+			return err
+		}
+
+		c := client.New(namespacesDir, name)
+
+		var namespace api.Namespace
+		if routeRemove {
+			namespace, err = c.RemoveRoutes(route)
+		} else {
+			namespace, err = c.Add(api.Spec{Routes: []api.Route{route}})
+		}
+
+		if err != nil {
+			return err
+		}
+
+		return printJSON(cmd.OutOrStdout(), namespace)
+	},
+}
+
+// changedFields are the field flags given on the command line, as --name VALUE pairs.
+func changedFields(cmd *cobra.Command) []string {
+	var args []string
+
+	for name := range routeFields {
+		if flag := cmd.Flags().Lookup(name); flag.Changed {
+			args = append(args, "--"+name, flag.Value.String())
+		}
+	}
+
+	return args
+}
+
+func init() {
+	rootCmd.AddCommand(routeCmd)
+
+	flags := routeCmd.Flags()
+	for name, usage := range routeFields {
+		flags.String(name, "", usage)
+	}
+
+	flags.BoolVar(&routeRemove, "remove", false,
+		"remove the routes of the kind that have every field given, instead of adding one")
+}

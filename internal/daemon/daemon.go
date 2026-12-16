@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -212,6 +213,37 @@ func (d *Daemon) Update(spec api.Spec, add bool) error {
 		}
 	}
 
+	return d.change(spec)
+}
+
+// ErrNoRoute is returned when no route matches the one RemoveRoutes is given.
+var ErrNoRoute = errors.New("no route matches")
+
+// RemoveRoutes removes the routes that match `filter`, as [api.Route.Matches] has it. An inbound
+// route whose host port was picked matches the port it picked, too.
+func (d *Daemon) RemoveRoutes(filter api.Route) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	spec := d.spec
+	spec.Routes = []api.Route{}
+
+	for i, route := range d.spec.Routes {
+		if !route.Matches(filter) && (i >= len(d.routes) || !d.routes[i].Matches(filter)) {
+			spec.Routes = append(spec.Routes, route)
+		}
+	}
+
+	if len(spec.Routes) == len(d.spec.Routes) {
+		return fmt.Errorf("%w %s", ErrNoRoute, filter)
+	}
+
+	return d.change(spec)
+}
+
+// change makes `spec` the namespace's spec. If that fails partway, the namespace goes back to its
+// spec as it was. The caller holds d.mu.
+func (d *Daemon) change(spec api.Spec) error {
 	if err := d.apply(spec); err != nil {
 		if restoreErr := d.apply(d.spec); restoreErr != nil {
 			slog.Error("restore the spec after a failed update", "err", restoreErr)

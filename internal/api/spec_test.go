@@ -35,14 +35,22 @@ func TestMTU(t *testing.T) {
 }
 
 func TestOneRouteToDocker(t *testing.T) {
-	spec := Spec{Routes: []Route{outbound(t, "docker:127.0.0.2"), outbound(t, "docker:127.0.0.3")}}
+	spec := Spec{
+		Routes: []Route{
+			route(t, "to-docker --external-ip 127.0.0.2"),
+			route(t, "to-docker --external-ip 127.0.0.3"),
+		},
+	}
 	if spec.Validate() == nil {
 		t.Error("two routes to Docker validated")
 	}
 }
 
 func TestDockerDefaults(t *testing.T) {
-	docker := Spec{Routes: []Route{outbound(t, "docker:127.0.0.2")}}.WithDefaults().Docker()
+	docker := Spec{
+		Routes: []Route{route(t, "to-docker --external-ip 127.0.0.2")},
+	}.WithDefaults().
+		Docker()
 
 	if docker.ExternalAddress != DefaultDockerExternalAddress ||
 		docker.InternalPort != DefaultDockerInternalPort {
@@ -58,12 +66,19 @@ func TestValidateNamesTheRoute(t *testing.T) {
 }
 
 func TestWithoutDuplicates(t *testing.T) {
-	in, internet := inbound(t, "32001:3000"), outbound(t, "internet")
-	spec := Spec{Routes: []Route{in, internet, in, outbound(t, "host:5432"), internet}}
+	in := route(t, "from-host --external-port 32001 --internal-port 3000")
+	internet := route(t, "to-internet")
+	spec := Spec{
+		Routes: []Route{in, internet, in, route(t, "to-host --internal-port 5432"), internet},
+	}
 
 	got := routeStrings(spec.WithoutDuplicates().Routes)
 
-	want := []string{"in 32001:3000", "out internet", "out host:5432"}
+	want := []string{
+		"from-host --external-port 32001 --internal-port 3000",
+		"to-internet",
+		"to-host --internal-port 5432",
+	}
 	if !slices.Equal(got, want) {
 		t.Errorf("routes = %q, want %q", got, want)
 	}
@@ -75,37 +90,52 @@ func TestAddRoute(t *testing.T) {
 		add  string
 		want []string
 	}{
-		{"a route it has", "in 32001:3000", []string{"in 32001:3000", "out docker:127.0.0.2"}},
-		{"the same host port", "in 32001:4000", []string{"in 32001:4000", "out docker:127.0.0.2"}},
+		{
+			"a route it has",
+			"from-host --external-port 32001 --internal-port 3000",
+			[]string{
+				"from-host --external-port 32001 --internal-port 3000",
+				"to-docker --external-ip 127.0.0.2",
+			},
+		},
+		{
+			"the same host port",
+			"from-host --external-port 32001 --internal-port 4000",
+			[]string{
+				"from-host --external-port 32001 --internal-port 4000",
+				"to-docker --external-ip 127.0.0.2",
+			},
+		},
 		{
 			"another host port",
-			"in 32002:3000",
-			[]string{"in 32001:3000", "out docker:127.0.0.2", "in 32002:3000"},
+			"from-host --external-port 32002 --internal-port 3000",
+			[]string{
+				"from-host --external-port 32001 --internal-port 3000",
+				"to-docker --external-ip 127.0.0.2",
+				"from-host --external-port 32002 --internal-port 3000",
+			},
 		},
 		{
 			"another Docker",
-			"out docker:127.0.0.3",
-			[]string{"in 32001:3000", "out docker:127.0.0.3"},
+			"to-docker --external-ip 127.0.0.3",
+			[]string{
+				"from-host --external-port 32001 --internal-port 3000",
+				"to-docker --external-ip 127.0.0.3",
+			},
 		},
 	}
 
 	for _, test := range tests {
-		spec := Spec{Routes: []Route{inbound(t, "32001:3000"), outbound(t, "docker:127.0.0.2")}}
-		spec.AddRoute(parseRoute(t, test.add))
+		spec := Spec{
+			Routes: []Route{
+				route(t, "from-host --external-port 32001 --internal-port 3000"),
+				route(t, "to-docker --external-ip 127.0.0.2"),
+			},
+		}
+		spec.AddRoute(route(t, test.add))
 
 		if got := routeStrings(spec.Routes); !slices.Equal(got, test.want) {
 			t.Errorf("adding %s (%s): routes = %q, want %q", test.add, test.name, got, test.want)
 		}
 	}
-}
-
-// parseRoute parses a route as list writes it, "in ..." or "out ...".
-func parseRoute(t *testing.T, s string) Route {
-	t.Helper()
-
-	if rest, ok := strings.CutPrefix(s, "in "); ok {
-		return inbound(t, rest)
-	}
-
-	return outbound(t, strings.TrimPrefix(s, "out "))
 }

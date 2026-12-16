@@ -134,6 +134,7 @@ func handler(d *daemon.Daemon) http.Handler {
 	})
 
 	mux.HandleFunc("/v1/namespace/spec", handleSpec(d))
+	mux.HandleFunc("/v1/namespace/routes", handleRoutes(d))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, fmt.Errorf("no %s in the API", r.URL.Path))
@@ -158,6 +159,41 @@ func handleSpec(d *daemon.Daemon) http.HandlerFunc {
 		}
 
 		if err := d.Update(spec, r.Method == http.MethodPatch); err != nil {
+			replyError(w, http.StatusUnprocessableEntity, err)
+			return
+		}
+
+		reply(w, d.Get())
+	}
+}
+
+// handleRoutes removes routes: DELETE removes the routes that match the route it's given, as
+// [api.Route.Matches] has it, and answers 404 if none does.
+func handleRoutes(d *daemon.Daemon) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			methodNotAllowed(w, r, "DELETE")
+			return
+		}
+
+		var filter api.Route
+		if err := api.Decode(http.MaxBytesReader(w, r.Body, maxBody), &filter); err != nil {
+			replyDecodeError(w, err)
+			return
+		}
+
+		if filter.Kind() == "" {
+			replyError(w, http.StatusUnprocessableEntity, errors.New("give one kind of route"))
+			return
+		}
+
+		err := d.RemoveRoutes(filter)
+		if errors.Is(err, daemon.ErrNoRoute) {
+			replyError(w, http.StatusNotFound, err)
+			return
+		}
+
+		if err != nil {
 			replyError(w, http.StatusUnprocessableEntity, err)
 			return
 		}

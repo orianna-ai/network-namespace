@@ -22,8 +22,6 @@ import (
 
 var (
 	configureFile      string
-	configureInbound   []string
-	configureOutbound  []string
 	configureSubnet    string
 	configureMTU       int
 	configureOverwrite bool
@@ -31,52 +29,22 @@ var (
 
 var configureCmd = &cobra.Command{
 	Use:   "configure NAME [flags]",
-	Short: "Create a network namespace, or add routes to a running one",
-	Long: `Create the namespace NAME if it isn't running, or add routes to it if it is, and
-print it as JSON. Commands running in it keep running. NAME can be any string that isn't empty and
-has no control characters; put -- before one that starts with -.
+	Short: "Create a network namespace",
+	Long: `Create the namespace NAME if it isn't running, and print it as JSON. Add routes to it
+with route. NAME can be any string that isn't empty and has no control characters; put -- before
+one that starts with -.
 
-Routes:
-  --inbound [[EXTERNAL_IP:]EXTERNAL_PORT:]INTERNAL_PORT
-      Listen on EXTERNAL_PORT on the host, on EXTERNAL_IP or every address, and carry each
-      connection to INTERNAL_PORT inside. A lone port is the same port on both sides.
-      EXTERNAL_PORT 0 takes a free port, which status.routes shows. An IPv6 EXTERNAL_IP goes in
-      brackets: [::1]:8080:3000.
-  --outbound internet[:EXTERNAL_PORT]
-      Reach public addresses, on every port or only EXTERNAL_PORT, and the host's DNS resolvers.
-      The host's own addresses aren't public.
-  --outbound host[:[EXTERNAL_PORT:]INTERNAL_PORT]
-      Reach the host's localhost, on every port or only one. TCP to 127.0.0.1:INTERNAL_PORT
-      inside reaches the host's EXTERNAL_PORT (the same port by default), unless a command
-      inside listens on it. TCP and UDP to status.gateway reach the host too, as do other
-      namespaces' inbound ports and Docker's published ports.
-  --outbound docker:EXTERNAL_IP
-      Use the host's Docker daemon, at DOCKER_HOST inside. Containers publish their ports on
-      EXTERNAL_IP on the host, and those ports reach localhost inside.
-Private, link-local and special-purpose addresses, such as the cloud's metadata server, are
-never reachable.
-A route given twice counts once. Routes given that listen on the same host port, or two routes to
-Docker, are an error.
-
-On a running namespace:
-  - A route it already has stays as it is, so configuring it twice the same way changes nothing.
-  - An inbound route on a host port it already listens on replaces that route, and a route to
-    Docker replaces the one it has. Other routes are added.
-  - --overwrite replaces all its routes with the ones given, which is how routes are removed.
-  - --subnet and --mtu can't change: delete the namespace first.
-Inbound routes that stay keep their host ports and connections. Outbound changes apply to new
-connections.
-
--f takes a namespace as JSON, as get prints it, ignoring status. Its routes count as given.
+-f takes a namespace as JSON, as get prints it, ignoring status, and gives it its routes. On a
+running namespace, -f adds its routes as route does, and with --overwrite it replaces them, which
+also removes the namespace's other routes. Commands running in it keep running.
 
 --subnet is a private IPv4 subnet, from /8 to /29, inside 10.0.0.0/8, 172.16.0.0/12,
-192.168.0.0/16 or 100.64.0.0/10. --mtu is from 68 to 65520.
+192.168.0.0/16 or 100.64.0.0/10. --mtu is from 68 to 65520. Neither can change on a running
+namespace: delete it first.
 
 Concurrent configures of one name are safe: one creates the namespace, and the others add their
 routes to it.`,
-	Example: `  network-namespace configure web --inbound 32001:3000 --outbound internet
-  network-namespace configure web --outbound host:15432:5432
-  network-namespace configure web --overwrite --inbound 32001:3000
+	Example: `  network-namespace configure web
   network-namespace get web | jq 'del(.spec.routes[] | select(.to_internet))' |
     network-namespace configure web --overwrite -f -`,
 	Args: cobra.ExactArgs(1),
@@ -99,24 +67,6 @@ routes to it.`,
 			}
 
 			spec = namespace.Spec
-		}
-
-		for _, s := range configureInbound {
-			route, err := api.ParseInboundRoute(s)
-			if err != nil {
-				return err
-			}
-
-			spec.Routes = append(spec.Routes, route)
-		}
-
-		for _, s := range configureOutbound {
-			route, err := api.ParseOutboundRoute(s)
-			if err != nil {
-				return err
-			}
-
-			spec.Routes = append(spec.Routes, route)
 		}
 
 		spec = spec.WithoutDuplicates()
@@ -299,8 +249,6 @@ func init() {
 
 	flags := configureCmd.Flags()
 	flags.StringVarP(&configureFile, "filename", "f", "", "a namespace as JSON, or - for stdin")
-	flags.StringArrayVar(&configureInbound, "inbound", nil, "a route in; repeat for more")
-	flags.StringArrayVar(&configureOutbound, "outbound", nil, "a route out; repeat for more")
 	flags.StringVar(&configureSubnet, "subnet", "",
 		"the private IPv4 subnet between the namespace and its gateway (default "+
 			api.DefaultSubnet+")")
@@ -308,7 +256,7 @@ func init() {
 		"the MTU between the namespace and its gateway, from "+strconv.Itoa(api.MinMTU)+" to "+
 			strconv.Itoa(api.MaxMTU)+" (default "+strconv.Itoa(api.DefaultMTU)+")")
 	flags.BoolVar(&configureOverwrite, "overwrite", false,
-		"replace a running namespace's routes with the ones given, instead of adding them")
+		"replace a running namespace's routes with -f's, instead of adding them")
 }
 
 // readNamespace reads a namespace as JSON from `path`, or stdin if it's -.

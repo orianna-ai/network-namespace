@@ -11,20 +11,25 @@ go install github.com/orianna-ai/network-namespace@latest
 ```
 
 ```sh
-network-namespace configure web --inbound 32001:3000 --outbound internet
+network-namespace configure web
+network-namespace route web from-host --internal-port 3000 --external-port 32001
+network-namespace route web to-internet
 network-namespace exec web -- npm run dev &
-network-namespace exec web -- npm test                      # exits with the command's status
-network-namespace configure web --outbound host:15432:5432  # adds a route
-network-namespace get web                                   # the namespace as JSON
+network-namespace exec web -- npm test   # exits with the command's status
+network-namespace route web to-host --internal-port 5432 --external-port 15432
+network-namespace route web to-internet --remove
+network-namespace get web                # the namespace as JSON
 network-namespace list
-network-namespace delete web                                # ends everything in it
+network-namespace delete web             # ends everything in it
 ```
 
 Two dev servers on port 3000 at once:
 
 ```sh
-network-namespace configure a --inbound 32001:3000 --outbound internet
-network-namespace configure b --inbound 32002:3000 --outbound internet
+network-namespace configure a
+network-namespace route a from-host --internal-port 3000 --external-port 32001
+network-namespace configure b
+network-namespace route b from-host --internal-port 3000 --external-port 32002
 network-namespace exec a -- npm run dev &
 network-namespace exec b -- npm run dev &
 ```
@@ -35,7 +40,8 @@ network-namespace exec b -- npm run dev &
 
 | Command | Does |
 |---|---|
-| `configure NAME [flags]` | Creates the namespace, or adds routes to it if it's running, and prints it as JSON |
+| `configure NAME [flags]` | Creates the namespace if it isn't running, and prints it as JSON |
+| `route NAME KIND [--FIELD VALUE]... [--remove]` | Adds a route to it, or removes routes, and prints it as JSON |
 | `exec NAME [--] COMMAND...` | Runs a command in it, on exec's stdio, directory and environment |
 | `get NAME` | Prints it as JSON |
 | `list` | Lists the running namespaces |
@@ -52,27 +58,29 @@ and 126 if it couldn't be run. If `exec` itself fails, as when the namespace isn
 
 ## Routes
 
-| Route | Flag | Lets |
+`route` takes a route's kind, then its fields as flags. Each kind and flag is the JSON's name, with
+`-` for `_`, and `get` and `list` write routes the same way:
+
+| Kind | Fields | Lets |
 |---|---|---|
-| `from_host` | `--inbound [[EXTERNAL_IP:]EXTERNAL_PORT:]INTERNAL_PORT` | connections to `EXTERNAL_PORT` on the host reach `INTERNAL_PORT` inside |
-| `to_internet` | `--outbound internet[:EXTERNAL_PORT]` | commands inside reach public addresses, and the host's DNS resolvers |
-| `to_host` | `--outbound host[:[EXTERNAL_PORT:]INTERNAL_PORT]` | commands inside reach the host's `localhost` |
-| `to_docker` | `--outbound docker:EXTERNAL_IP` | commands inside use the host's Docker daemon |
+| `from-host` | `--internal-port` `[--external-port]` `[--external-ip]` | connections to `--external-port` on the host reach `--internal-port` inside |
+| `to-internet` | `[--external-port]` | commands inside reach public addresses, and the host's DNS resolvers |
+| `to-host` | `[--internal-port [--external-port]]` | commands inside reach the host's `localhost` |
+| `to-docker` | `--external-ip` `[--external-address]` `[--internal-port]` | commands inside use the host's Docker daemon |
 
-`INTERNAL_PORT` is a port inside the namespace. `EXTERNAL_PORT` and `EXTERNAL_IP` are on the host.
+Internal ports are inside the namespace. External ports and addresses are on the host.
 
-- **`from_host`** listens on every address unless `EXTERNAL_IP` names one, so the network can reach
-  it unless `EXTERNAL_IP` is `127.0.0.1`. An IPv6 `EXTERNAL_IP` goes in brackets, as
-  `[::1]:8080:3000`. A lone port is the same port on both sides. `EXTERNAL_PORT` 0 takes a free
-  port, which `status.routes` shows.
-- **`to_internet`** allows every port, or only `EXTERNAL_PORT`. Names resolve either way, also when
-  the host's resolver is on a loopback address, as systemd-resolved's is. The host's own addresses
-  aren't on the internet: only `to_host` reaches the host.
-- **`to_host`** allows every port, or only `INTERNAL_PORT`, which reaches the host's
-  `EXTERNAL_PORT` (the same port by default). Inside, TCP to `127.0.0.1:PORT` reaches the host
+- **`from-host`** listens on every address unless `--external-ip` names one, so the network can
+  reach it unless `--external-ip` is `127.0.0.1`. Without `--external-port`, it takes a free port,
+  which `status.routes` shows.
+- **`to-internet`** allows every port, or only `--external-port`. Names resolve either way, also
+  when the host's resolver is on a loopback address, as systemd-resolved's is. The host's own
+  addresses aren't on the internet: only `to-host` reaches the host.
+- **`to-host`** allows every port, or only `--internal-port`, which reaches the host's
+  `--external-port` (the same port by default). Inside, TCP to `127.0.0.1:PORT` reaches the host
   unless a command inside listens on `PORT`, and TCP and UDP to the gateway address always do. That
   includes other namespaces' `from_host` ports and ports Docker publishes on the host's localhost.
-- **`to_docker`** serves the Docker API inside, at `DOCKER_HOST`. See [Docker](#docker).
+- **`to-docker`** serves the Docker API inside, at `DOCKER_HOST`. See [Docker](#docker).
 
 Private, link-local and other special-purpose addresses, such as the cloud's metadata server, are
 never reachable. Refused connections fail at once, and are logged to the
@@ -80,31 +88,34 @@ namespace's `log` (see [How it works](#how-it-works)), once a minute for each de
 
 ### Changing routes
 
-`configure` on a running namespace adds the routes given, and commands in it keep running.
+`route` changes a running namespace's routes, and commands in it keep running. It doesn't create
+the namespace: `configure` does.
 
-- A route it already has stays as it is, so configuring it twice the same way changes nothing.
-- An inbound route on a host port it already listens on replaces that route, and a route to Docker
-  replaces the one it has. Other routes are added.
-- `--overwrite` replaces all its routes with the ones given. This is how routes are removed.
+- Adding a route the namespace has changes nothing.
+- A `from-host` route on a host port the namespace already listens on replaces that route, and a
+  `to-docker` route replaces the one it has. Other routes are added.
+- `--remove` removes the routes of the kind that have every field given: with no fields, every
+  route of the kind. A `from-host` route whose host port was picked matches that port too. It's an
+  error if no route matches.
 - The subnet and MTU can't change: delete the namespace first.
-- Configures of one name at once are safe: one creates the namespace, and the others add their
-  routes to it.
-
-A route given twice counts once. Routes given that listen on the same host port, or two routes to
-Docker, are an error.
+- Configures and routes of one name at once are safe: one configure creates the namespace, and the
+  routes are all added to it.
 
 Inbound routes that stay keep their host ports and their connections. Outbound changes apply to new
 connections: open ones keep working after their route is removed, UDP flows for up to 10 minutes.
 
+To set every route at once, give `configure -f` the namespace as JSON. On a running namespace it
+adds those routes, and with `--overwrite` it replaces all of the namespace's routes with them:
+
 ```sh
-network-namespace configure web --overwrite --inbound 32001:3000  # only this route
 network-namespace get web | jq 'del(.spec.routes[] | select(.to_internet))' |
   network-namespace configure web --overwrite -f -
 ```
 
 ## The namespace as JSON
 
-`get` and `configure` print a namespace, and `configure -f` takes the same JSON, ignoring `status`:
+`get`, `configure` and `route` print a namespace, and `configure -f` takes the same JSON, ignoring
+`status`:
 
 ```json
 {
@@ -144,7 +155,7 @@ inbound routes listen on, and `status.listening_ports` the ports commands inside
 {"to_docker": {"internal_port": 2375, "external_address": "127.0.0.1:2375", "external_ip": "127.0.0.2"}}
 ```
 
-`to_docker` serves the Docker API on `localhost:INTERNAL_PORT` inside (2375 by default) and sets
+`to_docker` serves the Docker API on `localhost:internal_port` inside (2375 by default) and sets
 `DOCKER_HOST` to it for commands `exec` starts. Requests pass through to the host's daemon at
 `external_address`, except that:
 
@@ -187,7 +198,7 @@ helper and every process in the namespace end with it.
   an nftables rule inside sends DNS queries to it out through the TAP device, and the daemon carries
   them on to the host's resolver.
 - **Inbound.** `from_host` routes listen on host ports and carry each connection to
-  `localhost:INTERNAL_PORT` inside.
+  `localhost:internal_port` inside.
 - **Exec** passes the caller's stdin, stdout and stderr to the helper, which starts the command on
   them and passes back its exit status.
 

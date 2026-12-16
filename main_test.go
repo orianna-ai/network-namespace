@@ -32,7 +32,7 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 
 	for _, name := range []string{"a", "b"} {
 		port := freePort(t)
-		c.namespace(name, "--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port))
+		c.namespace(name, fromHost(port, 3000))
 		c.start("exec", name, "--", "python3", "-c", serve, name)
 		waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", port), name)
 	}
@@ -64,32 +64,34 @@ func TestInboundIPv6(t *testing.T) {
 	serveIPv6 := strings.Replace(serve, `socketserver.TCPServer(("127.0.0.1", 3000), H)`,
 		ipv6Server+`(("::1", 3000), H)`, 1)
 
-	c.namespace("v6", "--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port))
+	c.namespace("v6", fromHost(port, 3000))
 	c.start("exec", "v6", "--", "python3", "-c", "import socket\n"+serveIPv6, "v6")
 	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", port), "v6")
 }
 
-// TestConfigureAddsInboundRoutes checks that configuring a namespace again with the routes it has
-// changes nothing, and an inbound route added while it runs reaches the command too, while the
-// first keeps its host port.
-func TestConfigureAddsInboundRoutes(t *testing.T) {
+// TestRouteFromHost checks that adding a route the namespace has changes nothing, and that a
+// route from the host added while a command runs reaches it too, while the first keeps its host
+// port.
+func TestRouteFromHost(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")
 
-	first := inboundPorts(t, c.namespace("web", "--inbound", "127.0.0.1:0:3000"))
+	picked := "from-host --external-ip 127.0.0.1 --internal-port 3000"
+
+	first := inboundPorts(t, c.namespace("web", picked))
 	if len(first) != 1 {
-		t.Fatalf("configure gave inbound routes on %v, want one", first)
+		t.Fatalf("route gave inbound routes on %v, want one", first)
 	}
 
 	c.start("exec", "web", "--", "python3", "-c", serve, "web")
 	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", first[0]), "web")
 
-	out, _ := c.run("configure", "web", "--inbound", "127.0.0.1:0:3000")
+	out, _ := c.route("web", picked)
 	if got := inboundPorts(t, out); !slices.Equal(got, first) {
-		t.Errorf("configuring again changed the inbound routes from %v to %v", first, got)
+		t.Errorf("adding the route again changed the inbound routes from %v to %v", first, got)
 	}
 
-	out, _ = c.run("configure", "web", "--inbound", "0:3000")
+	out, _ = c.route("web", "from-host --internal-port 3000")
 
 	both := inboundPorts(t, out)
 	if len(both) != 2 || !slices.Contains(both, first[0]) {
@@ -109,7 +111,7 @@ func TestStuckListenerLeavesTheNamespaceAnswering(t *testing.T) {
 	needs(t, "python3")
 
 	port := freePort(t)
-	c.namespace("stuck", "--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port))
+	c.namespace("stuck", fromHost(port, 3000))
 	c.start("exec", "stuck", "--", "python3", "-c", stuck)
 
 	listening := func() bool {
@@ -145,9 +147,9 @@ func TestStuckListenerLeavesTheNamespaceAnswering(t *testing.T) {
 	}
 }
 
-// TestOutboundToTheHost checks that with --outbound host the command reaches the host at the
-// gateway and at localhost, where its own listeners come first. Without it, it reaches neither.
-func TestOutboundToTheHost(t *testing.T) {
+// TestToHost checks that with a route to the host the command reaches the host at the gateway and
+// at localhost, where its own listeners come first. Without it, it reaches neither.
+func TestToHost(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3")
 
@@ -163,17 +165,17 @@ func TestOutboundToTheHost(t *testing.T) {
 	udpPort := udp.LocalAddr().(*net.UDPAddr).Port
 
 	tests := []struct {
-		name     string
-		outbound []string
-		want     map[string]string
+		name   string
+		routes []string
+		want   map[string]string
 	}{
-		{"to the host", []string{"host"}, map[string]string{
+		{"to the host", []string{"to-host"}, map[string]string{
 			"gateway-tcp": "tcp",
 			"gateway-udp": "udp-ping",
 			"localhost":   "tcp",
 			"shadowed":    "inside",
 		}},
-		{"to the internet", []string{"internet"}, map[string]string{
+		{"to the internet", []string{"to-internet"}, map[string]string{
 			"gateway-tcp": "error: ConnectionRefusedError",
 			"gateway-udp": "error: TimeoutError",
 			"localhost":   "error: ConnectionRefusedError",
@@ -187,7 +189,7 @@ func TestOutboundToTheHost(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		c.namespace(test.name, outboundArgs(test.outbound)...)
+		c.namespace(test.name, test.routes...)
 
 		out, code := c.run("exec", test.name, "--", "python3", "-c", connect, "192.168.127.1",
 			fmt.Sprint(tcpPort), fmt.Sprint(udpPort), fmt.Sprint(shadowed))
@@ -204,10 +206,10 @@ func TestOutboundToTheHost(t *testing.T) {
 	}
 }
 
-// TestConfigureOutboundToTheHost checks that a route to the host can be added to a running
-// namespace and removed with --overwrite, and a route with a port reaches the host on that port
-// only, mapped to its host port.
-func TestConfigureOutboundToTheHost(t *testing.T) {
+// TestRouteToHost checks that a route to the host can be added to a running namespace and
+// removed, and that a route with a port reaches the host on that port only, mapped to its host
+// port.
+func TestRouteToHost(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3")
 
@@ -223,19 +225,19 @@ func TestConfigureOutboundToTheHost(t *testing.T) {
 		t.Error("reached the host's localhost without a route to it")
 	}
 
-	c.run("configure", "web", "--outbound", "host")
+	c.route("web", "to-host")
 
 	if !reaches(hostPort) {
 		t.Error("didn't reach the host's localhost with a route to it")
 	}
 
-	c.run("configure", "web", "--overwrite")
+	c.route("web", "to-host --remove")
 
 	if reaches(hostPort) {
 		t.Error("reached the host's localhost after its route was removed")
 	}
 
-	c.run("configure", "web", "--outbound", "host:"+hostPort+":5432")
+	c.route("web", "to-host --internal-port 5432 --external-port "+hostPort)
 
 	if !reaches("5432") {
 		t.Error("localhost:5432 didn't reach the host's port it maps to")
@@ -353,8 +355,8 @@ func TestListAndDelete(t *testing.T) {
 	}
 }
 
-// TestConcurrentConfigure checks that configures of one name at once all succeed, whether they
-// create the namespace or add to it, and every route given is kept.
+// TestConcurrentConfigure checks that configures and routes of one name at once all succeed,
+// whether they create the namespace or add to it, and every route given is kept.
 func TestConcurrentConfigure(t *testing.T) {
 	c := newCLI(t)
 
@@ -369,9 +371,14 @@ func TestConcurrentConfigure(t *testing.T) {
 
 		for i := range 10 {
 			wg.Go(func() {
-				out, code := c.run("configure", name, "--inbound", fmt.Sprintf("0:%d", 4000+i))
-				if code != 0 || !strings.Contains(out, fmt.Sprintf(`"internal_port": %d`, 4000+i)) {
-					t.Errorf("configure %s --inbound 0:%d exited %d: %s", name, 4000+i, code, out)
+				route := fmt.Sprintf("from-host --internal-port %d", 4000+i)
+
+				if _, code := c.run("configure", name); code != 0 {
+					t.Errorf("configure %s exited %d", name, code)
+				}
+
+				if out, code := c.route(name, route); code != 0 {
+					t.Errorf("route %s %s exited %d: %s", name, route, code, out)
 				}
 			})
 		}
@@ -447,7 +454,11 @@ func TestLargeSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c.namespace("large", "-f", file)
+	if _, code := c.run("configure", "large", "-f", file); code != 0 {
+		t.Fatalf("configure -f exited %d", code)
+	}
+
+	t.Cleanup(func() { _ = c.command("delete", "large").Run() })
 
 	out, _ := c.run("get", "large")
 	if n := strings.Count(out, "to_host"); n != 8000 {
@@ -459,7 +470,7 @@ func TestLargeSpec(t *testing.T) {
 // namespace, and answers every error in JSON.
 func TestAPIRefusesBadSpecs(t *testing.T) {
 	c := newCLI(t)
-	c.namespace("api", "--outbound", "internet")
+	c.namespace("api", "to-internet")
 
 	socket := api.SocketPath(c.dir(), "api")
 	client := &http.Client{Transport: &http.Transport{
@@ -484,6 +495,14 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 			`{"routes": []}` + strings.Repeat(" ", 17<<20), 413,
 		},
 		{"the wrong method", "POST", "/v1/namespace", ``, 405},
+		{"a removal of no kind", "DELETE", "/v1/namespace/routes", `{}`, 422},
+		{
+			"a removal that matches nothing",
+			"DELETE",
+			"/v1/namespace/routes",
+			`{"to_host": {}}`,
+			404,
+		},
 		{"an unknown path", "GET", "/v1/nothing", ``, 404},
 	}
 
@@ -656,18 +675,22 @@ func TestLoopbackResolver(t *testing.T) {
 	}
 
 	tests := []struct {
-		name     string
-		outbound []string
-		want     map[string]string
+		name   string
+		routes []string
+		want   map[string]string
 	}{
-		{"to the internet", []string{"internet"}, answered},
-		{"to the internet on 443 only", []string{"internet:443", "host"}, answered},
-		{"to the host only", []string{"host"}, refused},
+		{"to the internet", []string{"to-internet"}, answered},
+		{
+			"to the internet on 443 only",
+			[]string{"to-internet --external-port 443", "to-host"},
+			answered,
+		},
+		{"to the host only", []string{"to-host"}, refused},
 		{"nowhere", nil, refused},
 	}
 
 	for _, test := range tests {
-		c.namespace(test.name, outboundArgs(test.outbound)...)
+		c.namespace(test.name, test.routes...)
 
 		out, code := c.run("exec", test.name, "--", "python3", "-c", query)
 		if code != 0 {
@@ -687,17 +710,18 @@ func TestLoopbackResolver(t *testing.T) {
 // same address.
 func TestDockerExternalIPInUse(t *testing.T) {
 	c := newCLI(t)
-	c.namespace("a", "--outbound", "docker:127.0.0.2")
+	c.namespace("a", "to-docker --external-ip 127.0.0.2")
+	c.namespace("b")
 
-	out, code := c.run("configure", "b", "--outbound", "docker:127.0.0.2")
-	if code == 0 {
-		_ = c.command("delete", "b").Run()
-
-		t.Fatalf("b configured with a's docker external_ip: %s", out)
+	if out, code := c.route("b", "to-docker --external-ip 127.0.0.2"); code == 0 {
+		t.Fatalf("b took a's docker external_ip: %s", out)
 	}
 
-	c.namespace("a", "--outbound", "docker:127.0.0.3")
-	c.namespace("b", "--outbound", "docker:127.0.0.2")
+	c.route("a", "to-docker --external-ip 127.0.0.3")
+
+	if _, code := c.route("b", "to-docker --external-ip 127.0.0.2"); code != 0 {
+		t.Errorf("b couldn't take the docker external_ip a gave up: exited %d", code)
+	}
 }
 
 // TestAnyName checks that any string without control characters names a namespace.
@@ -746,25 +770,74 @@ func TestExecNotRunning(t *testing.T) {
 	}
 }
 
-// TestConfigureReplacesPickedPort checks that an inbound route on the host port a picked port
+// TestRouteRemove checks that --remove removes the routes that have every field given, matching a
+// route from the host by the port it picked, and that it's an error when none does.
+func TestRouteRemove(t *testing.T) {
+	c := newCLI(t)
+
+	out := c.namespace(
+		"web",
+		"from-host --internal-port 3000",
+		"to-internet",
+		"to-host --internal-port 5432",
+	)
+
+	picked := inboundPorts(t, out)
+	if len(picked) != 1 {
+		t.Fatalf("route gave inbound routes on %v, want one", picked)
+	}
+
+	for _, route := range []string{
+		fmt.Sprintf("from-host --external-port %d --remove", picked[0]),
+		"to-internet --remove",
+	} {
+		if _, code := c.route("web", route); code != 0 {
+			t.Errorf("route web %s exited %d", route, code)
+		}
+	}
+
+	_, stderr, code := c.runWithStderr("route", "web", "to-internet", "--remove")
+	if code != 125 || !strings.Contains(stderr, "no route matches to-internet") {
+		t.Errorf("removing a route the namespace hasn't exited %d: %q", code, stderr)
+	}
+
+	out, _ = c.run("get", "web")
+	if strings.Contains(out, "from_host") || strings.Contains(out, "to_internet") ||
+		!strings.Contains(out, "to_host") {
+		t.Errorf("get web = %s, want only the route to the host", out)
+	}
+}
+
+// TestRouteNotRunning checks that route doesn't create a namespace, and says it isn't running.
+func TestRouteNotRunning(t *testing.T) {
+	c := newCLI(t)
+
+	_, stderr, code := c.runWithStderr("route", "missing", "to-internet")
+	if code != 125 || !strings.Contains(stderr, "no namespace of that name is running") {
+		t.Errorf("route on a namespace that isn't running exited %d: %q", code, stderr)
+	}
+}
+
+// TestRouteReplacesPickedPort checks that a route from the host on the host port a picked port
 // listens on replaces that route.
-func TestConfigureReplacesPickedPort(t *testing.T) {
+func TestRouteReplacesPickedPort(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")
 
-	ports := inboundPorts(t, c.namespace("picked", "--inbound", "127.0.0.1:0:3000"))
+	ports := inboundPorts(
+		t,
+		c.namespace("picked", "from-host --external-ip 127.0.0.1 --internal-port 3000"),
+	)
 	if len(ports) != 1 {
-		t.Fatalf("configure gave inbound routes on %v, want one", ports)
+		t.Fatalf("route gave inbound routes on %v, want one", ports)
 	}
 
 	c.start("exec", "picked", "--", "python3", "-c",
 		strings.Replace(serve, "3000", "4000", 1), "four")
 
-	route := fmt.Sprintf("127.0.0.1:%d:4000", ports[0])
-
-	out, code := c.run("configure", "picked", "--inbound", route)
+	out, code := c.route("picked", fromHost(ports[0], 4000))
 	if code != 0 {
-		t.Fatalf("configure on the picked port exited %d", code)
+		t.Fatalf("route on the picked port exited %d", code)
 	}
 
 	if got := inboundPorts(t, out); !slices.Equal(got, ports) {
@@ -786,8 +859,21 @@ func TestStartFailure(t *testing.T) {
 
 	port := l.Addr().(*net.TCPAddr).Port
 
-	_, stderr, code := c.runWithStderr(
-		"configure", "taken", "--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port))
+	spec := fmt.Sprintf(
+		`{"spec": {"routes": [{"from_host": {"external_ip": "127.0.0.1", "external_port": %d, `+
+			`"internal_port": 3000}}]}}`,
+		port,
+	)
+
+	command := c.command("configure", "taken", "-f", "-")
+	command.Stdin = strings.NewReader(spec)
+
+	var stderrBuilder strings.Builder
+
+	command.Stderr = &stderrBuilder
+	_ = command.Run()
+
+	stderr, code := stderrBuilder.String(), command.ProcessState.ExitCode()
 	if code != 125 || !strings.HasPrefix(stderr, "network-namespace: taken failed to start: ") ||
 		!strings.Contains(stderr, "address already in use") || strings.Count(stderr, "\n") != 1 {
 		t.Errorf("configure on a port in use exited %d: %q", code, stderr)
@@ -925,19 +1011,33 @@ func (c cli) start(args ...string) *exec.Cmd {
 	return command
 }
 
-// namespace configures the namespace `name` with `args`, deletes it when the test ends, and
-// returns it as configure prints it.
-func (c cli) namespace(name string, args ...string) string {
+// namespace configures the namespace `name`, adds each of `routes` to it, deletes it when the test
+// ends, and returns it as it prints last.
+func (c cli) namespace(name string, routes ...string) string {
 	c.t.Helper()
 
-	out, code := c.run(append([]string{"configure", name}, args...)...)
+	out, code := c.run("configure", name)
 	if code != 0 {
 		c.t.Fatalf("configure %s exited %d", name, code)
 	}
 
 	c.t.Cleanup(func() { _ = c.command("delete", name).Run() })
 
+	for _, route := range routes {
+		if out, code = c.route(name, route); code != 0 {
+			c.t.Fatalf("route %s %s exited %d", name, route, code)
+		}
+	}
+
 	return out
+}
+
+// route runs route for the namespace `name` with `route`, its kind and flags, and returns its
+// stdout and exit code.
+func (c cli) route(name, route string) (string, int) {
+	c.t.Helper()
+
+	return c.run(append([]string{"route", name}, strings.Fields(route)...)...)
 }
 
 // serve is a Python HTTP server on 127.0.0.1:3000 that answers every GET with its first argument.
@@ -1122,14 +1222,13 @@ func echoTCP(t *testing.T, l net.Listener) {
 	}()
 }
 
-// outboundArgs is an --outbound flag for each of `routes`.
-func outboundArgs(routes []string) []string {
-	var args []string
-	for _, route := range routes {
-		args = append(args, "--outbound", route)
-	}
-
-	return args
+// fromHost is a route from the host's 127.0.0.1:`externalPort` to `internalPort` inside.
+func fromHost(externalPort, internalPort int) string {
+	return fmt.Sprintf(
+		"from-host --external-ip 127.0.0.1 --external-port %d --internal-port %d",
+		externalPort,
+		internalPort,
+	)
 }
 
 // results reads the "key value" lines a Python program printed.
