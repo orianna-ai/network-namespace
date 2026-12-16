@@ -15,7 +15,7 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-//go:embed shim.c
+//go:embed csource/shim.c
 var source []byte
 
 // The environment variables that put a command in a namespace, besides DYLD_INSERT_LIBRARIES.
