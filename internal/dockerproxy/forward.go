@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -50,13 +49,6 @@ func (p *Proxy) inspectContainer(id string) (container, error) {
 		Running: inspect.State.Running,
 		Ports:   inspect.NetworkSettings.Ports,
 	}, nil
-}
-
-// containerOwner is the name of the namespace that created a container, or "" if none did.
-func (p *Proxy) containerOwner(id string) (string, error) {
-	inspected, err := p.inspectContainer(id)
-
-	return inspected.Labels[Label], err
 }
 
 // afterStart forwards a container's ports before its start returns, so a boot can connect to
@@ -106,16 +98,6 @@ func (p *Proxy) forwardContainer(id string) {
 			}
 		}
 	}
-}
-
-// filters is the Docker API filter for the namespace's containers, with `more` filters.
-func (p *Proxy) filters(more map[string][]string) string {
-	filters := map[string][]string{"label": {Label + "=" + p.namespace}}
-	maps.Copy(filters, more)
-
-	encoded, _ := json.Marshal(filters)
-
-	return url.QueryEscape(string(encoded))
 }
 
 // sync forwards the ports of every running container of the namespace's, and closes the forwards

@@ -395,3 +395,15 @@ func (p *Proxy) imagePorts(image string) []string {
 
 	return ports
 }
+
+// createVolume creates the volume `name`, labelled with the namespace's name, unless it exists.
+func (p *Proxy) createVolume(name string) error {
+	labels := map[string]string{Label: p.namespace}
+
+	body, err := json.Marshal(map[string]any{"Name": name, "Labels": labels})
+	if err != nil {
+		return err
+	}
+
+	return p.call(p.ctx, http.MethodPost, "/volumes/create", strings.NewReader(string(body)), nil)
+}
