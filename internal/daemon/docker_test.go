@@ -1,0 +1,170 @@
+//go:build linux
+
+package daemon
+
+import (
+	"net/netip"
+	"testing"
+
+	"github.com/orianna-ai/network-namespace/internal/api"
+)
+
+// TestSameDocker checks which routes to Docker sameDocker counts as the one running.
+func TestSameDocker(t *testing.T) {
+	running := api.ToDocker{
+		InternalPort: 2375,
+		DockerHost:   "unix:///d.sock",
+		ExternalIP:   "127.0.0.2",
+	}
+
+	tests := []struct {
+		name  string
+		route api.ToDocker
+		want  bool
+	}{
+		{name: "the same", route: running, want: true},
+		{
+			name:  "no external IP",
+			route: api.ToDocker{InternalPort: 2375, DockerHost: "unix:///d.sock"},
+			want:  true,
+		},
+		{
+			name: "another external IP",
+			route: api.ToDocker{
+				InternalPort: 2375,
+				DockerHost:   "unix:///d.sock",
+				ExternalIP:   "127.0.0.3",
+			},
+			want: false,
+		},
+		{
+			name:  "another internal port",
+			route: api.ToDocker{InternalPort: 2376, DockerHost: "unix:///d.sock"},
+			want:  false,
+		},
+		{
+			name:  "another Docker host",
+			route: api.ToDocker{InternalPort: 2375, DockerHost: "unix:///e.sock"},
+			want:  false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sameDocker(test.route, running); got != test.want {
+				t.Errorf("sameDocker = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// TestLockExternalIP checks which external IP a route to Docker gets, and that one another
+// namespace holds is refused.
+func TestLockExternalIP(t *testing.T) {
+	tests := []struct {
+		name string
+
+		// others are the IPs other namespaces hold.
+		others []string
+
+		// held is the IP the namespace holds already, if any.
+		held string
+
+		// route is the route's external IP.
+		route string
+
+		// want is the IP the route gets, or "" if it's refused.
+		want string
+	}{
+		{name: "the first free one", want: "127.0.0.2"},
+		{name: "skipping a taken one", others: []string{"127.0.0.2"}, want: "127.0.0.3"},
+		{name: "keeping its own", held: "127.0.0.5", want: "127.0.0.5"},
+		{name: "naming its own", held: "127.0.0.5", route: "127.0.0.5", want: "127.0.0.5"},
+		{name: "naming a free one", held: "127.0.0.5", route: "127.0.0.6", want: "127.0.0.6"},
+		{name: "naming another namespace's", others: []string{"127.0.0.7"}, route: "127.0.0.7"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+
+			for _, ip := range test.others {
+				other := &Daemon{root: root}
+
+				held, err := other.tryLockIP(netip.MustParseAddr(ip))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				t.Cleanup(func() { other.setIPLock(nil) })
+				other.setIPLock(held)
+			}
+
+			d := &Daemon{root: root}
+
+			t.Cleanup(func() { d.setIPLock(nil) })
+
+			if test.held != "" {
+				held, err := d.tryLockIP(netip.MustParseAddr(test.held))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				d.setIPLock(held)
+			}
+
+			held, err := d.lockExternalIP(&api.ToDocker{ExternalIP: test.route})
+			if test.want == "" {
+				if err == nil {
+					t.Errorf("lockExternalIP = %s, want an error", held.ip)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if held != d.heldIP {
+				defer held.lock.Close()
+			}
+
+			if got := held.ip.String(); got != test.want {
+				t.Errorf("lockExternalIP = %s, want %s", got, test.want)
+			}
+		})
+	}
+}
+
+// TestDockerRollback checks that a change to the route to Docker that fails, here because its
+// internal port is taken inside, goes back to the route as it was, with the IP it held.
+func TestDockerRollback(t *testing.T) {
+	route := api.Route{ToDocker: &api.ToDocker{InternalPort: 2375, DockerHost: "unix:///none.sock"}}
+
+	d, err := Start(t.TempDir(), "rollback", api.NamespaceSpec{Routes: []api.Route{route}})
+	if err != nil {
+		t.Skipf("can't start a namespace here: %v", err)
+	}
+	defer d.Close()
+
+	taken, err := d.ns.Listen("127.0.0.1:2376")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+
+	moved := api.Route{ToDocker: &api.ToDocker{InternalPort: 2376, DockerHost: "unix:///none.sock"}}
+	if err := d.Replace(api.NamespaceSpec{Routes: []api.Route{moved}}); err == nil {
+		t.Fatal("Replace onto a taken port succeeded")
+	}
+
+	got := d.Get().Routes
+	if len(got) != 1 || got[0].ToDocker == nil {
+		t.Fatalf("routes after the rollback = %v, want the route to Docker", got)
+	}
+
+	if docker := *got[0].ToDocker; docker.InternalPort != 2375 || docker.ExternalIP == "" {
+		t.Errorf("route to Docker after the rollback = %+v, want port 2375 and its IP", docker)
+	}
+}
