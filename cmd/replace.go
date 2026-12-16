@@ -49,7 +49,7 @@ again. A running namespace's subnet and mtu can't change: delete it first.`,
 			return errors.New("give the namespace with -f FILE, or -f - for stdin")
 		}
 
-		spec, err := api.ReadSpec(replaceFile, name, cmd.InOrStdin())
+		spec, err := readSpec(replaceFile, name, cmd.InOrStdin())
 		if err != nil {
 			return err
 		}

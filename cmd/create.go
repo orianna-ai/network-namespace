@@ -56,7 +56,7 @@ routes to it.`,
 
 		if createFile != "" {
 			var err error
-			if spec, err = api.ReadSpec(createFile, name, cmd.InOrStdin()); err != nil {
+			if spec, err = readSpec(createFile, name, cmd.InOrStdin()); err != nil {
 				return err
 			}
 		}
