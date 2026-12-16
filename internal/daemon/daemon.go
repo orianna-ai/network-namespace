@@ -520,6 +520,7 @@ func (d *Daemon) Close() {
 
 		if d.docker != nil {
 			d.docker.Close()
+			d.docker.Remove()
 		}
 
 		if d.outbound != nil {

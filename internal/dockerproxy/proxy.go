@@ -37,11 +37,13 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
-// Label is the label on each container a namespace creates, set to the namespace's name.
+// Label is the label on each container, volume and network a namespace creates, set to the
+// namespace's name.
 const Label = "network-namespace.name"
 
 var (
 	createPath = regexp.MustCompile(`^(/v[0-9.]+)?/containers/create$`)
+	labelPath  = regexp.MustCompile(`^(/v[0-9.]+)?/(networks|volumes)/create$`)
 	buildPath  = regexp.MustCompile(`^(/v[0-9.]+)?/build$`)
 	startPath  = regexp.MustCompile(`^(/v[0-9.]+)?/containers/([^/]+)/start$`)
 	swarmPath  = regexp.MustCompile(
@@ -119,6 +121,13 @@ func (p *Proxy) handler(reverse *httputil.ReverseProxy) http.Handler {
 
 		if post && createPath.MatchString(clean) {
 			if err := p.rewriteCreate(r); err != nil {
+				refuse(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+
+		if post && labelPath.MatchString(clean) {
+			if err := rewriteRequest(r, p.labelBody); err != nil {
 				refuse(w, http.StatusBadRequest, err)
 				return
 			}
@@ -213,6 +222,24 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Proxy) rewriteCreate(r *http.Request) error {
+	if err := rewriteRequest(r, p.rewriteBody); err != nil {
+		return err
+	}
+
+	body, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+
+	for _, name := range namedVolumes(body) {
+		if err := p.createVolume(name); err != nil {
+			return fmt.Errorf("create volume %s: %w", name, err)
+		}
+	}
+
+	return nil
+}
+
+// rewriteRequest replaces `r`'s body with what `rewrite` makes of it.
+func rewriteRequest(r *http.Request, rewrite func([]byte) ([]byte, error)) error {
 	body, err := io.ReadAll(r.Body)
 	r.Body.Close()
 
@@ -220,7 +247,7 @@ func (p *Proxy) rewriteCreate(r *http.Request) error {
 		return err
 	}
 
-	body, err = p.rewriteBody(body)
+	body, err = rewrite(body)
 	if err != nil {
 		return err
 	}
@@ -231,6 +258,20 @@ func (p *Proxy) rewriteCreate(r *http.Request) error {
 	r.TransferEncoding = nil
 
 	return nil
+}
+
+// labelBody labels a network or volume create request's body with the namespace's name.
+func (p *Proxy) labelBody(body []byte) ([]byte, error) {
+	object, err := decodeObject(body)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := p.label(object); err != nil {
+		return nil, err
+	}
+
+	return json.Marshal(object)
 }
 
 // binding is where a container port is published on the host.
@@ -289,6 +330,10 @@ func (p *Proxy) rewriteBody(body []byte) ([]byte, error) {
 		}
 	}
 
+	if err := p.labelMounts(host); err != nil {
+		return nil, err
+	}
+
 	if hostRaw != nil || len(bindings) > 0 {
 		if create[cmp.Or(hostKey, "HostConfig")], err = json.Marshal(host); err != nil {
 			return nil, err
@@ -300,6 +345,81 @@ func (p *Proxy) rewriteBody(body []byte) ([]byte, error) {
 	}
 
 	return json.Marshal(create)
+}
+
+// labelMounts labels the volumes the container's mounts of type volume create with the namespace's
+// name, through their VolumeOptions, so that the namespace removes them when it ends.
+func (p *Proxy) labelMounts(host map[string]json.RawMessage) error {
+	key, raw := member(host, "Mounts")
+	if raw == nil {
+		return nil
+	}
+
+	var mounts []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &mounts); err != nil {
+		return fmt.Errorf("mounts: %w", err)
+	}
+
+	for _, mount := range mounts {
+		var kind string
+		if _, raw := member(mount, "Type"); raw != nil {
+			_ = json.Unmarshal(raw, &kind)
+		}
+
+		if kind != "volume" {
+			continue
+		}
+
+		optionsKey, optionsRaw := member(mount, "VolumeOptions")
+		options := map[string]json.RawMessage{}
+
+		if optionsRaw != nil {
+			var err error
+			if options, err = decodeObject(optionsRaw); err != nil {
+				return fmt.Errorf("VolumeOptions: %w", err)
+			}
+		}
+
+		if err := p.label(options); err != nil {
+			return err
+		}
+
+		var err error
+		if mount[cmp.Or(optionsKey, "VolumeOptions")], err = json.Marshal(options); err != nil {
+			return err
+		}
+	}
+
+	var err error
+
+	host[key], err = json.Marshal(mounts)
+
+	return err
+}
+
+// namedVolumes lists the named volumes a container create request's binds mount, as NAME:PATH.
+// Docker creates those that don't exist, unlabelled.
+func namedVolumes(body []byte) []string {
+	var create struct {
+		HostConfig struct {
+			Binds []string
+		}
+	}
+
+	if json.Unmarshal(body, &create) != nil {
+		return nil
+	}
+
+	var names []string
+
+	for _, bind := range create.HostConfig.Binds {
+		source, _, found := strings.Cut(bind, ":")
+		if found && source != "" && !strings.ContainsAny(source[:1], "/.~") {
+			names = append(names, source)
+		}
+	}
+
+	return names
 }
 
 // checkNetworkMode refuses the host's network, which has the host's ports, and the network of a
@@ -832,27 +952,7 @@ func (p *Proxy) Close() {
 var upstreamClient = &http.Client{Timeout: 30 * time.Second}
 
 func (p *Proxy) get(path string, v any) error {
-	request, err := http.NewRequestWithContext(
-		p.ctx,
-		http.MethodGet,
-		"http://"+p.Upstream+path,
-		nil,
-	)
-	if err != nil {
-		return err
-	}
-
-	response, err := upstreamClient.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode != http.StatusOK {
-		return errors.New(response.Status)
-	}
-
-	return json.NewDecoder(response.Body).Decode(v)
+	return p.call(p.ctx, http.MethodGet, path, nil, v)
 }
 
 // pipe copies between client and upstream, reading each through its reader, which may hold what
