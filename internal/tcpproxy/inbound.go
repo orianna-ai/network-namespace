@@ -31,6 +31,15 @@ type inboundPort struct {
 
 	// listener listens on the host port.
 	listener net.Listener
+
+	// mu guards conns and closed.
+	mu sync.Mutex
+
+	// conns are the connections open through the port, on both sides.
+	conns map[net.Conn]bool
+
+	// closed is whether the port was closed, after which it closes each connection it's given.
+	closed bool
 }
 
 // Inbound carries a namespace's from_host routes: host ports that reach ports inside.
@@ -51,10 +60,11 @@ func NewInbound(network Network) *Inbound {
 }
 
 // Set makes the proxied ports `routes`, and returns them as they listen, in the same order. A port
-// that stays keeps listening, with its connections; a route with no host port keeps the host port
-// it had before for the same port inside. When a new one can't listen, nothing changes, except
-// where a route moves a host port to another address: the old address closes before the new one
-// listens, and if that fails and the old one can't listen again either, the error says so.
+// that stays keeps listening, with its connections, and a port removed closes its connections. A
+// route with no host port keeps the host port it had before for the same port inside. When a new
+// one can't listen, nothing changes, except where a route moves a host port to another address:
+// the old address closes before the new one listens, and if that fails and the old one can't
+// listen again either, the error says so.
 func (p *Inbound) Set(routes []api.FromHost) ([]api.FromHost, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -145,7 +155,7 @@ func (p *Inbound) Set(routes []api.FromHost) ([]api.FromHost, error) {
 	}
 
 	for key, existing := range removed {
-		_ = existing.listener.Close()
+		existing.close()
 
 		delete(p.ports, key)
 	}
@@ -158,7 +168,7 @@ func (p *Inbound) Set(routes []api.FromHost) ([]api.FromHost, error) {
 		key := hostAddress(o.route)
 		p.ports[key] = o
 
-		go serve(o.listener, p.dialer(key))
+		go serve(o.listener, o.handler(p.dialer(key)))
 	}
 
 	return listening, nil
@@ -173,15 +183,17 @@ func (p *Inbound) reopen(keys []netip.AddrPort, removed map[netip.AddrPort]*inbo
 		o, err := listen(removed[key].route)
 		if err != nil {
 			delete(p.ports, key)
+			removed[key].close()
 
 			errs = append(errs, fmt.Errorf("the route it replaced is gone: %w", err))
 
 			continue
 		}
 
-		p.ports[key] = o
+		removed[key].listener = o.listener
+		p.ports[key] = removed[key]
 
-		go serve(o.listener, p.dialer(key))
+		go serve(o.listener, removed[key].handler(p.dialer(key)))
 	}
 
 	return errors.Join(errs...)
@@ -205,7 +217,7 @@ func listen(route api.FromHost) (*inboundPort, error) {
 
 	route.ExternalPort = uint16(listener.Addr().(*net.TCPAddr).Port)
 
-	return &inboundPort{route: route, listener: listener}, nil
+	return &inboundPort{route: route, listener: listener, conns: map[net.Conn]bool{}}, nil
 }
 
 // onPort reports whether one of `ports` listens on the host port `port`, which isn't 0.
@@ -273,9 +285,8 @@ func (p *Inbound) Close() {
 	_, _ = p.Set(nil)
 }
 
-// serve accepts connections on `listener` until it closes, and pipes each one to a connection
-// `dial` opens.
-func serve(listener net.Listener, dial func() (net.Conn, error)) {
+// serve accepts connections on `listener` until it closes, and handles each one with `handle`.
+func serve(listener net.Listener, handle func(client net.Conn)) {
 	for {
 		client, err := listener.Accept()
 		if err != nil {
@@ -286,16 +297,84 @@ func serve(listener net.Listener, dial func() (net.Conn, error)) {
 			return
 		}
 
-		go func() {
-			defer client.Close()
+		go handle(client)
+	}
+}
 
-			upstream, err := dial()
-			if err != nil {
-				return
-			}
-			defer upstream.Close()
+// dialAndPipe pipes `client` to a connection `dial` opens, until both close.
+func dialAndPipe(client net.Conn, dial func() (net.Conn, error)) {
+	defer client.Close()
 
-			netstack.Pipe(client, upstream)
-		}()
+	upstream, err := dial()
+	if err != nil {
+		return
+	}
+	defer upstream.Close()
+
+	netstack.Pipe(client, upstream)
+}
+
+// handler pipes each connection to the port to a connection `dial` opens.
+func (o *inboundPort) handler(dial func() (net.Conn, error)) func(client net.Conn) {
+	return func(client net.Conn) { o.pipe(client, dial) }
+}
+
+// pipe pipes `client` to a connection `dial` opens, until both close or the port does.
+func (o *inboundPort) pipe(client net.Conn, dial func() (net.Conn, error)) {
+	if !o.track(client) {
+		return
+	}
+	defer o.untrack(client)
+
+	upstream, err := dial()
+	if err != nil {
+		return
+	}
+
+	if !o.track(upstream) {
+		return
+	}
+	defer o.untrack(upstream)
+
+	netstack.Pipe(client, upstream)
+}
+
+// track adds `conn` to the port's connections, or, if the port was closed, closes it and reports
+// false.
+func (o *inboundPort) track(conn net.Conn) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	if o.closed {
+		_ = conn.Close()
+		return false
+	}
+
+	o.conns[conn] = true
+
+	return true
+}
+
+// untrack closes `conn`, and removes it from the port's connections.
+func (o *inboundPort) untrack(conn net.Conn) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	_ = conn.Close()
+
+	delete(o.conns, conn)
+}
+
+// close stops listening, and closes the connections open through the port.
+func (o *inboundPort) close() {
+	_ = o.listener.Close()
+
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	o.closed = true
+
+	for conn := range o.conns {
+		_ = conn.Close()
 	}
 }

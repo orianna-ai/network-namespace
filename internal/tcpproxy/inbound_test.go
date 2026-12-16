@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
@@ -116,6 +118,106 @@ func TestFailedSetKeepsMovedPort(t *testing.T) {
 	}
 
 	expectReaches(t, at("127.0.0.1", port), "3000")
+}
+
+// Removing a route closes the connections open through it, on the host's side and inside, and
+// leaves the other routes' connections open, as does a set that fails.
+func TestSetClosesRemovedRoutesConnections(t *testing.T) {
+	inside := holdNamespace{conns: make(chan net.Conn, 2)}
+
+	f := NewInbound(inside)
+	defer f.Close()
+
+	routes, err := f.Set([]api.FromHost{
+		{ExternalIP: "127.0.0.1", InternalPort: 3000},
+		{ExternalIP: "127.0.0.1", InternalPort: 4000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	removed, removedInside := hold(t, inside, routes[0].ExternalPort)
+	kept, keptInside := hold(t, inside, routes[1].ExternalPort)
+
+	taken := takenPort(t)
+	if _, err := f.Set([]api.FromHost{
+		routes[1],
+		{ExternalIP: "127.0.0.1", ExternalPort: taken, InternalPort: 5000},
+	}); err == nil {
+		t.Fatal("setting a taken port succeeded")
+	}
+
+	if isClosed(removed) {
+		t.Fatal("a set that failed closed a connection")
+	}
+
+	if _, err := f.Set(routes[1:]); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name   string
+		conn   net.Conn
+		closed bool
+	}{
+		{"the removed route's, on the host", removed, true},
+		{"the removed route's, inside", removedInside, true},
+		{"the kept route's, on the host", kept, false},
+		{"the kept route's, inside", keptInside, false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if closed := isClosed(test.conn); closed != test.closed {
+				t.Errorf("closed: %v, want %v", closed, test.closed)
+			}
+		})
+	}
+}
+
+// holdNamespace keeps every connection open, and passes its inside end to conns.
+type holdNamespace struct {
+	// conns receives the inside end of each connection.
+	conns chan net.Conn
+}
+
+func (h holdNamespace) Dial(uint16) (net.Conn, error) {
+	insideEnd, outsideEnd := net.Pipe()
+	h.conns <- insideEnd
+
+	return outsideEnd, nil
+}
+
+func (holdNamespace) Listen(string) (net.Listener, error) { return nil, errors.New("no listen") }
+
+// hold connects to `port` on the host's loopback, and returns the connection and its end inside
+// `inside`.
+func hold(t *testing.T, inside holdNamespace, port uint16) (net.Conn, net.Conn) {
+	t.Helper()
+
+	conn, err := net.Dial("tcp", at("127.0.0.1", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { conn.Close() })
+
+	select {
+	case insideEnd := <-inside.conns:
+		return conn, insideEnd
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection didn't reach inside")
+		return nil, nil
+	}
+}
+
+// isClosed reports whether reading `conn` finds it closed within a second.
+func isClosed(conn net.Conn) bool {
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+
+	_, err := conn.Read(make([]byte, 1))
+
+	return err != nil && !errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 // echoNamespace answers every connection with the port inside it was dialed on.

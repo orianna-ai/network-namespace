@@ -64,7 +64,9 @@ func (p *Outbound) Add(port uint16, target netip.AddrPort, owner string) (Outbou
 	proxied := &OutboundPort{Port: port, Target: target.String(), Owner: owner, listener: listener}
 	p.ports[port] = proxied
 
-	go serve(listener, func() (net.Conn, error) { return net.Dial("tcp", target.String()) })
+	dial := func() (net.Conn, error) { return net.Dial("tcp", target.String()) }
+
+	go serve(listener, func(client net.Conn) { dialAndPipe(client, dial) })
 
 	return *proxied, nil
 }
