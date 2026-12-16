@@ -294,6 +294,7 @@ func TestConfigureAddsInboundRoutes(t *testing.T) {
 	c := newCLI(t)
 	t.Cleanup(func() {
 		home := strings.TrimPrefix(c.env[len(c.env)-1], "HOME=")
+
 		logs, _ := filepath.Glob(home + "/.network-namespace/*.log")
 		for _, l := range logs {
 			b, _ := os.ReadFile(l)

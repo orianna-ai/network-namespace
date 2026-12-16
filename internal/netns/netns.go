@@ -229,6 +229,7 @@ func (n *Namespace) Dial(port uint16) (net.Conn, error) {
 	start := time.Now()
 	conn, err := n.dial(netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), port))
 	slog.Info("DEBUG dial4", "took", time.Since(start), "err", err)
+
 	if err != nil {
 		start = time.Now()
 		conn, err = n.dial(netip.AddrPortFrom(netip.IPv6Loopback(), port))
