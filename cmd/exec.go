@@ -15,8 +15,8 @@ var execCmd = &cobra.Command{
 	Long: `Run COMMAND in the running namespace NAME, with exec's stdin, stdout, stderr,
 working directory and environment, and exit with its exit status, or 128+N if signal N ended it.
 If COMMAND doesn't start, exec says why and exits 127 if it wasn't found and 126 if it couldn't be
-run. If exec itself fails, as when NAME isn't running, it exits 125. SIGINT, SIGTERM, SIGHUP and
-SIGQUIT sent to exec go to the command.
+run. If exec itself fails, as when NAME isn't running, it exits 125. SIGINT, SIGTERM, SIGHUP,
+SIGQUIT and SIGCONT sent to exec go to the command, so timeout(1) ends a stopped one.
 
 Flags after NAME belong to COMMAND, so -- is optional: a -- right after NAME is dropped.
 

@@ -52,10 +52,11 @@ A `NAME` is up to 63 letters, digits, `.`, `_` and `-`, starting with a letter o
 `web` or `pr-123`.
 
 A namespace runs in the background until it's deleted, and doesn't survive a reboot. `exec` exits
-with its command's status, or 128+N if signal N ended it, and passes SIGINT, SIGTERM, SIGHUP and
-SIGQUIT on to it. If the command doesn't start, `exec` says why and exits 127 if it wasn't found
-and 126 if it couldn't be run. If `exec` itself fails, as when the namespace isn't running, it exits
-125. The other commands exit 0, or 125 on an error.
+with its command's status, or 128+N if signal N ended it, and passes SIGINT, SIGTERM, SIGHUP,
+SIGQUIT and SIGCONT on to it, so `timeout` ends a stopped command. If the command doesn't start,
+`exec` says why and exits 127 if it wasn't found and 126 if it couldn't be run. If `exec` itself
+fails, as when the namespace isn't running, it exits 125. The other commands exit 0, or 125 on an
+error.
 
 ## Routes
 

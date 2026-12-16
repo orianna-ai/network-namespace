@@ -343,6 +343,42 @@ func TestExecSignal(t *testing.T) {
 	}
 }
 
+// TestExecTimeoutEndsAStoppedCommand checks that timeout(1) ends a command exec runs that has
+// stopped, as timeout sends SIGCONT after SIGTERM, and exec passes both on.
+func TestExecTimeoutEndsAStoppedCommand(t *testing.T) {
+	needs(t, "timeout")
+
+	c := newCLI(t)
+	c.namespace("stopped")
+
+	command := exec.Command("timeout", "1", c.bin, "exec", "stopped", "sh", "-c", "kill -STOP $$")
+	command.Env = c.env
+
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+
+	go func() {
+		_ = command.Wait()
+
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = command.Process.Kill()
+
+		t.Fatal("timeout 1 exec of a stopped command ran over 10s")
+	}
+
+	if code := command.ProcessState.ExitCode(); code != 124 {
+		t.Errorf("timeout exited %d, want 124", code)
+	}
+}
+
 // TestExecDoesNotInheritTheHelperSocket checks that commands inside don't inherit the socket the
 // daemon talks to the helper over.
 func TestExecDoesNotInheritTheHelperSocket(t *testing.T) {
