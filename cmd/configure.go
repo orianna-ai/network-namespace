@@ -49,7 +49,8 @@ Routes:
   --outbound docker:EXTERNAL_IP
       Use the host's Docker daemon, at DOCKER_HOST inside. Containers publish their ports on
       EXTERNAL_IP on the host, and those ports reach localhost inside.
-Private and link-local addresses, such as the cloud's metadata server, are never reachable.
+Private, link-local and special-purpose addresses, such as the cloud's metadata server, are
+never reachable.
 
 On a running namespace:
   - A route it already has stays as it is, so configuring it twice the same way changes nothing.

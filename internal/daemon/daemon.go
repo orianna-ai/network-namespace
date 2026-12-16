@@ -40,8 +40,12 @@ type Daemon struct {
 	docker      *dockerproxy.Proxy
 	dockerRoute api.ToDocker
 	outbound    *tcpproxy.Outbound
-	policy      atomic.Pointer[firewall.Policy]
-	denied      sync.Map
+
+	// policy decides where connections commands inside open may go.
+	policy atomic.Pointer[firewall.Policy]
+
+	// denied is when each destination was last refused, a time.Time by netip.AddrPort.
+	denied sync.Map
 
 	mu       sync.Mutex
 	spec     api.Spec
