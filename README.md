@@ -74,6 +74,31 @@ namespace's name unless it's set, so two namespaces running Compose in same-name
 with the same `name:`, get containers of their own. `delete` removes the containers, volumes and
 networks the namespace created.
 
+## How it works
+
+The CLI (`cmd`) asks `client` to talk to a namespace's daemon over a Unix socket. `create` starts
+that daemon in the background; it serves an HTTP API (`server`) and starts a helper inside new
+user, network, IPC and UTS namespaces, which brings up loopback and a TAP device and runs
+commands. A userspace TCP/IP stack in the daemon (`netstack`) serves the TAP device: `firewall`
+decides where each connection a command opens may go, and the daemon carries it out over an
+ordinary socket. `tcpproxy` carries host ports in to ports inside, and `dockerproxy` serves the
+Docker API inside for `to-docker`.
+
+| Package | Does |
+|---|---|
+| `api` | The namespace and its routes as JSON, and their validation |
+| `client` | Starts a namespace's daemon, and calls its API |
+| `daemon` | Runs one namespace: its helper, network stack, routes and proxies |
+| `server` | Serves the daemon's HTTP API and exec socket |
+| `netns` | Starts the helper inside the namespaces, and asks it for sockets and commands |
+| `netstack` | gVisor's TCP/IP stack on the TAP device, for connections out |
+| `firewall` | Where a connection out may go, by the routes |
+| `tcpproxy` | Host ports to ports inside, and ports inside to containers on the host |
+| `dockerproxy` | The Docker API proxy: labels, publish addresses and port forwards |
+| `paths` | Where each namespace keeps its sockets, lock and log |
+| `seqpacket`, `unixsocket` | JSON messages with file descriptors, and Unix sockets with long paths |
+| `sockdiag` | The sockets listening inside, from the kernel's socket diagnostics |
+
 ## Limits
 
 - Only the network is private. Commands inside see the host's files and processes as the same
