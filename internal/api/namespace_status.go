@@ -16,6 +16,7 @@ type NamespaceStatus struct {
 
 	// ListeningPorts are the TCP ports listening inside, on any address, sorted: those commands
 	// inside listen on, and those the namespace's containers publish, which reach localhost inside,
-	// but not the port of the route to Docker's API. They're TCP only: a UDP socket is never listed.
+	// but not the port of the route to Docker's API. They're TCP only: a UDP socket is never
+	// listed.
 	ListeningPorts []uint16 `json:"listening_ports"`
 }
