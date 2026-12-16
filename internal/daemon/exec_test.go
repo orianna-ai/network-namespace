@@ -7,6 +7,7 @@ import (
 	"testing"
 )
 
+// TestEnv checks a command's environment inside, with and without a route to Docker.
 func TestEnv(t *testing.T) {
 	d := &Daemon{name: "web"}
 
@@ -16,32 +17,35 @@ func TestEnv(t *testing.T) {
 		dockerPort uint16
 		want       []string
 	}{
-		{"no Docker", []string{"A=1"}, 0, []string{"A=1", "NETWORK_NAMESPACE=web"}},
 		{
-			"a route to Docker",
-			[]string{"DOCKER_HOST=unix:///var/run/docker.sock"},
-			2375,
-			[]string{
+			name: "no Docker",
+			env:  []string{"A=1"},
+			want: []string{"A=1", "NETWORK_NAMESPACE=web"},
+		},
+		{
+			name:       "a route to Docker",
+			env:        []string{"DOCKER_HOST=unix:///var/run/docker.sock"},
+			dockerPort: 2375,
+			want: []string{
 				"NETWORK_NAMESPACE=web",
 				"COMPOSE_PROJECT_NAME=web",
 				"DOCKER_HOST=tcp://127.0.0.1:2375",
 			},
 		},
 		{
-			"a route to Docker, and a Compose project set",
-			[]string{"COMPOSE_PROJECT_NAME=mine"},
-			2375,
-			[]string{
+			name:       "a route to Docker, and a Compose project set",
+			env:        []string{"COMPOSE_PROJECT_NAME=mine"},
+			dockerPort: 2375,
+			want: []string{
 				"COMPOSE_PROJECT_NAME=mine",
 				"NETWORK_NAMESPACE=web",
 				"DOCKER_HOST=tcp://127.0.0.1:2375",
 			},
 		},
 		{
-			"a namespace's name already set",
-			[]string{"NETWORK_NAMESPACE=db"},
-			0,
-			[]string{"NETWORK_NAMESPACE=web"},
+			name: "a namespace's name already set",
+			env:  []string{"NETWORK_NAMESPACE=db"},
+			want: []string{"NETWORK_NAMESPACE=web"},
 		},
 	}
 

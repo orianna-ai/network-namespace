@@ -99,8 +99,10 @@ func TestRemoveClosesConnections(t *testing.T) {
 // loopbackNamespace listens on the host's loopback, which stands in for localhost inside.
 type loopbackNamespace struct{}
 
+// Dial fails, as the outbound proxy never dials inside.
 func (loopbackNamespace) Dial(uint16) (net.Conn, error) { return nil, errors.New("no dial") }
 
+// Listen listens on `address` on the host.
 func (loopbackNamespace) Listen(address string) (net.Listener, error) {
 	return net.Listen("tcp", address)
 }

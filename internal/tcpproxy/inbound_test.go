@@ -15,34 +15,34 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-// Setting the same route again keeps the host port it was given. Naming that host port with
-// another port inside retargets it. A set that fails, as one of its ports is taken, changes
-// nothing.
+// TestSetKeepsAndRetargets checks that setting the same route again keeps the host port it was
+// given, that naming that host port with another port inside retargets it, and that a set that
+// fails, as one of its ports is taken, changes nothing.
 func TestSetKeepsAndRetargets(t *testing.T) {
-	f := NewInbound(echoNamespace{})
-	defer f.Close()
+	inbound := NewInbound(echoNamespace{})
+	defer inbound.Close()
 
-	first, err := f.Set([]api.FromHost{{ExternalIP: "127.0.0.1", InternalPort: 3000}})
+	first, err := inbound.Set([]api.FromHost{{ExternalIP: "127.0.0.1", InternalPort: 3000}})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	port := first[0].ExternalPort
 
-	again, err := f.Set([]api.FromHost{{ExternalIP: "127.0.0.1", InternalPort: 3000}})
+	again, err := inbound.Set([]api.FromHost{{ExternalIP: "127.0.0.1", InternalPort: 3000}})
 	if err != nil || again[0].ExternalPort != port {
 		t.Fatalf("setting it again: %+v, %v; want host port %d", again, err, port)
 	}
 
 	retarget := []api.FromHost{{ExternalIP: "127.0.0.1", ExternalPort: port, InternalPort: 4000}}
-	if _, err := f.Set(retarget); err != nil {
+	if _, err := inbound.Set(retarget); err != nil {
 		t.Fatal(err)
 	}
 
 	expectReaches(t, at("127.0.0.1", port), "4000")
 
 	taken := takenPort(t)
-	if _, err := f.Set([]api.FromHost{
+	if _, err := inbound.Set([]api.FromHost{
 		{ExternalIP: "127.0.0.1", ExternalPort: taken, InternalPort: 1},
 	}); err == nil {
 		t.Fatal("setting a taken port succeeded")
@@ -51,11 +51,11 @@ func TestSetKeepsAndRetargets(t *testing.T) {
 	expectReaches(t, at("127.0.0.1", port), "4000")
 }
 
-// Routes on the same host port at different addresses are separate routes, and removing one
-// leaves the other.
+// TestSetSamePortOnTwoAddresses checks that routes on the same host port at different addresses
+// are separate routes, and that removing one leaves the other.
 func TestSetSamePortOnTwoAddresses(t *testing.T) {
-	f := NewInbound(echoNamespace{})
-	defer f.Close()
+	inbound := NewInbound(echoNamespace{})
+	defer inbound.Close()
 
 	port := freePort(t)
 	two := []api.FromHost{
@@ -63,14 +63,14 @@ func TestSetSamePortOnTwoAddresses(t *testing.T) {
 		{ExternalIP: "127.0.0.2", ExternalPort: port, InternalPort: 4000},
 	}
 
-	if _, err := f.Set(two); err != nil {
+	if _, err := inbound.Set(two); err != nil {
 		t.Fatal(err)
 	}
 
 	expectReaches(t, at("127.0.0.1", port), "3000")
 	expectReaches(t, at("127.0.0.2", port), "4000")
 
-	if _, err := f.Set(two[1:]); err != nil {
+	if _, err := inbound.Set(two[1:]); err != nil {
 		t.Fatal(err)
 	}
 
@@ -78,15 +78,15 @@ func TestSetSamePortOnTwoAddresses(t *testing.T) {
 	expectReaches(t, at("127.0.0.2", port), "4000")
 }
 
-// A set that moves a port to all addresses, and fails, leaves the port where it was: when another
-// of its routes can't listen, and when the move itself can't. Once the port is free, the move
-// succeeds.
+// TestFailedSetKeepsMovedPort checks that a set that moves a port to all addresses, and fails,
+// leaves the port where it was: when another of its routes can't listen, and when the move itself
+// can't. Once the port is free, the move succeeds.
 func TestFailedSetKeepsMovedPort(t *testing.T) {
-	f := NewInbound(echoNamespace{})
-	defer f.Close()
+	inbound := NewInbound(echoNamespace{})
+	defer inbound.Close()
 
 	port := freePort(t)
-	if _, err := f.Set([]api.FromHost{
+	if _, err := inbound.Set([]api.FromHost{
 		{ExternalIP: "127.0.0.1", ExternalPort: port, InternalPort: 3000},
 	}); err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestFailedSetKeepsMovedPort(t *testing.T) {
 		InternalPort: 4000,
 	}
 
-	if _, err := f.Set([]api.FromHost{moved, taken}); err == nil {
+	if _, err := inbound.Set([]api.FromHost{moved, taken}); err == nil {
 		t.Fatal("setting a taken port succeeded")
 	}
 
@@ -107,7 +107,7 @@ func TestFailedSetKeepsMovedPort(t *testing.T) {
 
 	other := listenOn(t, at("127.0.0.2", port))
 
-	if _, err := f.Set([]api.FromHost{moved}); err == nil {
+	if _, err := inbound.Set([]api.FromHost{moved}); err == nil {
 		t.Fatal("moving onto a taken port succeeded")
 	}
 
@@ -115,22 +115,23 @@ func TestFailedSetKeepsMovedPort(t *testing.T) {
 
 	other.Close()
 
-	if _, err := f.Set([]api.FromHost{moved}); err != nil {
+	if _, err := inbound.Set([]api.FromHost{moved}); err != nil {
 		t.Fatalf("moving once the port is free: %v", err)
 	}
 
 	expectReaches(t, at("127.0.0.1", port), "3000")
 }
 
-// Removing a route closes the connections open through it, on the host's side and inside, and
-// leaves the other routes' connections open, as does a set that fails.
+// TestSetClosesRemovedRoutesConnections checks that removing a route closes the connections open
+// through it, on the host's side and inside, and leaves the other routes' connections open, as
+// does a set that fails.
 func TestSetClosesRemovedRoutesConnections(t *testing.T) {
 	inside := holdNamespace{conns: make(chan net.Conn, 2)}
 
-	f := NewInbound(inside)
-	defer f.Close()
+	inbound := NewInbound(inside)
+	defer inbound.Close()
 
-	routes, err := f.Set([]api.FromHost{
+	routes, err := inbound.Set([]api.FromHost{
 		{ExternalIP: "127.0.0.1", InternalPort: 3000},
 		{ExternalIP: "127.0.0.1", InternalPort: 4000},
 	})
@@ -142,7 +143,7 @@ func TestSetClosesRemovedRoutesConnections(t *testing.T) {
 	kept, keptInside := hold(t, inside, routes[1].ExternalPort)
 
 	taken := takenPort(t)
-	if _, err := f.Set([]api.FromHost{
+	if _, err := inbound.Set([]api.FromHost{
 		routes[1],
 		{ExternalIP: "127.0.0.1", ExternalPort: taken, InternalPort: 5000},
 	}); err == nil {
@@ -153,7 +154,7 @@ func TestSetClosesRemovedRoutesConnections(t *testing.T) {
 		t.Fatal("a set that failed closed a connection")
 	}
 
-	if _, err := f.Set(routes[1:]); err != nil {
+	if _, err := inbound.Set(routes[1:]); err != nil {
 		t.Fatal(err)
 	}
 
@@ -183,6 +184,7 @@ type holdNamespace struct {
 	conns chan net.Conn
 }
 
+// Dial passes the inside end of a new connection to conns, and returns the other end.
 func (h holdNamespace) Dial(uint16) (net.Conn, error) {
 	insideEnd, outsideEnd := net.Pipe()
 	h.conns <- insideEnd
@@ -190,6 +192,7 @@ func (h holdNamespace) Dial(uint16) (net.Conn, error) {
 	return outsideEnd, nil
 }
 
+// Listen fails, as nothing listens inside.
 func (holdNamespace) Listen(string) (net.Listener, error) { return nil, errors.New("no listen") }
 
 // hold connects to `port` on the host's loopback, and returns the connection and its end inside
@@ -225,6 +228,7 @@ func isClosed(conn net.Conn) bool {
 // echoNamespace answers every connection with the port inside it was dialed on.
 type echoNamespace struct{}
 
+// Dial returns a connection that answers with `port`, then closes.
 func (echoNamespace) Dial(port uint16) (net.Conn, error) {
 	inside, outside := net.Pipe()
 
@@ -236,6 +240,7 @@ func (echoNamespace) Dial(port uint16) (net.Conn, error) {
 	return outside, nil
 }
 
+// Listen fails, as nothing listens inside.
 func (echoNamespace) Listen(string) (net.Listener, error) { return nil, errors.New("no listen") }
 
 // expectReaches checks that `address` on the host reaches the port `want` inside.
