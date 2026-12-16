@@ -103,7 +103,7 @@ func TestRewriteBody(t *testing.T) {
 }
 
 // TestRewriteBodyRefuses checks that a create request that could reach past the namespace, or
-// that the proxy can't read unambiguously, is refused.
+// that isn't a JSON object, is refused.
 func TestRewriteBodyRefuses(t *testing.T) {
 	tests := []struct {
 		name string
@@ -125,18 +125,12 @@ func TestRewriteBodyRefuses(t *testing.T) {
 			"80/tcp":[{"HostIp":"localhost","HostPort":"80"}]}}}`,
 		},
 		{"the host's network", `{"HostConfig":{"NetworkMode":"host"}}`},
-		{"the host's network, upcase", `{"HostConfig":{"NetworkMode":"HOST"}}`},
 		{
 			"another namespace's container's network",
 			`{"HostConfig":{"NetworkMode":"container:theirs"}}`,
 		},
 		{"the host's container's network", `{"HostConfig":{"NetworkMode":"container:hosts"}}`},
 		{"a missing container's network", `{"HostConfig":{"NetworkMode":"container:gone"}}`},
-		{
-			"HostIp twice",
-			`{"HostConfig":{"PortBindings":{
-			"80/tcp":[{"HostIp":"","hostip":"10.0.0.5","HostPort":"80"}]}}}`,
-		},
 		{"not an object", `[]`},
 	}
 

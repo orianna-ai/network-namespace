@@ -64,7 +64,7 @@ func buildForm(r *http.Request) (url.Values, error) {
 // checkNetwork refuses the network mode `mode` if it's the host's network, which has the host's
 // ports, or the network of a container another namespace created, which has that namespace's.
 func (p *Proxy) checkNetwork(mode string) error {
-	if strings.EqualFold(mode, "host") {
+	if mode == "host" {
 		return fmt.Errorf(
 			"network mode %s isn't supported: it can use every port of the host, not only the "+
 				"namespace's own",

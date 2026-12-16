@@ -23,7 +23,6 @@ import (
 	"net/url"
 	"path"
 	"regexp"
-	"strings"
 	"sync"
 	"time"
 
@@ -136,7 +135,7 @@ func (p *Proxy) Start(listener net.Listener) {
 func (p *Proxy) handler(reverse *httputil.ReverseProxy) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clean := path.Clean(r.URL.Path)
-		post := strings.EqualFold(r.Method, http.MethodPost)
+		post := r.Method == http.MethodPost
 
 		if post && swarmPath.MatchString(clean) {
 			refuse(w, http.StatusForbidden, errors.New(

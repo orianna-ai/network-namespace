@@ -35,7 +35,7 @@ func (p *Proxy) containerOwner(id string) (string, error) {
 // them as soon as docker run or compose up does.
 func (p *Proxy) afterStart(response *http.Response) error {
 	match := startPath.FindStringSubmatch(path.Clean(response.Request.URL.Path))
-	if match != nil && strings.EqualFold(response.Request.Method, http.MethodPost) &&
+	if match != nil && response.Request.Method == http.MethodPost &&
 		response.StatusCode/100 == 2 {
 		p.forwardContainer(match[2])
 	}
