@@ -40,7 +40,9 @@ type Policy struct {
 	// on a loopback address.
 	DNS netip.Addr
 
-	// Resolvers are the host's DNS resolvers, which may be on a private network or loopback.
+	// Resolvers are the host's DNS resolvers, as its resolv.conf lists them, which may be on a
+	// private network or loopback. Queries to them on port 53 are exempt from the routes'
+	// blocked_cidrs and --external-port, and from the host-address check.
 	Resolvers []netip.Addr
 
 	// IsHost reports whether an address is the host's, which a route to the internet doesn't
@@ -49,11 +51,15 @@ type Policy struct {
 	// host's, so a route to the internet reaches nothing.
 	IsHost func(address netip.Addr) (bool, error)
 
-	// parseOnce parses the routes to the internet into internet, the first time they're needed.
+	// parseOnce parses the routes to the internet into internet and blockedDomains, the first
+	// time either is needed, rather than for each connection or DNS query.
 	parseOnce sync.Once
 
 	// internet are the routes to the internet, with their blocked ranges parsed.
 	internet []internetRoute
+
+	// blockedDomains are the DNS names the routes to the internet block.
+	blockedDomains []string
 }
 
 // internetRoute is a route to the internet, as the policy checks connections against it.
@@ -172,7 +178,7 @@ func (p *Policy) externalPort(port uint16) (uint16, bool) {
 	return 0, false
 }
 
-// hasInternet reports whether a route to the internet reaches any port.
+// hasInternet reports whether the namespace has a route to the internet, on any port.
 func (p *Policy) hasInternet() bool {
 	return slices.ContainsFunc(
 		p.Routes,
@@ -183,7 +189,7 @@ func (p *Policy) hasInternet() bool {
 // reachesInternet reports whether a route to the internet reaches `destination`: on its port, and
 // with its address in no range the route blocks.
 func (p *Policy) reachesInternet(destination netip.AddrPort) bool {
-	p.parseOnce.Do(p.parseInternet)
+	p.parseOnce.Do(p.parse)
 
 	return slices.ContainsFunc(p.internet, func(route internetRoute) bool {
 		return (route.port == 0 || route.port == destination.Port()) &&
@@ -196,9 +202,9 @@ func (r internetRoute) blocks(address netip.Addr) bool {
 	return slices.ContainsFunc(r.blocked, func(p netip.Prefix) bool { return p.Contains(address) })
 }
 
-// parseInternet parses the routes to the internet into internet. A range that doesn't parse was
-// refused when the route was added, so it's left out.
-func (p *Policy) parseInternet() {
+// parse parses the routes to the internet into internet and blockedDomains. A range that doesn't
+// parse was refused when the route was added, so it's left out.
+func (p *Policy) parse() {
 	for _, route := range p.Routes {
 		if route.ToInternet == nil {
 			continue
@@ -213,11 +219,13 @@ func (p *Policy) parseInternet() {
 		}
 
 		p.internet = append(p.internet, parsed)
+		p.blockedDomains = append(p.blockedDomains, route.ToInternet.BlockedDomains...)
 	}
 }
 
-// Resolvers lists the nameservers in the resolv.conf at `path`, loopback ones included.
-func Resolvers(path string) []netip.Addr {
+// ReadResolvers lists the nameservers in the resolv.conf at `path`, loopback ones included. It
+// returns nil if the file can't be read, as a host without one has no resolvers to exempt.
+func ReadResolvers(path string) []netip.Addr {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -253,15 +261,10 @@ func IsHost(address netip.Addr) (bool, error) {
 	), nil
 }
 
-// BlockedDomains are the DNS names the routes to the internet block.
+// BlockedDomains are the DNS names the routes to the internet block, which callers mustn't change.
+// The routes are parsed once, so each DNS query doesn't build the list again.
 func (p *Policy) BlockedDomains() []string {
-	var domains []string
+	p.parseOnce.Do(p.parse)
 
-	for _, route := range p.Routes {
-		if route.ToInternet != nil {
-			domains = append(domains, route.ToInternet.BlockedDomains...)
-		}
-	}
-
-	return domains
+	return p.blockedDomains
 }
