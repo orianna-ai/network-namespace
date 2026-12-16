@@ -63,6 +63,10 @@ network-namespace delete a b
 success: run `get` to see the host ports a route picked. Errors go to stderr, and every command but
 `exec` exits 125 on one. `network-namespace COMMAND --help` covers each command in full.
 
+`get` shows the ports commands listen on inside as `status.listening_ports`, which is what `wait`
+waits for. It lists TCP ports only: a server listening on UDP alone never shows there, so `wait`
+can't wait for it.
+
 ## Routes
 
 | Kind | Lets |
