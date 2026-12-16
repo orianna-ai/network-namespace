@@ -51,8 +51,7 @@ var getCmd = &cobra.Command{
 routes are the namespace's routes as they run, by name, with the values they picked filled in:
 the host port and external_ip of a from-host route given none, the default blocked_cidrs of a
 to-internet route, and the internal_port, external_ip and docker_host of a to-docker route.
-create -f, replace -f and route -f take routes, subnet and mtu back, and keep the picked values:
-drop a field to pick again. status is what's running: its helper's pid, which every command
+status is what's running: its helper's pid, which every command
 inside descends from, its ip, the gateway_ip that reaches the host, dir, the folder with its
 sockets, lock and log, and listening_ports, the ports listening on localhost inside: commands' and
 those the namespace's containers publish.`,

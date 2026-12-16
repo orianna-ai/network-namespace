@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"go4.org/netipx"
+
 	"github.com/orianna-ai/network-namespace/internal/dnsfilter"
 )
 
@@ -162,19 +164,51 @@ func (r Route) withDefaultBlocks() Route {
 	return r
 }
 
-// AlsoBlockingDefaults is `r`, if it's a route to the internet that names ranges, blocking
-// DefaultBlockedCIDRs as well, as route's --blocked-cidr flags add to them. JSON's blocked_cidrs
-// is the whole list.
-func (r Route) AlsoBlockingDefaults() Route {
-	if r.ToInternet == nil || len(r.ToInternet.BlockedCIDRs) == 0 {
+// BlockingDefaults is `r`, if it's a route to the internet, blocking DefaultBlockedCIDRs and the
+// ranges it names, but for the ranges in `allowed`, as route's --blocked-cidr and --allowed-cidr
+// flags give them. A blocked range partly allowed is cut down to the part that isn't. A route that
+// names no ranges and allows none is left to block DefaultBlockedCIDRs when it's added. JSON's
+// blocked_cidrs is the whole list.
+func (r Route) BlockingDefaults(allowed []netip.Prefix) Route {
+	if r.ToInternet == nil || len(r.ToInternet.BlockedCIDRs) == 0 && len(allowed) == 0 {
 		return r
 	}
 
+	blocked := []string{}
+
+	for _, cidr := range union(DefaultBlockedCIDRs, r.ToInternet.BlockedCIDRs) {
+		for _, prefix := range without(cidr, allowed) {
+			blocked = append(blocked, prefix.String())
+		}
+	}
+
 	to := *r.ToInternet
-	to.BlockedCIDRs = union(DefaultBlockedCIDRs, to.BlockedCIDRs)
+	to.BlockedCIDRs = union(blocked, nil)
+
+	if to.BlockedCIDRs == nil {
+		to.BlockedCIDRs = []string{}
+	}
+
 	r.ToInternet = &to
 
 	return r
+}
+
+// without is the range `cidr`, which parses, as the fewest ranges that leave out those in
+// `allowed`.
+func without(cidr string, allowed []netip.Prefix) []netip.Prefix {
+	var builder netipx.IPSetBuilder
+
+	prefix, _ := ParseCIDR(cidr)
+	builder.AddPrefix(prefix)
+
+	for _, a := range allowed {
+		builder.RemovePrefix(a)
+	}
+
+	set, _ := builder.IPSet()
+
+	return set.Prefixes()
 }
 
 // ParseCIDR parses `cidr`, an address range as 10.0.0.0/8, or a bare IP as a range of one address.
@@ -229,8 +263,8 @@ type ToDocker struct {
 	InternalPort uint16 `json:"internal_port,omitempty"`
 
 	// DockerHost is the Docker daemon requests pass through to, written as DOCKER_HOST is:
-	// unix:///var/run/docker.sock or tcp://127.0.0.1:2375. If empty, route, create and replace use
-	// their own DOCKER_HOST, or DefaultDockerHost without one.
+	// unix:///var/run/docker.sock or tcp://127.0.0.1:2375. If empty, route uses
+	// its own DOCKER_HOST, or DefaultDockerHost without one.
 	DockerHost string `json:"docker_host,omitempty"`
 
 	// ExternalIP is the host loopback address containers publish their ports on. If empty, the

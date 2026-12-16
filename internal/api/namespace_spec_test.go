@@ -277,8 +277,8 @@ func TestValidateRoutes(t *testing.T) {
 
 // TestDefaultBlocks checks where a route to the internet gets DefaultBlockedCIDRs: a new route that
 // names no ranges gets them, one that names some blocks exactly those, and an empty list blocks
-// none, whether the spec is created or the route added. AlsoBlockingDefaults, as route's flags
-// use, adds the ranges a route names to the defaults.
+// none, whether the spec is created or the route added. BlockingDefaults, as route's flags use,
+// adds the ranges a route names to the defaults.
 func TestDefaultBlocks(t *testing.T) {
 	none := Route{ToInternet: &ToInternet{BlockedCIDRs: []string{}}}
 	some := route(t, "to-internet --blocked-cidr 1.1.1.1")
@@ -294,9 +294,9 @@ func TestDefaultBlocks(t *testing.T) {
 			want: "to-internet" + defaultBlockFlags()},
 		{name: "naming some", route: some, want: "to-internet --blocked-cidr 1.1.1.1/32"},
 		{name: "with an empty list", route: none, want: "to-internet"},
-		{name: "naming some, from flags", route: some.AlsoBlockingDefaults(),
+		{name: "naming some, from flags", route: some.BlockingDefaults(nil),
 			want: defaultsAndSome},
-		{name: "with an empty list, from flags", route: none.AlsoBlockingDefaults(),
+		{name: "with an empty list, from flags", route: none.BlockingDefaults(nil),
 			want: "to-internet"},
 	}
 

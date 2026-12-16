@@ -1,8 +1,8 @@
 //go:build linux
 
-// Package server serves a running namespace's API on Unix sockets in its directory. Get, replace
-// (PUT), adding routes (PATCH), removing routes (DELETE /v1/namespace/routes) and delete are HTTP
-// on api.sock; exec passes the caller's stdin, stdout and stderr over the packet socket exec.sock.
+// Package server serves a running namespace's API on Unix sockets in its directory. Get, adding
+// routes (PATCH), removing routes (DELETE /v1/namespace/routes) and delete are HTTP on api.sock;
+// exec passes the caller's stdin, stdout and stderr over the packet socket exec.sock.
 package server
 
 import (
@@ -33,10 +33,10 @@ const maxBody = 16 << 20
 var requestTimeout = 10 * time.Second
 
 // Serve serves `d`'s API for the namespace `name` in `root` until the returned function is called.
-// create and replace hold the namespace's lock while the daemon starts, so nothing else serves it
-// at once. The returned function removes the sockets first, and only those Serve made, so that a
-// namespace started under the same name once they're gone keeps its own; exec.sock goes before
-// api.sock, as create starts a new daemon only once api.sock is gone.
+// create holds the namespace's lock while the daemon starts, so nothing else serves it at once. The
+// returned function removes the sockets first, and only those Serve made, so that a namespace
+// started under the same name once they're gone keeps its own; exec.sock goes before api.sock, as
+// create starts a new daemon only once api.sock is gone.
 func Serve(root, name string, d *daemon.Daemon) (func(), error) {
 	if err := os.MkdirAll(paths.NamespaceDir(root, name), 0o700); err != nil {
 		return nil, err
@@ -130,14 +130,13 @@ func handler(d *daemon.Daemon) http.Handler {
 	mux.HandleFunc("GET /v1/namespace", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, d.Get())
 	})
-	mux.HandleFunc("PUT /v1/namespace", updateNamespace(d, d.Replace))
-	mux.HandleFunc("PATCH /v1/namespace", updateNamespace(d, d.AddRoutes))
+	mux.HandleFunc("PATCH /v1/namespace", addRoutes(d))
 	mux.HandleFunc("DELETE /v1/namespace", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, struct{}{})
 
 		go d.Close()
 	})
-	mux.HandleFunc("/v1/namespace", methodNotAllowed("GET, PUT, PATCH, DELETE"))
+	mux.HandleFunc("/v1/namespace", methodNotAllowed("GET, PATCH, DELETE"))
 
 	mux.HandleFunc("DELETE /v1/namespace/routes", removeRoutes(d))
 	mux.HandleFunc("/v1/namespace/routes", methodNotAllowed("DELETE"))
@@ -167,9 +166,9 @@ func cleanPaths(next http.Handler) http.Handler {
 	})
 }
 
-// updateNamespace changes the namespace to the spec in the request with `change`: PUT replaces its
-// routes with the spec's, and PATCH adds the spec's routes to its own.
-func updateNamespace(d *daemon.Daemon, change func(api.NamespaceSpec) error) http.HandlerFunc {
+// addRoutes adds the routes of the spec in the request to the namespace's, each in place of the
+// route of its name.
+func addRoutes(d *daemon.Daemon) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var spec api.NamespaceSpec
 		if err := api.Decode(http.MaxBytesReader(w, r.Body, maxBody), &spec); err != nil {
@@ -177,7 +176,7 @@ func updateNamespace(d *daemon.Daemon, change func(api.NamespaceSpec) error) htt
 			return
 		}
 
-		if err := change(spec); err != nil {
+		if err := d.AddRoutes(spec); err != nil {
 			replyError(w, http.StatusUnprocessableEntity, err)
 			return
 		}

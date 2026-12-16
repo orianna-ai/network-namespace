@@ -41,7 +41,6 @@ network-namespace delete a b
 | `route NAME --remove ROUTE...` | Removes routes by name |
 | `exec NAME -- COMMAND...` | Runs a command inside |
 | `get NAME`, `list` | Print namespaces as JSON |
-| `replace NAME -f FILE` | Sets a namespace to what a JSON file says |
 | `delete NAME...` | Ends a namespace and everything running in it |
 
 `network-namespace COMMAND --help` covers each command in full.
@@ -67,7 +66,9 @@ network-namespace route web --remove to-host-5432
 A few things worth knowing:
 
 - `to-internet` blocks private, link-local and other non-public ranges by default, such as a
-  cloud's metadata server. `--blocked-cidr` blocks more. Namespaces reach the internet over IPv4.
+  cloud's metadata server. `--blocked-cidr` blocks more, and `--allowed-cidr` reaches a range
+  anyway, such as `--allowed-cidr 10.0.0.0/8` for a cluster's services. Namespaces reach the
+  internet over IPv4.
 - With `to-docker`, containers' published ports appear on `localhost` inside, so two namespaces can
   each run Postgres on 5432. `exec` sets `COMPOSE_PROJECT_NAME` to the namespace's name, and
   `delete` removes the containers, volumes and networks the namespace created.

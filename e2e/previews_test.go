@@ -26,12 +26,12 @@ func TestManyPreviewsOnOneHost(t *testing.T) {
 	ports := map[string]int{}
 
 	start := func(name string) {
-		spec := fmt.Sprintf(
-			`{"routes":{"app":{"from_host":{"internal_port":%[1]d,"external_port":%[1]d}},`+
-				`"build-cache":{"to_host":{"internal_port":%[2]s}}}}`,
-			ports[name], buildCache,
+		c.namespace(
+			name,
+			fmt.Sprintf("from-host --name app --internal-port %[1]d --external-port %[1]d",
+				ports[name]),
+			"to-host --name build-cache --internal-port "+buildCache,
 		)
-		createFrom(t, c, name, spec)
 		c.start("exec", name, "--", "python3", "-c", boot, name, strconv.Itoa(ports[name]), "9999")
 		waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", ports[name]), name)
 	}
@@ -77,7 +77,7 @@ func TestManyPreviewsOnOneHostWithCompose(t *testing.T) {
 	for _, name := range names {
 		dir := composeApp(t, name)
 
-		createFrom(t, c, name, `{"routes":{"docker":{"to_docker":{}}}}`)
+		c.namespace(name, "to-docker")
 
 		up := c.command("exec", name, "--", "docker", "compose", "up", "-d", "--wait")
 		up.Dir = dir

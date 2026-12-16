@@ -45,7 +45,7 @@ func TestChangeAfterClose(t *testing.T) {
 		{
 			name: "replace",
 			change: func(d *Daemon) error {
-				return d.Replace(api.NamespaceSpec{Routes: map[string]api.Route{"web": fromHost}})
+				return d.replace(api.NamespaceSpec{Routes: map[string]api.Route{"web": fromHost}})
 			},
 		},
 		{
@@ -425,7 +425,7 @@ func TestDockerRollback(t *testing.T) {
 
 	moved := api.Route{ToDocker: &api.ToDocker{InternalPort: 2376, DockerHost: "unix:///none.sock"}}
 
-	err = d.Replace(api.NamespaceSpec{Routes: map[string]api.Route{"docker": moved}})
+	err = d.replace(api.NamespaceSpec{Routes: map[string]api.Route{"docker": moved}})
 	if err == nil {
 		t.Fatal("Replace onto a taken port succeeded")
 	}
@@ -463,7 +463,7 @@ func TestRemoveDocker(t *testing.T) {
 		{
 			name: "another docker_host",
 			change: func(d *Daemon, dockerHost string) error {
-				return d.Replace(api.NamespaceSpec{Routes: map[string]api.Route{
+				return d.replace(api.NamespaceSpec{Routes: map[string]api.Route{
 					"docker": {ToDocker: &api.ToDocker{DockerHost: dockerHost + "-other"}},
 				}})
 			},
@@ -472,7 +472,7 @@ func TestRemoveDocker(t *testing.T) {
 		{
 			name: "another internal_port",
 			change: func(d *Daemon, dockerHost string) error {
-				return d.Replace(api.NamespaceSpec{Routes: map[string]api.Route{
+				return d.replace(api.NamespaceSpec{Routes: map[string]api.Route{
 					"docker": {ToDocker: &api.ToDocker{InternalPort: 2376, DockerHost: dockerHost}},
 				}})
 			},

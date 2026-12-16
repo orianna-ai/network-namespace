@@ -305,33 +305,6 @@ func TestToHostWithReadOnlySysctls(t *testing.T) {
 	}
 }
 
-// TestRouteFileChecksRangesFirst checks that a subnet or mtu no namespace can have is refused as
-// such, rather than as a change to a running namespace.
-func TestRouteFileChecksRangesFirst(t *testing.T) {
-	c := newCLI(t)
-	c.namespace("web")
-
-	tests := []struct {
-		name  string
-		stdin string
-		want  string
-	}{
-		{"an mtu", `{"mtu": 99999}`, "isn't from 68 to 65520"},
-		{"a subnet", `{"subnet": "8.8.8.0/24"}`, "isn't a private IPv4 subnet"},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			command := c.command("route", "web", "-f", "-")
-			command.Stdin = strings.NewReader(test.stdin)
-
-			if out, _ := command.CombinedOutput(); !strings.Contains(string(out), test.want) {
-				t.Errorf("%q, want %q", out, test.want)
-			}
-		})
-	}
-}
-
 // TestRouteRemove checks that --remove removes the routes it names, and that a name no route has
 // is an error that names it and removes nothing.
 func TestRouteRemove(t *testing.T) {
@@ -388,54 +361,6 @@ func TestRouteName(t *testing.T) {
 	}
 }
 
-// TestRouteFile checks that route -f adds a file's routes, and that -f doesn't go with a KIND,
-// --name or --remove.
-func TestRouteFile(t *testing.T) {
-	c := newCLI(t)
-	c.namespace("web", "to-host --internal-port 5432")
-
-	tests := []struct {
-		name  string
-		args  []string
-		stdin string
-		code  int
-		want  []string
-	}{
-		{
-			"adding", []string{"-f", "-"}, `{"routes": {"web": {"to_internet": {}}}}`, 0,
-			[]string{"to_host", "to_internet"},
-		},
-		{"another name", []string{"-f", "-"}, `{"name": "api", "routes": {}}`, 125, nil},
-		{"with a kind", []string{"to-internet", "-f", "-"}, `{"routes": {}}`, 125, nil},
-		{"with --name", []string{"-f", "-", "--name", "a"}, `{"routes": {}}`, 125, nil},
-		{"with --remove", []string{"-f", "-", "--remove", "a"}, `{"routes": {}}`, 125, nil},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			command := c.command(append([]string{"route", "web"}, test.args...)...)
-			command.Stdin = strings.NewReader(test.stdin)
-
-			out, _ := command.Output()
-			if code := command.ProcessState.ExitCode(); code != test.code {
-				t.Errorf("exited %d, want %d", code, test.code)
-				return
-			}
-
-			if test.code != 0 {
-				return
-			}
-
-			for _, kind := range []string{"to_host", "to_internet"} {
-				got, want := strings.Contains(string(out), kind), slices.Contains(test.want, kind)
-				if got != want {
-					t.Errorf("%s in %s is %v, want %v", kind, out, got, want)
-				}
-			}
-		})
-	}
-}
-
 // TestRouteNotRunning checks that route doesn't create a namespace, and says it isn't running.
 func TestRouteNotRunning(t *testing.T) {
 	c := newCLI(t)
@@ -483,38 +408,39 @@ func TestRouteOnPickedPort(t *testing.T) {
 	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", ports[0]), "four")
 }
 
-// TestRouteFileTakesGetBack checks that get's output, routes with their picked values filled in,
-// can go back to route -f and replace -f without opening a second host port.
-func TestRouteFileTakesGetBack(t *testing.T) {
+// TestRouteAllowedCIDR checks that --allowed-cidr takes a range out of a route to the internet's
+// blocks, the part of a blocked range it covers, and that only to-internet takes it.
+func TestRouteAllowedCIDR(t *testing.T) {
 	c := newCLI(t)
-	c.namespace("back")
+	c.namespace("cluster")
 
-	c.run("route", "back", "from-host", "--internal-port", "3000")
-
-	out, _ := c.run("get", "back")
-	before := inboundPorts(t, out)
-
-	tests := []struct {
-		name string
-		args []string
-	}{
-		{"added", []string{"route", "back", "-f", "-"}},
-		{"replaced", []string{"replace", "back", "-f", "-"}},
+	out, code := c.route("cluster", "to-internet --allowed-cidr 10.0.0.0/8 "+
+		"--allowed-cidr 192.168.1.0/24 --blocked-cidr 34.118.224.0/20")
+	if code != 0 {
+		t.Fatalf("route with --allowed-cidr exited %d", code)
 	}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			command := c.with(t).command(test.args...)
-			command.Stdin = strings.NewReader(out)
+	var namespace api.Namespace
+	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
+		t.Fatal(err)
+	}
 
-			if result, err := command.CombinedOutput(); err != nil {
-				t.Fatalf("%v: %s", err, result)
-			}
+	blocked := namespace.Routes["to-internet"].ToInternet.BlockedCIDRs
+	for _, cidr := range []string{"10.0.0.0/8", "192.168.0.0/16", "192.168.1.0/24"} {
+		if slices.Contains(blocked, cidr) {
+			t.Errorf("blocked_cidrs %q has %s, which --allowed-cidr allows", blocked, cidr)
+		}
+	}
 
-			after, _ := c.with(t).run("get", "back")
-			if got := inboundPorts(t, after); !slices.Equal(got, before) {
-				t.Errorf("host ports %v, want %v", got, before)
-			}
-		})
+	for _, cidr := range []string{"34.118.224.0/20", "192.168.0.0/24", "192.168.128.0/17"} {
+		if !slices.Contains(blocked, cidr) {
+			t.Errorf("blocked_cidrs %q lacks %s", blocked, cidr)
+		}
+	}
+
+	_, stderr, code := c.runWithStderr("route", "cluster", "to-host", "--allowed-cidr",
+		"10.0.0.0/8")
+	if code != 125 || !strings.Contains(stderr, "only to-internet takes --allowed-cidr") {
+		t.Errorf("to-host with --allowed-cidr exited %d: %q", code, stderr)
 	}
 }

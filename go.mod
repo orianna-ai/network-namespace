@@ -7,6 +7,7 @@ require (
 	github.com/google/nftables v0.3.0
 	github.com/spf13/cobra v1.10.2
 	github.com/vishvananda/netlink v1.3.1
+	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	gvisor.dev/gvisor v0.0.0-20261215195158-a46f1826f473
