@@ -41,13 +41,6 @@ const (
 
 	// MaxMTU is the largest MTU the link takes.
 	MaxMTU = 65520
-
-	// DefaultDockerHost is the Docker daemon a route to Docker reaches if neither it nor
-	// DOCKER_HOST gives one.
-	DefaultDockerHost = "unix:///var/run/docker.sock"
-
-	// DefaultDockerInternalPort is where a route to Docker serves the API inside if it gives none.
-	DefaultDockerInternalPort = 2375
 )
 
 // WithDefaults fills in the spec's empty fields that have defaults.

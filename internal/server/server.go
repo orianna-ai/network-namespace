@@ -34,7 +34,9 @@ var requestTimeout = 10 * time.Second
 
 // Serve serves `d`'s API for the namespace `name` in `root` until the returned function is called.
 // create and replace hold the namespace's lock while the daemon starts, so nothing else serves it
-// at once.
+// at once. The returned function removes the sockets first, and only those Serve made, so that a
+// namespace started under the same name once they're gone keeps its own; exec.sock goes before
+// api.sock, as create starts a new daemon only once api.sock is gone.
 func Serve(root, name string, d *daemon.Daemon) (func(), error) {
 	if err := os.MkdirAll(paths.NamespaceDir(root, name), 0o700); err != nil {
 		return nil, err
@@ -85,9 +87,7 @@ func removeStale(name, path, execPath string) error {
 }
 
 // listen listens on a new Unix socket at `path`, and returns the socket as it is on disk. The
-// listener leaves the socket when it closes: Serve removes its sockets first, and only those it
-// made, so that a namespace started under the same name once they're gone keeps its own. exec.sock
-// goes before api.sock, as create starts a new daemon only once api.sock is gone.
+// listener leaves the socket when it closes, for Serve to remove.
 func listen(network, path string) (*net.UnixListener, os.FileInfo, error) {
 	listener, err := unixsocket.Listen(network, path)
 	if err != nil {
