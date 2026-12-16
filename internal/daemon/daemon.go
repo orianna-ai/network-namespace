@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os"
 	"slices"
@@ -86,9 +87,9 @@ type Daemon struct {
 	// spec is what the namespace should be.
 	spec api.NamespaceSpec
 
-	// routes are the spec's routes as they run, with the host ports inbound routes listen on: one
-	// for each of spec's routes, in the same order.
-	routes []api.Route
+	// routes are the spec's routes as they run, by name, with the host ports inbound routes listen
+	// on.
+	routes map[string]api.Route
 
 	// docker serves the Docker API inside, or is nil without a route to Docker.
 	docker *dockerproxy.Proxy
@@ -211,9 +212,9 @@ func (d *Daemon) Replace(spec api.NamespaceSpec) error {
 	return d.change(spec.WithDefaultBlocks())
 }
 
-// AddRoutes adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does. `spec`'s
-// other fields must be empty or what they are. If the change fails partway, the namespace goes back
-// to its spec as it was.
+// AddRoutes adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does, each in
+// place of the route of its name. `spec`'s other fields must be empty or what they are. If the
+// change fails partway, the namespace goes back to its spec as it was.
 func (d *Daemon) AddRoutes(spec api.NamespaceSpec) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -223,14 +224,14 @@ func (d *Daemon) AddRoutes(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	routes := spec.Routes
+	updated := d.spec
+	updated.Routes = maps.Clone(d.spec.Routes)
 
-	spec.Routes = slices.Clone(d.spec.Routes)
-	for _, route := range routes {
-		d.addRoute(&spec, route)
+	for _, name := range spec.RouteNames() {
+		d.addRoute(&updated, name, spec.Routes[name])
 	}
 
-	return d.change(spec)
+	return d.change(updated)
 }
 
 // checkUpdate checks `spec` as a change to the namespace, with mu held, and returns it with the
@@ -251,20 +252,18 @@ func (d *Daemon) checkUpdate(spec api.NamespaceSpec) (api.NamespaceSpec, error) 
 
 	spec.Subnet, spec.MTU = d.spec.Subnet, d.spec.MTU
 
-	return spec.WithDefaults().WithoutDuplicates(), nil
+	return spec.WithDefaults(), nil
 }
 
 // ErrClosed is returned when the routes are changed once the namespace has begun to end.
 var ErrClosed = errors.New("the namespace is ending")
 
-// ErrNoRoute is returned when no route matches the one RemoveRoutes is given.
-var ErrNoRoute = errors.New("no route matches")
+// ErrNoRoute is returned when RemoveRoutes is given a name no route has.
+var ErrNoRoute = errors.New("no route is named")
 
-// RemoveRoutes removes the routes whose key fields match `filter`'s, as [api.Route.MatchesKey]
-// has it, or, if `filter` gives values of a list field, removes just those values from them. An
-// inbound route whose host port was picked matches the port it picked, too. It's an error if no
-// route matches, or if a matching route has a setting other than one `filter` gives.
-func (d *Daemon) RemoveRoutes(filter api.Route) error {
+// RemoveRoutes removes the routes named `names`. It's an error, which changes nothing, if the
+// namespace has no route of one of the names.
+func (d *Daemon) RemoveRoutes(names []string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
@@ -272,32 +271,15 @@ func (d *Daemon) RemoveRoutes(filter api.Route) error {
 		return ErrClosed
 	}
 
-	spec, matched := d.spec, false
-	spec.Routes = []api.Route{}
+	spec := d.spec
+	spec.Routes = maps.Clone(d.spec.Routes)
 
-	for i, route := range d.spec.Routes {
-		running := d.routes[i]
-
-		if !route.MatchesKey(filter) && !running.MatchesKey(filter) {
-			spec.Routes = append(spec.Routes, route)
-			continue
+	for _, name := range names {
+		if _, ok := spec.Routes[name]; !ok {
+			return fmt.Errorf("%w %s", ErrNoRoute, name)
 		}
 
-		if route.CheckSettings(filter) != nil {
-			if err := running.CheckSettings(filter); err != nil {
-				return err
-			}
-		}
-
-		matched = true
-
-		if filter.HasListValues() {
-			spec.Routes = append(spec.Routes, route.WithoutValues(filter))
-		}
-	}
-
-	if !matched {
-		return fmt.Errorf("%w %s", ErrNoRoute, filter)
+		delete(spec.Routes, name)
 	}
 
 	return d.change(spec)
@@ -322,19 +304,17 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 	return nil
 }
 
-// addRoute adds `route` to `spec`, a copy of the namespace's spec, as [api.NamespaceSpec.AddRoute]
-// does, except that it replaces an inbound route on the host port that route listens on, even if
-// the spec left the port to be picked.
-func (d *Daemon) addRoute(spec *api.NamespaceSpec, route api.Route) {
-	clashes := func(running api.Route) bool { return running.Clashes(route) }
-
-	if i := slices.IndexFunc(d.routes, clashes); i >= 0 &&
-		spec.Routes[i].Key() != route.Key() {
-		spec.Routes[i] = route
-		return
+// addRoute adds `route` as `name` to `spec`, a copy of the namespace's spec, as
+// [api.NamespaceSpec.AddRoute] does, except that it also replaces an inbound route on the host
+// port that route listens on, even if the spec left the port to be picked.
+func (d *Daemon) addRoute(spec *api.NamespaceSpec, name string, route api.Route) {
+	for runningName, running := range d.routes {
+		if running.Clashes(route) {
+			delete(spec.Routes, runningName)
+		}
 	}
 
-	spec.AddRoute(route)
+	spec.AddRoute(name, route)
 }
 
 // apply makes the namespace's routes `spec`'s. The firewall and the status change only once
@@ -344,10 +324,12 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		return err
 	}
 
+	names := spec.RouteNames()
+
 	var fromHost []api.FromHost
 
-	for _, route := range spec.Routes {
-		if route.FromHost != nil {
+	for _, name := range names {
+		if route := spec.Routes[name]; route.FromHost != nil {
 			fromHost = append(fromHost, *route.FromHost)
 		}
 	}
@@ -357,8 +339,13 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	routes := make([]api.Route, len(spec.Routes))
-	for i, route := range spec.Routes {
+	routes := make(map[string]api.Route, len(names))
+	policyRoutes := make([]api.Route, 0, len(names))
+
+	for _, name := range names {
+		route := spec.Routes[name]
+		policyRoutes = append(policyRoutes, route)
+
 		if route.FromHost != nil {
 			route.FromHost, listening = &listening[0], listening[1:]
 		}
@@ -368,7 +355,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 			route.ToDocker = &running
 		}
 
-		routes[i] = route
+		routes[name] = route
 	}
 
 	if host := spec.HasRoute(api.KindToHost); host != d.localhostFallback {
@@ -380,7 +367,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 	}
 
 	d.policy.Store(&firewall.Policy{
-		Routes:    spec.Routes,
+		Routes:    policyRoutes,
 		Gateway:   d.gatewayIP,
 		Localhost: d.localhostIP,
 		DNS:       d.dnsIP,

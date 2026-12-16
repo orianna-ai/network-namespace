@@ -11,7 +11,7 @@ import (
 
 // readSpec reads the spec of the namespace `name` from a namespace as JSON in the file at `path`,
 // or in `stdin` if `path` is -. The JSON's name, if it has one, must be `name`, its status is
-// ignored, and routes given twice are kept once.
+// ignored.
 func readSpec(path, name string, stdin io.Reader) (api.NamespaceSpec, error) {
 	namespace, err := readNamespace(path, stdin)
 	if err != nil {
@@ -23,7 +23,7 @@ func readSpec(path, name string, stdin io.Reader) (api.NamespaceSpec, error) {
 			namespace.Name, name)
 	}
 
-	return namespace.WithoutDuplicates(), nil
+	return namespace.NamespaceSpec, nil
 }
 
 // source names where `path` is read from, for errors: the file, or stdin if `path` is -.

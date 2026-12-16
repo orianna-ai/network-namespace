@@ -4,6 +4,7 @@ package firewall
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"slices"
@@ -47,6 +48,24 @@ func TestTarget(t *testing.T) {
 			routes:      []string{"to-host --internal-port 5432 --external-port 15432"},
 			destination: "192.168.127.1:5432",
 			want:        "127.0.0.1:15432",
+		},
+		{
+			name: "host port mapped, before a route for every port",
+			routes: []string{
+				"to-host",
+				"to-host --internal-port 5432 --external-port 15432",
+			},
+			destination: "192.168.127.1:5432",
+			want:        "127.0.0.1:15432",
+		},
+		{
+			name: "another host port, with a route for every port",
+			routes: []string{
+				"to-host",
+				"to-host --internal-port 5432 --external-port 15432",
+			},
+			destination: "192.168.127.1:6379",
+			want:        "127.0.0.1:6379",
 		},
 		{
 			name:        "host port not routed",
@@ -310,11 +329,13 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) *Policy {
 
 	var spec api.NamespaceSpec
 
-	for _, s := range routes {
-		spec.AddRoute(parseRoute(t, s))
+	for i, s := range routes {
+		spec.AddRoute(fmt.Sprintf("route-%d", i), parseRoute(t, s))
 	}
 
-	p.Routes = spec.Routes
+	for _, name := range spec.RouteNames() {
+		p.Routes = append(p.Routes, spec.Routes[name])
+	}
 
 	return p
 }
@@ -360,9 +381,12 @@ func TestDefaultBlockedCIDRs(t *testing.T) {
 
 	var spec api.NamespaceSpec
 
-	spec.AddRoute(api.Route{ToInternet: &api.ToInternet{}})
-	defaults := spec.Routes[0]
-	withoutTen := defaults.WithoutValues(internet("10.0.0.0/8"))
+	spec.AddRoute("to-internet", api.Route{ToInternet: &api.ToInternet{}})
+	defaults := spec.Routes["to-internet"]
+	withoutTen := internet(slices.DeleteFunc(
+		slices.Clone(defaults.ToInternet.BlockedCIDRs),
+		func(cidr string) bool { return cidr == "10.0.0.0/8" },
+	)...)
 
 	tests := []struct {
 		name        string

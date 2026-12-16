@@ -68,19 +68,21 @@ func (c *Client) Replace(ctx context.Context, spec api.NamespaceSpec) (api.Names
 	return namespace, c.call(ctx, http.MethodPut, "/v1/namespace", spec, &namespace)
 }
 
-// AddRoutes adds `spec`'s routes to the namespace's, as [api.NamespaceSpec.AddRoute] does, and
-// returns the namespace as it is then.
+// AddRoutes adds `spec`'s routes to the namespace's, each in place of the route of its name, as
+// [api.NamespaceSpec.AddRoute] does, and returns the namespace as it is then.
 func (c *Client) AddRoutes(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {
 	var namespace api.Namespace
 	return namespace, c.call(ctx, http.MethodPatch, "/v1/namespace", spec, &namespace)
 }
 
-// RemoveRoutes removes the routes that match `filter`, as [api.Route.MatchesKey] has it, and
-// returns the namespace as it is then. It's an error if none does, or if a setting `filter` gives
-// differs.
-func (c *Client) RemoveRoutes(ctx context.Context, filter api.Route) (api.Namespace, error) {
+// RemoveRoutes removes the routes named `names`, and returns the namespace as it is then. It's an
+// error, which changes nothing, if the namespace has no route of one of the names.
+func (c *Client) RemoveRoutes(ctx context.Context, names []string) (api.Namespace, error) {
 	var namespace api.Namespace
-	return namespace, c.call(ctx, http.MethodDelete, "/v1/namespace/routes", filter, &namespace)
+
+	request := api.RemoveRoutesRequest{Names: names}
+
+	return namespace, c.call(ctx, http.MethodDelete, "/v1/namespace/routes", request, &namespace)
 }
 
 // Delete ends the namespace, and waits until it has: until the API socket it called is gone.

@@ -17,15 +17,15 @@ var getCmd = &cobra.Command{
 
   {
     "name": "web",
-    "routes": [
-      {
+    "routes": {
+      "from-host-3000": {
         "from_host": {
           "external_ip": "127.0.0.1",
           "external_port": 32001,
           "internal_port": 3000
         }
       },
-      {
+      "to-internet": {
         "to_internet": {
           "blocked_cidrs": [
             "0.0.0.0/8",
@@ -34,7 +34,7 @@ var getCmd = &cobra.Command{
           ]
         }
       }
-    ],
+    },
     "subnet": "192.168.127.0/24",
     "mtu": 65520,
     "status": {
@@ -48,17 +48,17 @@ var getCmd = &cobra.Command{
     }
   }
 
-routes are the namespace's routes as they run, with the values they picked filled in: the host
-port and external_ip of a from-host route given none, the default blocked_cidrs of a to-internet
-route, and the internal_port, external_ip and docker_host of a to-docker route. create -f,
-replace -f and route -f take routes, subnet and mtu back, and keep the picked values: drop a field
-to pick again. status is what's running: its helper's pid, which every command inside descends
-from, its ip, the gateway_ip that reaches the host, dir, the folder with its sockets, lock and log,
-and listening_ports, the ports listening on localhost inside: commands' and those the namespace's
-containers publish.`,
+routes are the namespace's routes as they run, by name, with the values they picked filled in:
+the host port and external_ip of a from-host route given none, the default blocked_cidrs of a
+to-internet route, and the internal_port, external_ip and docker_host of a to-docker route.
+create -f, replace -f and route -f take routes, subnet and mtu back, and keep the picked values:
+drop a field to pick again. status is what's running: its helper's pid, which every command
+inside descends from, its ip, the gateway_ip that reaches the host, dir, the folder with its
+sockets, lock and log, and listening_ports, the ports listening on localhost inside: commands' and
+those the namespace's containers publish.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace get web
-  network-namespace get web | jq '.routes[].from_host.external_port // empty'`,
+  network-namespace get web | jq '.routes["from-host-3000"].from_host.external_port'`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := api.ValidateName(args[0]); err != nil {

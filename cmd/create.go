@@ -30,7 +30,7 @@ var createCmd = &cobra.Command{
 	Short: "Create a network namespace",
 	Long: `Create the namespace NAME and print it as JSON. A new namespace has no routes: add
 them with route, or give them here with -f. If NAME is already running, create isn't an error: it
-leaves the namespace running and adds -f's routes to it.
+leaves the namespace running and adds -f's routes to it, each in place of the route of its name.
 
 -f FILE is a namespace as JSON, in the form get prints, or - for stdin. Its routes, subnet and mtu
 are used, and its name, if given, must be NAME. status is ignored.

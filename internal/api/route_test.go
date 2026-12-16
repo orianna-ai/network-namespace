@@ -69,6 +69,34 @@ func TestNewRoute(t *testing.T) {
 	}
 }
 
+// TestDefaultName checks the name a route added without one gets, from its kind and port inside.
+func TestDefaultName(t *testing.T) {
+	tests := []struct {
+		name  string
+		route string
+		want  string
+	}{
+		{name: "from the host", route: "from-host --internal-port 3000", want: "from-host-3000"},
+		{
+			name:  "from a host port",
+			route: "from-host --external-port 8080 --internal-port 3000",
+			want:  "from-host-3000",
+		},
+		{name: "to the internet", route: "to-internet --external-port 443", want: "to-internet"},
+		{name: "to a host port", route: "to-host --internal-port 5432", want: "to-host-5432"},
+		{name: "to every host port", route: "to-host", want: "to-host"},
+		{name: "to Docker", route: "to-docker", want: "to-docker"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := route(t, test.route).DefaultName(); got != test.want {
+				t.Errorf("DefaultName() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // TestFromHostExternalIP checks that a from_host route's external_ip must be an IP address.
 func TestFromHostExternalIP(t *testing.T) {
 	tests := []struct {
@@ -88,7 +116,7 @@ func TestFromHostExternalIP(t *testing.T) {
 			route := Route{FromHost: &FromHost{ExternalIP: test.ip, InternalPort: 3000}}
 
 			got := ""
-			if err := (NamespaceSpec{Routes: []Route{route}}).Validate(); err != nil {
+			if err := (NamespaceSpec{Routes: map[string]Route{"r": route}}).Validate(); err != nil {
 				got = err.Error()
 			}
 
@@ -120,7 +148,9 @@ func TestDockerExternalIP(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			spec := NamespaceSpec{Routes: []Route{{ToDocker: &ToDocker{ExternalIP: test.ip}}}}
+			spec := NamespaceSpec{
+				Routes: map[string]Route{"r": {ToDocker: &ToDocker{ExternalIP: test.ip}}},
+			}
 			if err := spec.Validate(); (err == nil) != test.valid {
 				t.Errorf("external_ip %q: %v, want valid %v", test.ip, err, test.valid)
 			}
@@ -236,7 +266,8 @@ func TestInboundRoutesClash(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := NamespaceSpec{Routes: []Route{route(t, test.a), route(t, test.b)}}.Validate()
+			routes := map[string]Route{"a": route(t, test.a), "b": route(t, test.b)}
+			err := NamespaceSpec{Routes: routes}.Validate()
 
 			clash := err != nil && strings.Contains(err.Error(), "same host port")
 			if clash != test.clash {
@@ -277,11 +308,11 @@ func parseRoute(s string) (Route, error) {
 	return route, nil
 }
 
-// routeStrings writes each of `routes` as String does.
-func routeStrings(routes []Route) []string {
-	s := make([]string, 0, len(routes))
-	for _, route := range routes {
-		s = append(s, route.String())
+// routeStrings writes each of `routes` as String does, by name.
+func routeStrings(routes map[string]Route) map[string]string {
+	s := make(map[string]string, len(routes))
+	for name, route := range routes {
+		s[name] = route.String()
 	}
 
 	return s

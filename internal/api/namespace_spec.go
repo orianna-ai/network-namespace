@@ -4,15 +4,16 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 )
 
 // NamespaceSpec is what a namespace should be.
 type NamespaceSpec struct {
-	// Routes are the connections allowed into and out of the namespace. With none, nothing reaches
-	// commands inside, and they reach nothing outside.
-	Routes []Route `json:"routes"`
+	// Routes are the connections allowed into and out of the namespace, by name. With none, nothing
+	// reaches commands inside, and they reach nothing outside.
+	Routes map[string]Route `json:"routes"`
 
 	// Subnet is the IPv4 subnet of the link between the namespace and its gateway, 192.168.127.0/24
 	// if empty. It's private, from /8 to /29, inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or
@@ -53,17 +54,18 @@ func (s NamespaceSpec) WithDefaults() NamespaceSpec {
 		s.MTU = DefaultMTU
 	}
 
-	s.Routes = slices.Clone(s.Routes)
+	s.Routes = maps.Clone(s.Routes)
 	if s.Routes == nil {
-		s.Routes = []Route{}
+		s.Routes = map[string]Route{}
 	}
 
-	for i, route := range s.Routes {
+	for name, route := range s.Routes {
 		if route.ToDocker != nil {
 			docker := *route.ToDocker
 			docker.DockerHost = cmp.Or(docker.DockerHost, DefaultDockerHost)
 			docker.InternalPort = cmp.Or(docker.InternalPort, DefaultDockerInternalPort)
-			s.Routes[i].ToDocker = &docker
+			route.ToDocker = &docker
+			s.Routes[name] = route
 		}
 	}
 
@@ -73,13 +75,14 @@ func (s NamespaceSpec) WithDefaults() NamespaceSpec {
 // WithDockerHost gives each route to Docker that names no Docker daemon `dockerHost`, if it isn't
 // empty: the DOCKER_HOST of whoever adds the route.
 func (s NamespaceSpec) WithDockerHost(dockerHost string) NamespaceSpec {
-	s.Routes = slices.Clone(s.Routes)
+	s.Routes = maps.Clone(s.Routes)
 
-	for i, route := range s.Routes {
+	for name, route := range s.Routes {
 		if route.ToDocker != nil && route.ToDocker.DockerHost == "" {
 			docker := *route.ToDocker
 			docker.DockerHost = dockerHost
-			s.Routes[i].ToDocker = &docker
+			route.ToDocker = &docker
+			s.Routes[name] = route
 		}
 	}
 
@@ -91,21 +94,28 @@ func (s NamespaceSpec) Validate() error {
 	var errs []error
 
 	dockers := 0
+	names := s.RouteNames()
 
-	for i, route := range s.Routes {
+	for i, name := range names {
+		route := s.Routes[name]
+
+		if err := ValidateName(name); err != nil {
+			errs = append(errs, fmt.Errorf("route %w", err))
+		}
+
 		if err := route.validate(); err != nil {
-			errs = append(errs, fmt.Errorf("route %d, %s: %w", i, route, err))
+			errs = append(errs, fmt.Errorf("route %s, %s: %w", name, route, err))
 		}
 
 		if route.ToDocker != nil {
 			dockers++
 		}
 
-		for j, other := range s.Routes[:i] {
-			if other.Clashes(route) {
+		for _, other := range names[:i] {
+			if s.Routes[other].Clashes(route) {
 				errs = append(errs, fmt.Errorf(
-					"routes %d, %s, and %d, %s, listen on the same host port: give one",
-					j, other, i, route,
+					"routes %s, %s, and %s, %s, listen on the same host port: give one",
+					other, s.Routes[other], name, route,
 				))
 			}
 		}
@@ -166,72 +176,43 @@ func validSubnet(s string) bool {
 	})
 }
 
-// WithoutDuplicates merges each route into the first before it of the same key, as AddRoute
-// does, and keeps the others in order.
-func (s NamespaceSpec) WithoutDuplicates() NamespaceSpec {
-	routes := []Route{}
-	index := map[string]int{}
-
-	for _, route := range s.Routes {
-		if i, ok := index[route.Key()]; ok {
-			routes[i] = routes[i].merged(route)
-			continue
-		}
-
-		index[route.Key()] = len(routes)
-		routes = append(routes, route)
-	}
-
-	s.Routes = routes
-
-	return s
-}
-
-// mergeRoute merges `route` into the spec's route of the same key, as [Route.Key] has it, and
-// reports whether it had one.
-func (s *NamespaceSpec) mergeRoute(route Route) bool {
-	key := route.Key()
-
-	i := slices.IndexFunc(s.Routes, func(r Route) bool { return r.Key() == key })
-	if i < 0 {
-		return false
-	}
-
-	s.Routes[i] = s.Routes[i].merged(route)
-
-	return true
+// RouteNames are the names of the spec's routes, sorted.
+func (s NamespaceSpec) RouteNames() []string {
+	return slices.Sorted(maps.Keys(s.Routes))
 }
 
 // HasRoute reports whether the spec has a route of the kind `kind`.
 func (s NamespaceSpec) HasRoute(kind string) bool {
-	return slices.ContainsFunc(s.Routes, func(route Route) bool { return route.Kind() == kind })
+	for _, route := range s.Routes {
+		if route.Kind() == kind {
+			return true
+		}
+	}
+
+	return false
 }
 
-// AddRoute adds `route`. A route of the same key takes its settings, as [Route.Key] has it.
-// Otherwise it replaces the route it would clash with, a from_host route on the same host port and
-// address, or it's added.
-func (s *NamespaceSpec) AddRoute(route Route) {
-	if s.mergeRoute(route) {
-		return
+// AddRoute adds `route` as `name`, in place of the route of that name, if there is one, and of
+// one it would clash with: a from_host route on the same host port and address. A route to the
+// internet that names no blocked_cidrs blocks DefaultBlockedCIDRs.
+func (s *NamespaceSpec) AddRoute(name string, route Route) {
+	if s.Routes == nil {
+		s.Routes = map[string]Route{}
 	}
 
-	route = route.withDefaultBlocks()
+	maps.DeleteFunc(s.Routes, func(_ string, existing Route) bool {
+		return existing.Clashes(route)
+	})
 
-	clashes := func(existing Route) bool { return existing.Clashes(route) }
-	if i := slices.IndexFunc(s.Routes, clashes); i >= 0 {
-		s.Routes[i] = route
-		return
-	}
-
-	s.Routes = append(s.Routes, route)
+	s.Routes[name] = route.withDefaultBlocks()
 }
 
 // WithDefaultBlocks gives each route to the internet that names no blocked_cidrs
 // DefaultBlockedCIDRs, and leaves the others as they are.
 func (s NamespaceSpec) WithDefaultBlocks() NamespaceSpec {
-	s.Routes = slices.Clone(s.Routes)
-	for i, route := range s.Routes {
-		s.Routes[i] = route.withDefaultBlocks()
+	s.Routes = maps.Clone(s.Routes)
+	for name, route := range s.Routes {
+		s.Routes[name] = route.withDefaultBlocks()
 	}
 
 	return s
