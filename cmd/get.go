@@ -14,17 +14,39 @@ var getCmd = &cobra.Command{
 
   {
     "name": "web",
-    "routes": [{"from_host": {"external_port": 0, "internal_port": 3000}}, {"to_internet": {}}],
+    "routes": [
+      {
+        "from_host": {
+          "external_port": 0,
+          "internal_port": 3000
+        }
+      },
+      {
+        "to_internet": {}
+      }
+    ],
     "subnet": "192.168.127.0/24",
     "mtu": 65520,
     "status": {
       "pid": 4123,
       "address": "192.168.127.2",
       "gateway": "192.168.127.1",
-      "routes": [{"from_host": {"external_ip": "127.0.0.1", "external_port": 32001,
-                                "internal_port": 3000}}, {"to_internet": {}}],
+      "routes": [
+        {
+          "from_host": {
+            "external_ip": "127.0.0.1",
+            "external_port": 32001,
+            "internal_port": 3000
+          }
+        },
+        {
+          "to_internet": {}
+        }
+      ],
       "dir": "/home/me/.network-namespace/namespace/web",
-      "listening_ports": [3000]
+      "listening_ports": [
+        3000
+      ]
     }
   }
 
