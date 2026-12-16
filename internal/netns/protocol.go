@@ -1,6 +1,6 @@
 package netns
 
-// The supervisor and the helper talk over a SOCK_SEQPACKET socket pair: each request and each
+// The daemon and the helper talk over a SOCK_SEQPACKET socket pair: each request and each
 // response is one JSON message, which can carry file descriptors.
 
 type request struct {

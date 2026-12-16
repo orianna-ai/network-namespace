@@ -13,7 +13,10 @@ import (
 var listCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List the network namespaces running",
-	Args:  cobra.NoArgs,
+	Long: `List the running namespaces, one per line, with their pid, address and routes.
+Routes read as "in EXTERNAL_IP:EXTERNAL_PORT:INTERNAL_PORT", "out internet[:PORT]",
+"out host[:PORTS]" or "out docker:EXTERNAL_IP". Use get for JSON.`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		namespaces, err := client.List(namespacesDir)
 		if err != nil {
@@ -29,8 +32,14 @@ var listCmd = &cobra.Command{
 				routes = append(routes, route.String())
 			}
 
-			fmt.Fprintf(w, "%s\t%d\t%s\t%s\n", namespace.Name, namespace.Status.Pid, namespace.Status.Address,
-				orNone(strings.Join(routes, ",")))
+			fmt.Fprintf(
+				w,
+				"%s\t%d\t%s\t%s\n",
+				namespace.Name,
+				namespace.Status.Pid,
+				namespace.Status.Address,
+				orNone(strings.Join(routes, ",")),
+			)
 		}
 
 		return w.Flush()

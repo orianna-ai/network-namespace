@@ -44,34 +44,49 @@ func (p Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 
 	switch {
 	case address == p.Gateway || address == p.Localhost:
-		port, ok := p.hostPort(destination.Port())
+		port, ok := p.externalPort(destination.Port())
 		if !ok {
-			return netip.AddrPort{}, fmt.Errorf("%s is the host, on a port no route reaches", destination)
+			return netip.AddrPort{}, fmt.Errorf(
+				"%s is the host, on a port no route reaches",
+				destination,
+			)
 		}
 
 		return netip.AddrPortFrom(loopback, port), nil
 
 	case destination.Port() == 53 && slices.Contains(p.Resolvers, address):
-		if !slices.ContainsFunc(p.Routes, func(route api.Route) bool { return route.ToInternet != nil }) {
-			return netip.AddrPort{}, fmt.Errorf("%s is a DNS resolver, which needs a route to the internet", destination)
+		if !slices.ContainsFunc(
+			p.Routes,
+			func(route api.Route) bool { return route.ToInternet != nil },
+		) {
+			return netip.AddrPort{}, fmt.Errorf(
+				"%s is a DNS resolver, which needs a route to the internet",
+				destination,
+			)
 		}
 
 		return destination, nil
 
 	case address.IsGlobalUnicast() && !address.IsPrivate() && !cgnat.Contains(address):
 		if !p.internetPort(destination.Port()) {
-			return netip.AddrPort{}, fmt.Errorf("%s is on the internet, on a port no route reaches", destination)
+			return netip.AddrPort{}, fmt.Errorf(
+				"%s is on the internet, on a port no route reaches",
+				destination,
+			)
 		}
 
 		return destination, nil
 
 	default:
-		return netip.AddrPort{}, fmt.Errorf("%s is on a private network, which no route reaches", destination)
+		return netip.AddrPort{}, fmt.Errorf(
+			"%s is on a private network, which no route reaches",
+			destination,
+		)
 	}
 }
 
-// hostPort is the host port a route to the host carries `port` inside to, if one does.
-func (p Policy) hostPort(port uint16) (uint16, bool) {
+// externalPort is the host port a route to the host carries `port` inside to, if one does.
+func (p Policy) externalPort(port uint16) (uint16, bool) {
 	for _, route := range p.Routes {
 		if route.ToHost == nil {
 			continue
@@ -88,7 +103,8 @@ func (p Policy) hostPort(port uint16) (uint16, bool) {
 // internetPort reports whether a route to the internet reaches `port`.
 func (p Policy) internetPort(port uint16) bool {
 	return slices.ContainsFunc(p.Routes, func(route api.Route) bool {
-		return route.ToInternet != nil && (route.ToInternet.ExternalPort == 0 || route.ToInternet.ExternalPort == port)
+		return route.ToInternet != nil &&
+			(route.ToInternet.ExternalPort == 0 || route.ToInternet.ExternalPort == port)
 	})
 }
 

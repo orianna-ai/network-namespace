@@ -1,5 +1,6 @@
-// Package listening lists the listening TCP sockets in the caller's network namespace.
-package listening
+// Package sockdiag lists the listening TCP sockets in the caller's network namespace, over the
+// kernel's sock_diag netlink interface.
+package sockdiag
 
 import (
 	"encoding/binary"
@@ -28,7 +29,11 @@ type Socket struct {
 // socket diagnostics for listening sockets only, which, unlike reading /proc/net/tcp, doesn't walk
 // the kernel's table of every connection.
 func Sockets() ([]Socket, error) {
-	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, unix.NETLINK_SOCK_DIAG)
+	fd, err := unix.Socket(
+		unix.AF_NETLINK,
+		unix.SOCK_DGRAM|unix.SOCK_CLOEXEC,
+		unix.NETLINK_SOCK_DIAG,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -38,9 +43,11 @@ func Sockets() ([]Socket, error) {
 
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
 		found, err := dump(fd, family)
-		if family == unix.AF_INET6 && (errors.Is(err, unix.EAFNOSUPPORT) || errors.Is(err, unix.ENOENT)) {
+		if family == unix.AF_INET6 &&
+			(errors.Is(err, unix.EAFNOSUPPORT) || errors.Is(err, unix.ENOENT)) {
 			continue // no IPv6 here
 		}
+
 		if err != nil {
 			return nil, err
 		}
@@ -62,7 +69,8 @@ func dump(fd int, family uint8) ([]Socket, error) {
 	request[17] = unix.IPPROTO_TCP
 	binary.NativeEndian.PutUint32(request[20:], 1<<unix.BPF_TCP_LISTEN)
 
-	if err := unix.Sendto(fd, request, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+	kernel := &unix.SockaddrNetlink{Family: unix.AF_NETLINK}
+	if err := unix.Sendto(fd, request, 0, kernel); err != nil {
 		return nil, err
 	}
 
@@ -91,6 +99,7 @@ func dump(fd int, family uint8) ([]Socket, error) {
 						return nil, syscall.Errno(errno)
 					}
 				}
+
 				return sockets, nil
 			}
 
@@ -130,6 +139,8 @@ func Ports(sockets []Socket) []uint16 {
 			ports = append(ports, socket.Port)
 		}
 	}
+
 	slices.Sort(ports)
+
 	return ports
 }

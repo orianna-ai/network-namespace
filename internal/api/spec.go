@@ -31,7 +31,7 @@ const (
 	DefaultSubnet                = "192.168.127.0/24"
 	DefaultMTU                   = 65520
 	DefaultDockerExternalAddress = "127.0.0.1:2375"
-	DefaultDockerPort            = 2375
+	DefaultDockerInternalPort    = 2375
 )
 
 // WithDefaults fills in the spec's empty fields that have defaults.
@@ -53,7 +53,7 @@ func (s Spec) WithDefaults() Spec {
 		if route.ToDocker != nil {
 			docker := *route.ToDocker
 			docker.ExternalAddress = cmp.Or(docker.ExternalAddress, DefaultDockerExternalAddress)
-			docker.InternalPort = cmp.Or(docker.InternalPort, DefaultDockerPort)
+			docker.InternalPort = cmp.Or(docker.InternalPort, DefaultDockerInternalPort)
 			s.Routes[i].ToDocker = &docker
 		}
 	}
@@ -84,7 +84,10 @@ func (s Spec) Validate() error {
 	if s.Subnet != "" {
 		subnet, err := netip.ParsePrefix(s.Subnet)
 		if err != nil || !subnet.Addr().Is4() || subnet.Bits() > 29 {
-			errs = append(errs, fmt.Errorf("subnet %q isn't an IPv4 subnet of at least 8 addresses", s.Subnet))
+			errs = append(
+				errs,
+				fmt.Errorf("subnet %q isn't an IPv4 subnet of at least 8 addresses", s.Subnet),
+			)
 		}
 	}
 
@@ -94,7 +97,13 @@ func (s Spec) Validate() error {
 func (r Route) validate() error {
 	switch {
 	case r.Kind() == "":
-		return fmt.Errorf("set exactly one of %s, %s, %s and %s", KindFromHost, KindToInternet, KindToHost, KindToDocker)
+		return fmt.Errorf(
+			"set exactly one of %s, %s, %s and %s",
+			KindFromHost,
+			KindToInternet,
+			KindToHost,
+			KindToDocker,
+		)
 
 	case r.FromHost != nil:
 		if r.FromHost.InternalPort == 0 {
@@ -130,11 +139,15 @@ func (s Spec) HasRoute(kind string) bool {
 // the same host port and address, or the route to Docker. A route the spec already has is left as
 // it is.
 func (s *Spec) AddRoute(route Route) {
-	if slices.ContainsFunc(s.Routes, func(existing Route) bool { return reflect.DeepEqual(existing, route) }) {
+	if slices.ContainsFunc(
+		s.Routes,
+		func(existing Route) bool { return reflect.DeepEqual(existing, route) },
+	) {
 		return
 	}
 
-	if i := slices.IndexFunc(s.Routes, func(existing Route) bool { return clash(existing, route) }); i >= 0 {
+	clashes := func(existing Route) bool { return clash(existing, route) }
+	if i := slices.IndexFunc(s.Routes, clashes); i >= 0 {
 		s.Routes[i] = route
 		return
 	}
@@ -149,13 +162,15 @@ func clash(a, b Route) bool {
 		return true
 	}
 
-	if a.FromHost == nil || b.FromHost == nil || a.FromHost.ExternalPort == 0 || a.FromHost.ExternalPort != b.FromHost.ExternalPort {
+	if a.FromHost == nil || b.FromHost == nil || a.FromHost.ExternalPort == 0 ||
+		a.FromHost.ExternalPort != b.FromHost.ExternalPort {
 		return false
 	}
 
 	wildcard := func(ip string) bool { return ip == "" || ip == "0.0.0.0" }
 
-	return a.FromHost.ExternalIP == b.FromHost.ExternalIP || wildcard(a.FromHost.ExternalIP) || wildcard(b.FromHost.ExternalIP)
+	return a.FromHost.ExternalIP == b.FromHost.ExternalIP || wildcard(a.FromHost.ExternalIP) ||
+		wildcard(b.FromHost.ExternalIP)
 }
 
 // Docker is the spec's route to Docker, if any.

@@ -12,7 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -65,7 +65,7 @@ func (p *Proxy) Start(listener net.Listener) {
 	go p.watchEvents()
 	go func() {
 		if err := http.Serve(listener, p.handler(reverse)); err != nil && p.ctx.Err() == nil {
-			log.Printf("docker proxy: %v", err)
+			slog.Error("serve the Docker API", "err", err)
 		}
 	}()
 }
@@ -74,7 +74,12 @@ func (p *Proxy) handler(reverse *httputil.ReverseProxy) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && createPath.MatchString(r.URL.Path) {
 			if err := p.rewriteCreate(r); err != nil {
-				http.Error(w, fmt.Sprintf(`{"message":"dockerproxy: %s"}`, err), http.StatusBadRequest)
+				http.Error(
+					w,
+					fmt.Sprintf(`{"message":"dockerproxy: %s"}`, err),
+					http.StatusBadRequest,
+				)
+
 				return
 			}
 		}
@@ -115,6 +120,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request) {
 func (p *Proxy) rewriteCreate(r *http.Request) error {
 	body, err := io.ReadAll(r.Body)
 	r.Body.Close()
+
 	if err != nil {
 		return err
 	}
@@ -128,12 +134,17 @@ func (p *Proxy) rewriteCreate(r *http.Request) error {
 	r.ContentLength = int64(len(body))
 	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	r.TransferEncoding = nil
+
 	return nil
 }
 
 // rewritePortBindings publishes every port bound to a wildcard or loopback address on address
 // instead, including the ports -P would publish, and leaves the rest of the body untouched.
-func rewritePortBindings(body []byte, address string, imagePorts func(image string) []string) ([]byte, error) {
+func rewritePortBindings(
+	body []byte,
+	address string,
+	imagePorts func(image string) []string,
+) ([]byte, error) {
 	var create map[string]json.RawMessage
 	if err := json.Unmarshal(body, &create); err != nil {
 		return nil, err
@@ -147,6 +158,7 @@ func rewritePortBindings(body []byte, address string, imagePorts func(image stri
 	}
 
 	var networkMode string
+
 	_ = json.Unmarshal(host["NetworkMode"], &networkMode)
 	if networkMode == "host" || strings.HasPrefix(networkMode, "container:") {
 		return body, nil
@@ -160,12 +172,14 @@ func rewritePortBindings(body []byte, address string, imagePorts func(image stri
 	}
 
 	var publishAll bool
+
 	_ = json.Unmarshal(host["PublishAllPorts"], &publishAll)
 	if publishAll {
 		var config struct {
 			Image        string
 			ExposedPorts map[string]json.RawMessage
 		}
+
 		_ = json.Unmarshal(body, &config)
 
 		exposed := imagePorts(config.Image)
@@ -181,6 +195,7 @@ func rewritePortBindings(body []byte, address string, imagePorts func(image stri
 	}
 
 	rewritten := false
+
 	for _, ports := range bindings {
 		for i := range ports {
 			switch ports[i].HostIp {
@@ -190,6 +205,7 @@ func rewritePortBindings(body []byte, address string, imagePorts func(image stri
 			}
 		}
 	}
+
 	if !rewritten {
 		return body, nil
 	}
@@ -198,9 +214,11 @@ func rewritePortBindings(body []byte, address string, imagePorts func(image stri
 	if host["PortBindings"], err = json.Marshal(bindings); err != nil {
 		return nil, err
 	}
+
 	if create["HostConfig"], err = json.Marshal(host); err != nil {
 		return nil, err
 	}
+
 	return json.Marshal(create)
 }
 
@@ -209,13 +227,14 @@ func (p *Proxy) imagePorts(image string) []string {
 		Config struct{ ExposedPorts map[string]json.RawMessage }
 	}
 	if err := p.get("/images/"+url.PathEscape(image)+"/json", &inspect); err != nil {
-		log.Printf("inspect image %s: %v", image, err)
+		slog.Warn("inspect image", "image", image, "err", err)
 	}
 
 	var ports []string
 	for port := range inspect.Config.ExposedPorts {
 		ports = append(ports, port)
 	}
+
 	return ports
 }
 
@@ -226,6 +245,7 @@ func (p *Proxy) afterStart(response *http.Response) error {
 	if match != nil && response.Request.Method == http.MethodPost && response.StatusCode/100 == 2 {
 		p.forwardContainer(match[2])
 	}
+
 	return nil
 }
 
@@ -237,7 +257,7 @@ func (p *Proxy) forwardContainer(id string) {
 		}
 	}
 	if err := p.get("/containers/"+url.PathEscape(id)+"/json", &inspect); err != nil {
-		log.Printf("inspect container %s: %v", id, err)
+		slog.Warn("inspect container", "container", id, "err", err)
 		return
 	}
 
@@ -245,12 +265,13 @@ func (p *Proxy) forwardContainer(id string) {
 		if !strings.HasSuffix(port, "/tcp") {
 			continue
 		}
+
 		for _, binding := range bindings {
 			n, err := strconv.ParseUint(binding.HostPort, 10, 16)
 			if err == nil && binding.HostIp == p.Address.String() {
 				target := netip.AddrPortFrom(p.Address, uint16(n))
 				if _, err := p.Outbound.Add(uint16(n), target, inspect.ID); err != nil {
-					log.Printf("forward port %d: %v", n, err)
+					slog.Warn("forward port", "port", n, "err", err)
 				}
 			}
 		}
@@ -262,7 +283,13 @@ func (p *Proxy) forwardContainer(id string) {
 func (p *Proxy) watchEvents() {
 	filters := url.QueryEscape(`{"type":["container"],"event":["start","die","destroy"]}`)
 	for p.ctx.Err() == nil {
-		request, _ := http.NewRequestWithContext(p.ctx, http.MethodGet, "http://"+p.Upstream+"/events?filters="+filters, nil)
+		request, _ := http.NewRequestWithContext(
+			p.ctx,
+			http.MethodGet,
+			"http://"+p.Upstream+"/events?filters="+filters,
+			nil,
+		)
+
 		response, err := http.DefaultClient.Do(request)
 		if err == nil {
 			scanner := bufio.NewScanner(response.Body)
@@ -274,17 +301,21 @@ func (p *Proxy) watchEvents() {
 				if json.Unmarshal(scanner.Bytes(), &event) != nil {
 					continue
 				}
+
 				if p.ctx.Err() != nil {
 					break
 				}
+
 				if event.Action == "start" {
 					p.forwardContainer(event.Actor.ID)
 				} else {
 					p.Outbound.RemoveOwner(event.Actor.ID)
 				}
 			}
+
 			response.Body.Close()
 		}
+
 		time.Sleep(time.Second)
 	}
 }
@@ -309,25 +340,31 @@ func (p *Proxy) get(path string, v any) error {
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s", response.Status)
 	}
+
 	return json.NewDecoder(response.Body).Decode(v)
 }
 
 // pipe copies between client and upstream, sending what client already buffered first.
 func pipe(client, upstream net.Conn, buffered *bufio.Reader) {
 	done := make(chan struct{}, 2)
+
 	go func() {
 		if buffered != nil && buffered.Buffered() > 0 {
 			_, _ = io.CopyN(upstream, buffered, int64(buffered.Buffered()))
 		}
+
 		_, _ = io.Copy(upstream, client)
 		closeWrite(upstream)
+
 		done <- struct{}{}
 	}()
 	go func() {
 		_, _ = io.Copy(client, upstream)
 		closeWrite(client)
+
 		done <- struct{}{}
 	}()
+
 	<-done
 	<-done
 }

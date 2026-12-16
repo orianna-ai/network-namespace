@@ -3,7 +3,7 @@ package netns
 import (
 	"encoding/binary"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/netip"
 	"os"
 	"time"
@@ -12,12 +12,12 @@ import (
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 
-	"github.com/orianna-ai/network-namespace/internal/listening"
+	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 )
 
 // fallbackInterval is how often the helper looks for ports the command started or stopped
 // listening on. The set it keeps is only a fast path: a connection to a port the command just
-// started listening on goes to the supervisor, which finds the listener and carries it back in.
+// started listening on goes to the daemon, which finds the listener and carries it back in.
 const fallbackInterval = 250 * time.Millisecond
 
 // insideMark marks the helper's own connections inside, which the NAT rule leaves alone.
@@ -72,7 +72,8 @@ func (f *fallback) remove() error {
 func setUpFallback(tapName string, target netip.Addr) (*fallback, error) {
 	// A packet from 127.0.0.1 may not leave through another interface, nor its reply come back,
 	// unless the namespace routes loopback addresses.
-	if err := os.WriteFile("/proc/sys/net/ipv4/conf/all/route_localnet", []byte("1"), 0); err != nil {
+	const routeLocalnet = "/proc/sys/net/ipv4/conf/all/route_localnet"
+	if err := os.WriteFile(routeLocalnet, []byte("1"), 0); err != nil {
 		return nil, fmt.Errorf("route loopback addresses: %w", err)
 	}
 
@@ -81,7 +82,9 @@ func setUpFallback(tapName string, target netip.Addr) (*fallback, error) {
 		return nil, err
 	}
 
-	table := conn.AddTable(&nftables.Table{Family: nftables.TableFamilyIPv4, Name: "network-namespace"})
+	table := conn.AddTable(
+		&nftables.Table{Family: nftables.TableFamilyIPv4, Name: "network-namespace"},
+	)
 
 	set := &nftables.Set{Table: table, Name: "inside", KeyType: nftables.TypeInetService}
 	if err := conn.AddSet(set, nil); err != nil {
@@ -99,7 +102,11 @@ func setUpFallback(tapName string, target netip.Addr) (*fallback, error) {
 	// meta mark != insideMark ip daddr 127.0.0.1 tcp dport != @inside dnat to target
 	conn.AddRule(&nftables.Rule{Table: table, Chain: output, Exprs: []expr.Any{
 		&expr.Meta{Key: expr.MetaKeyMARK, Register: 1},
-		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: binary.NativeEndian.AppendUint32(nil, insideMark)},
+		&expr.Cmp{
+			Op:       expr.CmpOpNeq,
+			Register: 1,
+			Data:     binary.NativeEndian.AppendUint32(nil, insideMark),
+		},
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 16, Len: 4},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{127, 0, 0, 1}},
 		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
@@ -123,7 +130,13 @@ func setUpFallback(tapName string, target netip.Addr) (*fallback, error) {
 		&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: ifname(tapName)},
 		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4},
-		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: []byte{255, 0, 0, 0}, Xor: []byte{0, 0, 0, 0}},
+		&expr.Bitwise{
+			SourceRegister: 1,
+			DestRegister:   1,
+			Len:            4,
+			Mask:           []byte{255, 0, 0, 0},
+			Xor:            []byte{0, 0, 0, 0},
+		},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{127, 0, 0, 0}},
 		&expr.Masq{},
 	}})
@@ -153,7 +166,7 @@ func ifname(name string) []byte {
 // sync puts the ports listening inside on 127.0.0.1 or a wildcard address in the set, and takes
 // out the ones that stopped.
 func (f *fallback) sync() error {
-	listeners, err := listening.Sockets()
+	listeners, err := sockdiag.Sockets()
 	if err != nil {
 		return err
 	}
@@ -227,7 +240,8 @@ func (f *fallback) run() {
 
 		if err := f.sync(); err != nil && time.Since(logged) > time.Minute {
 			logged = time.Now()
-			log.Printf("network-namespace: update the ports listening inside: %v", err)
+
+			slog.Warn("update the ports listening inside", "err", err)
 		}
 	}
 }

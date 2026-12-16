@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -80,10 +80,16 @@ func Start(tap *os.File, config Config) (*Stack, error) {
 	if err := s.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil {
 		return nil, fmt.Errorf("enable SACK: %s", err)
 	}
+
 	if err := s.stack.CreateNIC(nicID, endpoint); err != nil {
 		return nil, fmt.Errorf("create NIC: %s", err)
 	}
-	for _, address := range append([]netip.Prefix{config.Gateway}, prefixes(config.Addresses, config.Gateway.Bits())...) {
+
+	addresses := append(
+		[]netip.Prefix{config.Gateway},
+		prefixes(config.Addresses, config.Gateway.Bits())...,
+	)
+	for _, address := range addresses {
 		if err := s.stack.AddProtocolAddress(nicID, tcpip.ProtocolAddress{
 			Protocol:          ipv4.ProtocolNumber,
 			AddressWithPrefix: address,
@@ -96,13 +102,21 @@ func Start(tap *os.File, config Config) (*Stack, error) {
 	if err := s.stack.SetPromiscuousMode(nicID, true); err != nil {
 		return nil, fmt.Errorf("set promiscuous mode: %s", err)
 	}
+
 	if err := s.stack.SetSpoofing(nicID, true); err != nil {
 		return nil, fmt.Errorf("set spoofing: %s", err)
 	}
+
 	s.stack.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: nicID}})
 
-	s.stack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s.stack, 0, 4096, s.forwardTCP).HandlePacket)
-	s.stack.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(s.stack, s.forwardUDP).HandlePacket)
+	s.stack.SetTransportProtocolHandler(
+		tcp.ProtocolNumber,
+		tcp.NewForwarder(s.stack, 0, 4096, s.forwardTCP).HandlePacket,
+	)
+	s.stack.SetTransportProtocolHandler(
+		udp.ProtocolNumber,
+		udp.NewForwarder(s.stack, s.forwardUDP).HandlePacket,
+	)
 
 	return s, nil
 }
@@ -119,6 +133,7 @@ func prefixes(addresses []netip.Addr, bits int) []netip.Prefix {
 	for _, address := range addresses {
 		result = append(result, netip.PrefixFrom(address, bits))
 	}
+
 	return result
 }
 
@@ -129,18 +144,21 @@ func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 	// accepted connection that closes at once.
 	upstream, err := s.config.Dial("tcp", id.Local)
 	if err != nil {
-		debugf("dial %s: %v", id.Local, err)
+		slog.Debug("dial", "destination", id.Local, "err", err)
 		request.Complete(true)
+
 		return
 	}
 	defer upstream.Close()
 
 	var queue waiter.Queue
+
 	endpoint, tcpErr := request.CreateEndpoint(&queue)
 	if tcpErr != nil {
 		request.Complete(true)
 		return
 	}
+
 	request.Complete(false)
 	endpoint.SocketOptions().SetKeepAlive(true)
 
@@ -155,16 +173,18 @@ func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 
 	upstream, err := s.config.Dial("udp", id.Local)
 	if err != nil {
-		debugf("dial %s: %v", id.Local, err)
+		slog.Debug("dial", "destination", id.Local, "err", err)
 		return true
 	}
 
 	var queue waiter.Queue
+
 	endpoint, udpErr := request.CreateEndpoint(&queue)
 	if udpErr != nil {
 		upstream.Close()
 		return true
 	}
+
 	conn := gonet.NewUDPConn(&queue, endpoint)
 
 	go func() {
@@ -172,52 +192,54 @@ func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 		defer upstream.Close()
 
 		done := make(chan struct{}, 2)
+
 		relay := func(dst, src net.Conn) {
 			buffer := make([]byte, 65535)
+
 			for {
 				_ = src.SetReadDeadline(time.Now().Add(udpIdle))
+
 				n, err := src.Read(buffer)
 				if err != nil {
 					break
 				}
+
 				if _, err := dst.Write(buffer[:n]); err != nil {
 					break
 				}
 			}
+
 			done <- struct{}{}
 		}
 		go relay(upstream, conn)
 		go relay(conn, upstream)
+
 		<-done
 	}()
+
 	return true
 }
 
 // Pipe copies between a and b until both directions finish, passing each half-close on.
 func Pipe(a, b net.Conn) {
 	done := make(chan struct{}, 2)
+
 	copyHalf := func(dst, src net.Conn) {
 		if _, err := io.Copy(dst, src); err != nil && !errors.Is(err, net.ErrClosed) {
-			debugf("copy: %v", err)
+			slog.Debug("copy", "err", err)
 		}
+
 		if closer, ok := dst.(interface{ CloseWrite() error }); ok {
 			_ = closer.CloseWrite()
 		} else {
 			dst.Close()
 		}
+
 		done <- struct{}{}
 	}
 	go copyHalf(a, b)
 	go copyHalf(b, a)
+
 	<-done
 	<-done
-}
-
-// Debug turns on per-connection logging.
-var Debug bool
-
-func debugf(format string, args ...any) {
-	if Debug {
-		log.Printf(format, args...)
-	}
 }

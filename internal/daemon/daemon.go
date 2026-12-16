@@ -4,7 +4,7 @@ package daemon
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/netip"
 	"net/url"
@@ -18,9 +18,9 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
 	"github.com/orianna-ai/network-namespace/internal/firewall"
-	"github.com/orianna-ai/network-namespace/internal/listening"
 	"github.com/orianna-ai/network-namespace/internal/netns"
 	"github.com/orianna-ai/network-namespace/internal/netstack"
+	"github.com/orianna-ai/network-namespace/internal/sockdiag"
 	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
@@ -57,7 +57,12 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 	}
 
 	subnet := netip.MustParsePrefix(spec.Subnet).Masked()
-	d := &Daemon{name: name, gateway: subnet.Addr().Next(), spec: api.Spec{}, done: make(chan struct{})}
+	d := &Daemon{
+		name:    name,
+		gateway: subnet.Addr().Next(),
+		spec:    api.Spec{},
+		done:    make(chan struct{}),
+	}
 	d.address = d.gateway.Next()
 	d.localhost = d.address.Next()
 	d.policy.Store(&firewall.Policy{})
@@ -71,6 +76,7 @@ func Start(name string, spec api.Spec) (*Daemon, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	d.ns = ns
 
 	tap, err := ns.Tap()
@@ -145,7 +151,7 @@ func (d *Daemon) Update(spec api.Spec) error {
 
 	if err := d.apply(spec); err != nil {
 		if restoreErr := d.apply(d.spec); restoreErr != nil {
-			log.Printf("restore the spec after a failed update: %v", restoreErr)
+			slog.Error("restore the spec after a failed update", "err", restoreErr)
 		}
 
 		return err
@@ -163,14 +169,15 @@ func (d *Daemon) apply(spec api.Spec) error {
 		return err
 	}
 
-	var mappings []tcpproxy.Mapping
+	var fromHost []api.FromHost
+
 	for _, route := range spec.Routes {
 		if route.FromHost != nil {
-			mappings = append(mappings, tcpproxy.Mapping(*route.FromHost))
+			fromHost = append(fromHost, *route.FromHost)
 		}
 	}
 
-	listening, err := d.inbound.Set(mappings)
+	listening, err := d.inbound.Set(fromHost)
 	if err != nil {
 		return err
 	}
@@ -178,8 +185,7 @@ func (d *Daemon) apply(spec api.Spec) error {
 	routes := make([]api.Route, len(spec.Routes))
 	for i, route := range spec.Routes {
 		if route.FromHost != nil {
-			from := api.FromHost(listening[0])
-			route.FromHost, listening = &from, listening[1:]
+			route.FromHost, listening = &listening[0], listening[1:]
 		}
 
 		routes[i] = route
@@ -251,14 +257,21 @@ func (d *Daemon) fixed(spec api.Spec) error {
 	}
 
 	if len(changed) > 0 {
-		return fmt.Errorf("can't change %s of a running namespace: delete it first", strings.Join(changed, ", "))
+		return fmt.Errorf(
+			"can't change %s of a running namespace: delete it first",
+			strings.Join(changed, ", "),
+		)
 	}
 
 	return nil
 }
 
 // Exec starts `command` inside, with `env` naming the namespace, in `dir`, on `stdio`.
-func (d *Daemon) Exec(command, env []string, dir string, stdio [3]*os.File) (*netns.Process, error) {
+func (d *Daemon) Exec(
+	command, env []string,
+	dir string,
+	stdio [3]*os.File,
+) (*netns.Process, error) {
 	d.mu.Lock()
 	dockerPort := d.dockerRoute.InternalPort
 	d.mu.Unlock()
@@ -283,7 +296,8 @@ func (d *Daemon) env(env []string, dockerPort uint16) []string {
 		}
 
 		if u, err := url.Parse(dockerHost); err == nil && u.Scheme == "tcp" {
-			if ip, err := netip.ParseAddr(u.Hostname()); (err == nil && ip.IsLoopback()) || u.Hostname() == "localhost" {
+			if ip, err := netip.ParseAddr(u.Hostname()); (err == nil && ip.IsLoopback()) ||
+				u.Hostname() == "localhost" {
 				u.Host = net.JoinHostPort(d.gateway.String(), u.Port())
 				env = setEnv(env, "DOCKER_HOST", u.String())
 			}
@@ -294,7 +308,10 @@ func (d *Daemon) env(env []string, dockerPort uint16) []string {
 }
 
 func setEnv(env []string, key string, value string) []string {
-	result := slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, key+"=") })
+	result := slices.DeleteFunc(
+		slices.Clone(env),
+		func(kv string) bool { return strings.HasPrefix(kv, key+"=") },
+	)
 
 	return append(result, key+"="+value)
 }
@@ -310,6 +327,7 @@ func (d *Daemon) Close() {
 		if d.docker != nil {
 			d.docker.Close()
 		}
+
 		if d.outbound != nil {
 			d.outbound.Close()
 		}
@@ -336,30 +354,38 @@ func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, err
 
 	target, err := policy.Target(destination)
 	if err != nil {
-		// Log each refused destination once a minute.
-		last, _ := d.denied.Load(destination)
-		if last, ok := last.(time.Time); !ok || time.Since(last) > time.Minute {
-			// Forget destinations last refused over a minute ago, so the log's memory stays bounded.
-			d.denied.Range(func(key, value any) bool {
-				if time.Since(value.(time.Time)) > time.Minute {
-					d.denied.Delete(key)
-				}
-				return true
-			})
-			d.denied.Store(destination, time.Now())
-			log.Printf("refused a connection: %v", err)
-		}
-
+		d.logRefused(destination, err)
 		return nil, err
 	}
 
 	// A connection to 127.0.0.1 inside comes here when the helper hadn't seen anything listen on
 	// its port. Something may have started to since, and comes first.
-	if network == "tcp" && destination.Addr() == d.localhost && d.listeningInside(destination.Port()) {
+	if network == "tcp" && destination.Addr() == d.localhost &&
+		d.listeningInside(destination.Port()) {
 		return d.ns.Dial(destination.Port())
 	}
 
 	return net.DialTimeout(network, target.String(), 10*time.Second)
+}
+
+// logRefused logs a refused connection, once a minute for each destination. It forgets
+// destinations last refused over a minute ago, so what it remembers stays bounded.
+func (d *Daemon) logRefused(destination netip.AddrPort, err error) {
+	last, _ := d.denied.Load(destination)
+	if last, ok := last.(time.Time); ok && time.Since(last) <= time.Minute {
+		return
+	}
+
+	d.denied.Range(func(key, value any) bool {
+		if time.Since(value.(time.Time)) > time.Minute {
+			d.denied.Delete(key)
+		}
+
+		return true
+	})
+
+	d.denied.Store(destination, time.Now())
+	slog.Warn("refused a connection", "destination", destination, "err", err)
 }
 
 // listeningInside reports whether something listens on `port` at 127.0.0.1 or a wildcard address
@@ -370,8 +396,9 @@ func (d *Daemon) listeningInside(port uint16) bool {
 		return false
 	}
 
-	return slices.ContainsFunc(listeners, func(l listening.Socket) bool {
-		return l.Port == port && (l.Address.IsUnspecified() || l.Address == netip.AddrFrom4([4]byte{127, 0, 0, 1}))
+	return slices.ContainsFunc(listeners, func(l sockdiag.Socket) bool {
+		return l.Port == port &&
+			(l.Address.IsUnspecified() || l.Address == netip.AddrFrom4([4]byte{127, 0, 0, 1}))
 	})
 }
 
@@ -393,9 +420,9 @@ func (d *Daemon) listening() []uint16 {
 	}
 	d.mu.Unlock()
 
-	listeners = slices.DeleteFunc(listeners, func(l listening.Socket) bool { return ours[l.Port] })
+	listeners = slices.DeleteFunc(listeners, func(l sockdiag.Socket) bool { return ours[l.Port] })
 
-	ports := listening.Ports(listeners)
+	ports := sockdiag.Ports(listeners)
 	if ports == nil {
 		ports = []uint16{}
 	}

@@ -9,8 +9,16 @@ import (
 var execCmd = &cobra.Command{
 	Use:   "exec NAME -- COMMAND [ARG...]",
 	Short: "Run a command in a network namespace",
-	Long:  "Run a command in a running network namespace, on this terminal's stdin, stdout and stderr, in this directory, with this environment, and exit with its exit status. Signals to exec are passed on to the command.",
-	Args:  cobra.MinimumNArgs(2),
+	Long: `Run COMMAND in the running namespace NAME, with exec's stdin, stdout, stderr,
+working directory and environment, and exit with its exit status, or 128+N if signal N ended it.
+SIGINT, SIGTERM, SIGHUP and SIGQUIT sent to exec go to the command.
+
+Inside, NETWORK_NAMESPACE is NAME. With a route to Docker, DOCKER_HOST is the Docker API inside.
+Without one, a DOCKER_HOST on the host's loopback is moved to the gateway, which a route to the
+host reaches.`,
+	Example: `  network-namespace exec web -- npm run dev
+  network-namespace exec web -- sh -c 'curl -s localhost:3000'`,
+	Args: cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		code, err := client.New(namespacesDir, args[0]).Exec(args[1:])
 		if err != nil {

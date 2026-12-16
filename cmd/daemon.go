@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -22,8 +22,7 @@ var daemonCmd = &cobra.Command{
 	Hidden: true,
 	Args:   cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		log.SetFlags(log.LstdFlags)
-		log.SetPrefix("network-namespace: ")
+		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 
 		var spec api.Spec
 		if err := json.Unmarshal([]byte(args[1]), &spec); err != nil {

@@ -16,6 +16,7 @@ func TestTarget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		return r
 	}
 	internet, host := route("internet"), route("host")
@@ -50,7 +51,14 @@ func TestTarget(t *testing.T) {
 
 		got, err := policy.Target(netip.MustParseAddrPort(test.destination))
 		if (err == nil) != (test.want != "") || (err == nil && got.String() != test.want) {
-			t.Errorf("Target(%s) with %v = %v, %v; want %q", test.destination, test.routes, got, err, test.want)
+			t.Errorf(
+				"Target(%s) with %v = %v, %v; want %q",
+				test.destination,
+				test.routes,
+				got,
+				err,
+				test.want,
+			)
 		}
 	}
 }
