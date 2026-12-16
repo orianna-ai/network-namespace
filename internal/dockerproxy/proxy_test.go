@@ -20,8 +20,9 @@ import (
 	"time"
 )
 
-// TestRefusals checks that requests the proxy refuses never reach the daemon.
-func TestRefusals(t *testing.T) {
+// TestHandler checks the requests the proxy refuses, and that only those it allows reach the
+// daemon.
+func TestHandler(t *testing.T) {
 	proxy, docker, _ := newProxy(t)
 	address := startProxy(t, proxy)
 
@@ -31,25 +32,45 @@ func TestRefusals(t *testing.T) {
 		body   string
 		status int
 	}{
-		{"a swarm init", "/swarm/init", `{}`, http.StatusForbidden},
-		{"a swarm join", "/v1.47/swarm/join", `{}`, http.StatusForbidden},
-		{"a service create", "/services/create", `{}`, http.StatusForbidden},
-		{"a service update", "/v1.47/services/web/update", `{}`, http.StatusForbidden},
-		{"a path that isn't clean", "//v1.47/./services/create", `{}`, http.StatusForbidden},
+		{name: "a swarm init", path: "/swarm/init", body: `{}`, status: http.StatusForbidden},
+		{name: "a swarm join", path: "/v1.47/swarm/join", body: `{}`, status: http.StatusForbidden},
 		{
-			"a non-local address",
-			"/v1.47/containers/create",
-			`{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"10.0.0.5"}]}}}`,
-			http.StatusBadRequest,
+			name:   "a service create",
+			path:   "/services/create",
+			body:   `{}`,
+			status: http.StatusForbidden,
 		},
 		{
-			"the host's network",
-			"/containers/create",
-			`{"HostConfig":{"NetworkMode":"host"}}`,
-			http.StatusBadRequest,
+			name:   "a service update",
+			path:   "/v1.47/services/web/update",
+			body:   `{}`,
+			status: http.StatusForbidden,
 		},
-		{"a swarm leave", "/v1.47/swarm/leave", `{}`, http.StatusCreated},
-		{"a container create", "/v1.47/containers/create", `{}`, http.StatusCreated},
+		{
+			name:   "a path that isn't clean",
+			path:   "//v1.47/./services/create",
+			body:   `{}`,
+			status: http.StatusForbidden,
+		},
+		{
+			name:   "a non-local address",
+			path:   "/v1.47/containers/create",
+			body:   `{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"10.0.0.5"}]}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
+			name:   "the host's network",
+			path:   "/containers/create",
+			body:   `{"HostConfig":{"NetworkMode":"host"}}`,
+			status: http.StatusBadRequest,
+		},
+		{name: "a swarm leave", path: "/v1.47/swarm/leave", body: `{}`, status: http.StatusCreated},
+		{
+			name:   "a container create",
+			path:   "/v1.47/containers/create",
+			body:   `{}`,
+			status: http.StatusCreated,
+		},
 	}
 
 	for _, test := range tests {
@@ -78,8 +99,12 @@ func TestRefusals(t *testing.T) {
 		})
 	}
 
-	if passed := docker.passed(); len(passed) != 2 {
-		t.Errorf("the daemon got %q, want only the allowed requests", passed)
+	want := []string{
+		"POST /v1.47/swarm/leave {}",
+		`POST /v1.47/containers/create {"Labels":{"network-namespace.name":"a"}}`,
+	}
+	if passed := docker.passed(); !slices.Equal(passed, want) {
+		t.Errorf("the daemon got %q, want %q", passed, want)
 	}
 }
 
