@@ -60,14 +60,15 @@ func TestConcurrentCreate(t *testing.T) {
 func TestLargeSpec(t *testing.T) {
 	c := newCLI(t)
 
-	var routes []string
+	routes := make([]string, 0, 4000)
 	for port := 1; port <= 4000; port++ {
-		routes = append(routes, fmt.Sprintf(`{"to_host": {"internal_port": %d}}`, port))
+		routes = append(routes, fmt.Sprintf(`"db-%[1]d": {"to_host": {"internal_port": %[1]d}}`,
+			port))
 	}
 
 	file := filepath.Join(t.TempDir(), "large.json")
 
-	spec := `{"routes": [` + strings.Join(routes, ",") + `]}`
+	spec := `{"routes": {` + strings.Join(routes, ",") + `}}`
 	if err := os.WriteFile(file, []byte(spec), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -102,23 +103,27 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 		method, path, body string
 		status             int
 	}{
-		{"an unknown field", "PUT", "/v1/namespace", `{"routes": [], "bogus": 1}`, 400},
+		{"an unknown field", "PUT", "/v1/namespace", `{"routes": {}, "bogus": 1}`, 400},
 		{"null", "PUT", "/v1/namespace", `null`, 400},
-		{"two objects", "PUT", "/v1/namespace", `{"routes": []} {}`, 400},
+		{"two objects", "PUT", "/v1/namespace", `{"routes": {}} {}`, 400},
 		{"nothing", "PUT", "/v1/namespace", ``, 400},
-		{"an empty route", "PUT", "/v1/namespace", `{"routes": [{}]}`, 422},
+		{"an empty route", "PUT", "/v1/namespace", `{"routes": {"r": {}}}`, 422},
+		{
+			"a route name that isn't one", "PUT", "/v1/namespace",
+			`{"routes": {"a b": {"to_host": {}}}}`, 422,
+		},
 		{
 			"over the size limit", "PUT", "/v1/namespace",
-			`{"routes": []}` + strings.Repeat(" ", 17<<20), 413,
+			`{"routes": {}}` + strings.Repeat(" ", 17<<20), 413,
 		},
 		{"the wrong method", "POST", "/v1/namespace", ``, 405},
-		{"an unknown path in the namespace", "PUT", "/v1/namespace/spec", `{"routes": []}`, 404},
-		{"a removal of no kind", "DELETE", "/v1/namespace/routes", `{}`, 422},
+		{"an unknown path in the namespace", "PUT", "/v1/namespace/spec", `{"routes": {}}`, 404},
+		{"a removal of no names", "DELETE", "/v1/namespace/routes", `{"names": []}`, 422},
 		{
-			"a removal that matches nothing",
+			"a removal of a name no route has",
 			"DELETE",
 			"/v1/namespace/routes",
-			`{"to_host": {}}`,
+			`{"names": ["to-host"]}`,
 			404,
 		},
 		{"an unknown path", "GET", "/v1/nothing", ``, 404},
@@ -227,8 +232,8 @@ func TestStartFailure(t *testing.T) {
 	port := l.Addr().(*net.TCPAddr).Port
 
 	spec := fmt.Sprintf(
-		`{"routes": [{"from_host": {"external_ip": "127.0.0.1", "external_port": %d, `+
-			`"internal_port": 3000}}]}`,
+		`{"routes": {"web": {"from_host": {"external_ip": "127.0.0.1", "external_port": %d, `+
+			`"internal_port": 3000}}}}`,
 		port,
 	)
 

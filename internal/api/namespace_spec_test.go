@@ -1,10 +1,11 @@
 package api
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestSubnet checks that a subnet must be an IPv4 private or shared range from /8 to /29.
@@ -89,9 +90,9 @@ func TestMTU(t *testing.T) {
 // TestOneRouteToDocker checks that a spec has at most one route to Docker.
 func TestOneRouteToDocker(t *testing.T) {
 	spec := NamespaceSpec{
-		Routes: []Route{
-			route(t, "to-docker --external-ip 127.0.0.2"),
-			route(t, "to-docker --external-ip 127.0.0.3"),
+		Routes: map[string]Route{
+			"a": route(t, "to-docker --external-ip 127.0.0.2"),
+			"b": route(t, "to-docker --external-ip 127.0.0.3"),
 		},
 	}
 	if spec.Validate() == nil {
@@ -103,7 +104,7 @@ func TestOneRouteToDocker(t *testing.T) {
 // port inside.
 func TestDockerDefaults(t *testing.T) {
 	docker := NamespaceSpec{
-		Routes: []Route{route(t, "to-docker --external-ip 127.0.0.2")},
+		Routes: map[string]Route{"docker": route(t, "to-docker --external-ip 127.0.0.2")},
 	}.WithDefaults().
 		ToDocker()
 
@@ -126,7 +127,7 @@ func TestWithDockerHost(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			spec := NamespaceSpec{Routes: []Route{route(t, test.route)}}
+			spec := NamespaceSpec{Routes: map[string]Route{"docker": route(t, test.route)}}
 
 			got := spec.WithDockerHost("tcp://localhost:2375").ToDocker()
 			if got.DockerHost != test.want {
@@ -136,150 +137,88 @@ func TestWithDockerHost(t *testing.T) {
 	}
 }
 
-// TestWithoutDuplicatesIsLinear checks that leaving out duplicates of many routes takes time in
-// proportion to their number: comparing each route with every other took 30s for 20,000.
-func TestWithoutDuplicatesIsLinear(t *testing.T) {
-	var spec NamespaceSpec
-	for port := range 20000 {
-		spec.Routes = append(spec.Routes, Route{ToHost: &ToHost{InternalPort: uint16(port + 1)}})
-	}
-
-	start := time.Now()
-
-	if got := len(spec.WithoutDuplicates().Routes); got != 20000 {
-		t.Errorf("%d routes, want 20000", got)
-	}
-
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("took %s, want under 2s", elapsed)
-	}
-}
-
-// TestAddRoute checks that adding a route whose key a route has updates that route's settings,
-// that a from_host route on a host port another has replaces it, and that other routes are added.
+// TestAddRoute checks that adding a route replaces the route of its name whole, that a route of
+// another name is added, and that one on a host port a route of another name has is refused, with
+// that route's name.
 func TestAddRoute(t *testing.T) {
 	tests := []struct {
-		name   string
-		routes []string
-		add    string
-		want   []string
+		name    string
+		routes  map[string]string
+		addName string
+		add     string
+		want    map[string]string
+		wantErr string
 	}{
 		{
-			name:   "a route it has",
-			routes: []string{"from-host --external-port 32001 --internal-port 3000"},
-			add:    "from-host --external-port 32001 --internal-port 3000",
-			want:   []string{"from-host --external-port 32001 --internal-port 3000"},
+			name:    "a route of its name is replaced whole",
+			routes:  map[string]string{"web": "to-internet --blocked-cidr 10.0.0.0/8"},
+			addName: "web",
+			add:     "to-internet --blocked-cidr 1.1.1.1",
+			want:    map[string]string{"web": "to-internet --blocked-cidr 1.1.1.1/32"},
 		},
 		{
-			name:   "from-host on a host port another has replaces it",
-			routes: []string{"from-host --external-port 32001 --internal-port 3000", "to-host"},
-			add:    "from-host --external-port 32001 --internal-port 4000",
-			want:   []string{"from-host --external-port 32001 --internal-port 4000", "to-host"},
+			name: "to-docker added again keeps none of its settings",
+			routes: map[string]string{
+				"to-docker": "to-docker --docker-host tcp://127.0.0.1:2375 --external-ip 127.0.0.2",
+			},
+			addName: "to-docker",
+			add:     "to-docker --external-ip 127.0.0.3",
+			want:    map[string]string{"to-docker": "to-docker --external-ip 127.0.0.3"},
 		},
 		{
-			name:   "from-host on two host ports is two routes",
-			routes: []string{"from-host --external-port 8080 --internal-port 3000"},
-			add:    "from-host --external-port 8081 --internal-port 3000",
-			want: []string{
-				"from-host --external-port 8080 --internal-port 3000",
-				"from-host --external-port 8081 --internal-port 3000",
+			name: "from-host on a host port a route of another name has",
+			routes: map[string]string{
+				"a": "from-host --external-port 32001 --internal-port 3000",
+				"h": "to-host",
+			},
+			addName: "b",
+			add:     "from-host --external-port 32001 --internal-port 4000",
+			want: map[string]string{
+				"a": "from-host --external-port 32001 --internal-port 3000",
+				"h": "to-host",
+			},
+			wantErr: "host port 32001 is taken by route a",
+		},
+		{
+			name:    "from-host on its own host port",
+			routes:  map[string]string{"a": "from-host --external-port 32001 --internal-port 3000"},
+			addName: "a",
+			add:     "from-host --external-port 32001 --internal-port 4000",
+			want:    map[string]string{"a": "from-host --external-port 32001 --internal-port 4000"},
+		},
+		{
+			name:    "a route of another name is added",
+			routes:  map[string]string{"a": "from-host --external-port 8080 --internal-port 3000"},
+			addName: "b",
+			add:     "from-host --external-port 8081 --internal-port 3000",
+			want: map[string]string{
+				"a": "from-host --external-port 8080 --internal-port 3000",
+				"b": "from-host --external-port 8081 --internal-port 3000",
 			},
 		},
 		{
-			name:   "to-host added again remaps it",
-			routes: []string{"to-host --internal-port 5432 --external-port 15432"},
-			add:    "to-host --internal-port 5432 --external-port 25432",
-			want:   []string{"to-host --internal-port 5432 --external-port 25432"},
-		},
-		{
-			name: "to-docker added again updates it",
-			routes: []string{
-				"to-docker --docker-host tcp://127.0.0.1:2375 --external-ip 127.0.0.2",
-			},
-			add: "to-docker --external-ip 127.0.0.3",
-			want: []string{
-				"to-docker --docker-host tcp://127.0.0.1:2375 --external-ip 127.0.0.3",
-			},
-		},
-		{
-			name:   "to-internet's blocks merge",
-			routes: []string{"to-internet --blocked-cidr 10.0.0.0/8"},
-			add:    "to-internet --blocked-cidr 1.1.1.1",
-			want:   []string{"to-internet --blocked-cidr 1.1.1.1/32 --blocked-cidr 10.0.0.0/8"},
-		},
-		{
-			name:   "to-internet's blocked names merge",
-			routes: []string{"to-internet --blocked-domain b.test --blocked-cidr 1.1.1.1"},
-			add:    "to-internet --blocked-domain a.test",
-			want: []string{"to-internet --blocked-cidr 1.1.1.1/32 --blocked-domain a.test " +
-				"--blocked-domain b.test"},
-		},
-		{
-			name:   "a block it has is added once",
-			routes: []string{"to-internet --blocked-cidr 1.1.1.1"},
-			add:    "to-internet --blocked-cidr 1.1.1.1/32",
-			want:   []string{"to-internet --blocked-cidr 1.1.1.1/32"},
-		},
-		{
-			name:   "to-internet on one port is another route",
-			routes: []string{"to-internet --blocked-cidr 1.1.1.1"},
-			add:    "to-internet --external-port 443",
-			want: []string{
-				"to-internet --blocked-cidr 1.1.1.1/32",
-				"to-internet --external-port 443" + defaultBlockFlags(),
+			name:    "a new route to the internet blocks the defaults",
+			routes:  map[string]string{},
+			addName: "to-internet",
+			add:     "to-internet --external-port 443",
+			want: map[string]string{
+				"to-internet": "to-internet --external-port 443" + defaultBlockFlags(),
 			},
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			spec := spec(t, test.routes...)
-			spec.AddRoute(route(t, test.add))
+			spec := spec(t, test.routes)
 
-			if got := routeStrings(spec.Routes); !slices.Equal(got, test.want) {
-				t.Errorf("adding %s: routes = %q, want %q", test.add, got, test.want)
+			err := spec.AddRoute(test.addName, route(t, test.add))
+			if got := fmt.Sprint(err); test.wantErr != "" && got != test.wantErr ||
+				test.wantErr == "" && err != nil {
+				t.Errorf("adding %s: %v, want error %q", test.add, err, test.wantErr)
 			}
-		})
-	}
-}
 
-// TestWithoutDuplicates checks that routes given twice are kept once, and that routes of one key
-// merge into the first.
-func TestWithoutDuplicates(t *testing.T) {
-	tests := []struct {
-		name   string
-		routes []string
-		want   []string
-	}{
-		{
-			name: "the same routes",
-			routes: []string{
-				"from-host --external-port 32001 --internal-port 3000", "to-internet",
-				"from-host --external-port 32001 --internal-port 3000",
-				"to-host --internal-port 5432", "to-internet",
-			},
-			want: []string{
-				"from-host --external-port 32001 --internal-port 3000", "to-internet",
-				"to-host --internal-port 5432",
-			},
-		},
-		{
-			name: "routes of one key",
-			routes: []string{
-				"to-internet --blocked-cidr 10.0.0.0/8", "to-host",
-				"to-internet --blocked-cidr 1.1.1.1",
-			},
-			want: []string{
-				"to-internet --blocked-cidr 1.1.1.1/32 --blocked-cidr 10.0.0.0/8", "to-host",
-			},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got := routeStrings(spec(t, test.routes...).WithoutDuplicates().Routes)
-			if !slices.Equal(got, test.want) {
-				t.Errorf("routes = %q, want %q", got, test.want)
+			if got := routeStrings(spec.Routes); !maps.Equal(got, test.want) {
+				t.Errorf("adding %s: routes = %q, want %q", test.add, got, test.want)
 			}
 		})
 	}
@@ -288,31 +227,47 @@ func TestWithoutDuplicates(t *testing.T) {
 // TestValidateRoutes checks that Validate refuses a route that's invalid, and names it.
 func TestValidateRoutes(t *testing.T) {
 	tests := []struct {
-		name  string
-		route Route
-		want  string
+		name      string
+		routeName string
+		route     Route
+		want      string
 	}{
-		{name: "no kind", route: Route{}, want: "route 0, an empty route:"},
+		{name: "no kind", routeName: "r", route: Route{}, want: "route r, an empty route:"},
 		{
-			name:  "two kinds",
-			route: Route{ToInternet: &ToInternet{}, ToHost: &ToHost{}},
-			want:  "route 0, a route of several kinds:",
+			name:      "two kinds",
+			routeName: "r",
+			route:     Route{ToInternet: &ToInternet{}, ToHost: &ToHost{}},
+			want:      "route r, a route of several kinds:",
 		},
 		{
-			name:  "no port inside",
-			route: Route{FromHost: &FromHost{ExternalPort: 80}},
-			want:  "needs --internal-port",
+			name:      "no port inside",
+			routeName: "r",
+			route:     Route{FromHost: &FromHost{ExternalPort: 80}},
+			want:      "needs --internal-port",
 		},
 		{
-			name:  "a host port from any port",
-			route: Route{ToHost: &ToHost{ExternalPort: 80}},
-			want:  "needs --internal-port",
+			name:      "a host port from any port",
+			routeName: "r",
+			route:     Route{ToHost: &ToHost{ExternalPort: 80}},
+			want:      "needs --internal-port",
+		},
+		{
+			name:      "a name that isn't one",
+			routeName: "my route",
+			route:     Route{ToInternet: &ToInternet{}},
+			want:      `route "my route" isn't a name`,
+		},
+		{
+			name:      "an empty name",
+			routeName: "",
+			route:     Route{ToInternet: &ToInternet{}},
+			want:      `route "" isn't a name`,
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := (NamespaceSpec{Routes: []Route{test.route}}).Validate()
+			err := (NamespaceSpec{Routes: map[string]Route{test.routeName: test.route}}).Validate()
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Errorf("%v, want an error with %q", err, test.want)
 			}
@@ -347,13 +302,15 @@ func TestDefaultBlocks(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			created := NamespaceSpec{Routes: []Route{test.route}}.WithDefaultBlocks()
+			created := NamespaceSpec{Routes: map[string]Route{"r": test.route}}.WithDefaultBlocks()
 
 			var added NamespaceSpec
-			added.AddRoute(test.route)
+			if err := added.AddRoute("r", test.route); err != nil {
+				t.Fatal(err)
+			}
 
 			for _, spec := range []NamespaceSpec{created, added} {
-				if got := spec.Routes[0].String(); got != test.want {
+				if got := spec.Routes["r"].String(); got != test.want {
 					t.Errorf("route = %q, want %q", got, test.want)
 				}
 			}
@@ -368,13 +325,13 @@ func defaultBlockFlags() string {
 	return " --blocked-cidr " + strings.Join(cidrs, " --blocked-cidr ")
 }
 
-// spec is a spec of `routes`, each as route takes it.
-func spec(t *testing.T, routes ...string) NamespaceSpec {
+// spec is a spec of `routes`, by name, each as route takes it.
+func spec(t *testing.T, routes map[string]string) NamespaceSpec {
 	t.Helper()
 
-	var spec NamespaceSpec
-	for _, r := range routes {
-		spec.Routes = append(spec.Routes, route(t, r))
+	spec := NamespaceSpec{Routes: map[string]Route{}}
+	for name, r := range routes {
+		spec.Routes[name] = route(t, r)
 	}
 
 	return spec

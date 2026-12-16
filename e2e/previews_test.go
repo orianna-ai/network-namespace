@@ -27,8 +27,8 @@ func TestManyPreviewsOnOneHost(t *testing.T) {
 
 	start := func(name string) {
 		spec := fmt.Sprintf(
-			`{"routes":[{"from_host":{"internal_port":%[1]d,"external_port":%[1]d}},`+
-				`{"to_host":{"internal_port":%[2]s}}]}`,
+			`{"routes":{"app":{"from_host":{"internal_port":%[1]d,"external_port":%[1]d}},`+
+				`"build-cache":{"to_host":{"internal_port":%[2]s}}}}`,
 			ports[name], buildCache,
 		)
 		createFrom(t, c, name, spec)
@@ -77,7 +77,7 @@ func TestManyPreviewsOnOneHostWithCompose(t *testing.T) {
 	for _, name := range names {
 		dir := composeApp(t, name)
 
-		createFrom(t, c, name, `{"routes":[{"to_docker":{}}]}`)
+		createFrom(t, c, name, `{"routes":{"docker":{"to_docker":{}}}}`)
 
 		up := c.command("exec", name, "--", "docker", "compose", "up", "-d", "--wait")
 		up.Dir = dir

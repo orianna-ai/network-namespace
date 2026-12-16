@@ -41,8 +41,9 @@ network-namespace delete a b   # ends everything in them
 | Command | Does |
 |---|---|
 | `create NAME [-f FILE]` | Starts the namespace, unless it's running, and prints it as JSON |
-| `route NAME KIND [--FIELD VALUE]... [--remove]` | Adds a route, or removes routes |
-| `route NAME -f FILE` | Adds a file's routes |
+| `route NAME KIND [--name ROUTE] [--FIELD VALUE]...` | Adds a route, or replaces the route of its name |
+| `route NAME --remove ROUTE...` | Removes routes by name |
+| `route NAME -f FILE` | Adds a file's routes, each in place of the route of its name |
 | `replace NAME -f FILE` | Makes the namespace what a file says, creating it if it isn't running |
 | `exec NAME [--] COMMAND...` | Runs a command inside, on exec's stdio, directory and environment |
 | `get NAME` | Prints the namespace as JSON |
@@ -62,28 +63,46 @@ describes each command in full, including the JSON, the exit codes and the files
 | `to-host [--internal-port PORT [--external-port PORT]]` | commands inside reach the host's `localhost` |
 | `to-docker [--docker-host DOCKER_HOST] [--external-ip IP] [--internal-port PORT]` | commands inside use a Docker daemon |
 
+Each route has a name, unique in its namespace. `--name` gives it one; without it, a route is
+named after its kind and the port it's for: `from-host-3000` and `to-host-5432` for the port
+inside, `to-internet-443` for the port outside, and `to-internet`, `to-host` and `to-docker` for a
+route without one. Adding a route of a name the namespace has replaces that route whole, adding
+one on a host port a route of another name listens on is an error that names that route, and
+`--remove ROUTE` removes one. In JSON, `routes` is an object of routes by name:
+
+```json
+{
+  "routes": {
+    "app": {"from_host": {"external_port": 8080, "internal_port": 3000}},
+    "to-internet": {"to_internet": {}}
+  }
+}
+```
+
 Internal ports are inside the namespace, external ports on the host. A new `to-internet` route
 blocks the ranges that aren't on the internet: private (RFC 1918), link-local, such as the
 cloud's metadata server, and the other special-purpose ranges, which `get` lists in its
 `blocked_cidrs`. `--blocked-cidr` blocks more, such as a GKE cluster's service range, where the
-Kubernetes API answers, and `--remove` unblocks one. In a file, `blocked_cidrs` is the whole
-list: `[]` blocks none. Blocks apply to commands `exec` runs; Docker
-containers' traffic doesn't pass through the namespace.
+Kubernetes API answers. In a file, `blocked_cidrs` is the whole list: `[]` blocks none, and a list
+without a default range reaches it. Blocks apply to commands `exec` runs; Docker containers'
+traffic doesn't pass through the namespace.
 
 Namespaces reach the internet over IPv4 only. IPv6 loopback (`::1`) works inside.
 
 ```sh
-network-namespace route web to-internet --blocked-cidr 34.118.224.0/20           # add a block
-network-namespace route web to-internet --blocked-cidr 34.118.224.0/20 --remove  # remove it
-network-namespace route web to-internet --blocked-cidr 10.0.0.0/8 --remove       # reach 10.x
-network-namespace route web to-internet --blocked-domain example.com             # NXDOMAIN
+network-namespace route web to-internet --blocked-cidr 34.118.224.0/20   # the defaults and one more
+network-namespace route web to-internet --blocked-domain example.com     # NXDOMAIN
+network-namespace route web to-internet --external-port 443              # to-internet-443
+network-namespace route web --remove to-internet-443                     # remove it
+network-namespace get web | jq '.routes["to-internet"].to_internet.blocked_cidrs -= ["10.0.0.0/8"]' |
+  network-namespace route web -f -                                       # reach 10.x
 ```
 
 `--blocked-domain` blocks a name and every name under it, in DNS only: a command that uses an IP,
 its own resolver, or DNS over TCP or HTTPS gets past it, so pair it with `--blocked-cidr`.
 
-`route` changes a running namespace's routes without stopping the commands in it. Adding a route
-the namespace has updates its settings, as `route --help` describes.
+`route` changes a running namespace's routes without stopping the commands in it, as
+`route --help` describes.
 
 With `to-docker`, `DOCKER_HOST` inside reaches a proxy of a Docker daemon: `--docker-host`, written
 as `DOCKER_HOST` is, by default the `DOCKER_HOST` of whoever runs `route`, or

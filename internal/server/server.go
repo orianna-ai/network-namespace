@@ -186,22 +186,22 @@ func updateNamespace(d *daemon.Daemon, change func(api.NamespaceSpec) error) htt
 	}
 }
 
-// removeRoutes removes routes: it removes the routes that match the route it's given, as
-// [api.Route.MatchesKey] has it, answers 404 if none does, and 422 if a setting it gives differs.
+// removeRoutes removes the routes the request names, and answers 404 if the namespace has no route
+// of one of the names.
 func removeRoutes(d *daemon.Daemon) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var filter api.Route
-		if err := api.Decode(http.MaxBytesReader(w, r.Body, maxBody), &filter); err != nil {
+		var request api.RemoveRoutesRequest
+		if err := api.Decode(http.MaxBytesReader(w, r.Body, maxBody), &request); err != nil {
 			replyDecodeError(w, err)
 			return
 		}
 
-		if filter.Kind() == "" {
-			replyError(w, http.StatusUnprocessableEntity, errors.New("give one kind of route"))
+		if len(request.Names) == 0 {
+			replyError(w, http.StatusUnprocessableEntity, errors.New("give the routes' names"))
 			return
 		}
 
-		err := d.RemoveRoutes(filter)
+		err := d.RemoveRoutes(request.Names)
 		if errors.Is(err, daemon.ErrNoRoute) {
 			replyError(w, http.StatusNotFound, err)
 			return

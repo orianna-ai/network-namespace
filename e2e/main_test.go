@@ -482,12 +482,13 @@ func results(out string) map[string]string {
 	return got
 }
 
-// inboundPorts returns the host ports of the inbound routes in a namespace as get prints it.
+// inboundPorts returns the host ports of the inbound routes in a namespace as get prints it,
+// sorted.
 func inboundPorts(t *testing.T, out string) []int {
 	t.Helper()
 
 	var namespace struct {
-		Routes []struct {
+		Routes map[string]struct {
 			FromHost *struct {
 				ExternalPort int `json:"external_port"`
 			} `json:"from_host"`
@@ -505,6 +506,8 @@ func inboundPorts(t *testing.T, out string) []int {
 			ports = append(ports, route.FromHost.ExternalPort)
 		}
 	}
+
+	slices.Sort(ports)
 
 	return ports
 }

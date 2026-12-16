@@ -149,7 +149,9 @@ func TestLockExternalIP(t *testing.T) {
 func TestDockerRollback(t *testing.T) {
 	route := api.Route{ToDocker: &api.ToDocker{InternalPort: 2375, DockerHost: "unix:///none.sock"}}
 
-	d, err := Start(t.TempDir(), "rollback", api.NamespaceSpec{Routes: []api.Route{route}})
+	spec := api.NamespaceSpec{Routes: map[string]api.Route{"docker": route}}
+
+	d, err := Start(t.TempDir(), "rollback", spec)
 	if err != nil {
 		t.Skipf("can't start a namespace here: %v", err)
 	}
@@ -162,16 +164,18 @@ func TestDockerRollback(t *testing.T) {
 	defer taken.Close()
 
 	moved := api.Route{ToDocker: &api.ToDocker{InternalPort: 2376, DockerHost: "unix:///none.sock"}}
-	if err := d.Replace(api.NamespaceSpec{Routes: []api.Route{moved}}); err == nil {
+
+	err = d.Replace(api.NamespaceSpec{Routes: map[string]api.Route{"docker": moved}})
+	if err == nil {
 		t.Fatal("Replace onto a taken port succeeded")
 	}
 
 	got := d.Get().Routes
-	if len(got) != 1 || got[0].ToDocker == nil {
+	if len(got) != 1 || got["docker"].ToDocker == nil {
 		t.Fatalf("routes after the rollback = %v, want the route to Docker", got)
 	}
 
-	if docker := *got[0].ToDocker; docker.InternalPort != 2375 || docker.ExternalIP == "" {
+	if docker := *got["docker"].ToDocker; docker.InternalPort != 2375 || docker.ExternalIP == "" {
 		t.Errorf("route to Docker after the rollback = %+v, want port 2375 and its IP", docker)
 	}
 }
@@ -192,15 +196,15 @@ func TestRemoveDocker(t *testing.T) {
 		{
 			name: "removing the route",
 			change: func(d *Daemon, _ string) error {
-				return d.RemoveRoutes(api.Route{ToDocker: &api.ToDocker{}})
+				return d.RemoveRoutes([]string{"docker"})
 			},
 			removes: true,
 		},
 		{
 			name: "another docker_host",
 			change: func(d *Daemon, dockerHost string) error {
-				return d.Replace(api.NamespaceSpec{Routes: []api.Route{
-					{ToDocker: &api.ToDocker{DockerHost: dockerHost + "-other"}},
+				return d.Replace(api.NamespaceSpec{Routes: map[string]api.Route{
+					"docker": {ToDocker: &api.ToDocker{DockerHost: dockerHost + "-other"}},
 				}})
 			},
 			removes: true,
@@ -208,8 +212,8 @@ func TestRemoveDocker(t *testing.T) {
 		{
 			name: "another internal_port",
 			change: func(d *Daemon, dockerHost string) error {
-				return d.Replace(api.NamespaceSpec{Routes: []api.Route{
-					{ToDocker: &api.ToDocker{InternalPort: 2376, DockerHost: dockerHost}},
+				return d.Replace(api.NamespaceSpec{Routes: map[string]api.Route{
+					"docker": {ToDocker: &api.ToDocker{InternalPort: 2376, DockerHost: dockerHost}},
 				}})
 			},
 			removes: false,
@@ -221,7 +225,9 @@ func TestRemoveDocker(t *testing.T) {
 			docker := startRemoveDocker(t)
 			route := api.Route{ToDocker: &api.ToDocker{DockerHost: docker.host}}
 
-			d, err := Start(t.TempDir(), "removes", api.NamespaceSpec{Routes: []api.Route{route}})
+			spec := api.NamespaceSpec{Routes: map[string]api.Route{"docker": route}}
+
+			d, err := Start(t.TempDir(), "removes", spec)
 			if err != nil {
 				t.Skipf("can't start a namespace here: %v", err)
 			}

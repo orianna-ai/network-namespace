@@ -11,12 +11,14 @@ import (
 // TestDecode checks that Decode reads a namespace's spec.
 func TestDecode(t *testing.T) {
 	var spec NamespaceSpec
-	if err := Decode(strings.NewReader(`{"routes": [{"to_internet": {}}]}`), &spec); err != nil {
+
+	err := Decode(strings.NewReader(`{"routes": {"web": {"to_internet": {}}}}`), &spec)
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if len(spec.Routes) != 1 || spec.Routes[0].ToInternet == nil {
-		t.Errorf("routes = %v, want one to the internet", spec.Routes)
+	if len(spec.Routes) != 1 || spec.Routes["web"].ToInternet == nil {
+		t.Errorf("routes = %v, want one to the internet named web", spec.Routes)
 	}
 }
 
@@ -36,12 +38,12 @@ func TestDecodeRefuses(t *testing.T) {
 		{name: "null", reader: strings.NewReader("null"), want: "null"},
 		{
 			name:   "an unknown name",
-			reader: strings.NewReader(`{"routes": [], "bogus": 1}`),
+			reader: strings.NewReader(`{"routes": {}, "bogus": 1}`),
 			want:   "unknown object member",
 		},
 		{
 			name:   "two objects",
-			reader: strings.NewReader(`{"routes": []} {}`),
+			reader: strings.NewReader(`{"routes": {}} {}`),
 			want:   "after top-level value",
 		},
 		{
@@ -51,29 +53,29 @@ func TestDecodeRefuses(t *testing.T) {
 		},
 		{
 			name:   "invalid JSON",
-			reader: strings.NewReader(`{"routes": [}`),
+			reader: strings.NewReader(`{"routes": {]}`),
 			want:   "invalid character",
 		},
 		{name: "an array", reader: strings.NewReader(`[]`), want: "unmarshal JSON array"},
 		{
 			name:   "a name in another case",
-			reader: strings.NewReader(`{"Routes": []}`),
+			reader: strings.NewReader(`{"Routes": {}}`),
 			want:   "unknown",
 		},
 		{
 			name:   "a nested name in another case",
-			reader: strings.NewReader(`{"routes": [{"TO_HOST": {}}]}`),
+			reader: strings.NewReader(`{"routes": {"r": {"TO_HOST": {}}}}`),
 			want:   "unknown",
 		},
 		{
 			name:   "a name twice",
-			reader: strings.NewReader(`{"routes": [{"to_internet": {}}], "routes": []}`),
+			reader: strings.NewReader(`{"routes": {"r": {"to_internet": {}}}, "routes": {}}`),
 			want:   "duplicate",
 		},
 		{
 			name: "a nested name twice",
 			reader: strings.NewReader(
-				`{"routes": [{"to_host": {"internal_port": 1, "internal_port": 2}}]}`,
+				`{"routes": {"r": {"to_host": {"internal_port": 1, "internal_port": 2}}}}`,
 			),
 			want: "duplicate",
 		},

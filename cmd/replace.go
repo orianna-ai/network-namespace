@@ -33,10 +33,10 @@ again. A running namespace's subnet and mtu can't change: delete it first.`,
   network-namespace replace web -f web.json
 
   # A redeploy that reads the routes from stdin.
-  echo '{"routes": [{"to_internet": {}}]}' | network-namespace replace web -f -
+  echo '{"routes": {"to-internet": {"to_internet": {}}}}' | network-namespace replace web -f -
 
-  # Edit the running namespace: drop its route to the internet.
-  network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
+  # Edit the running namespace: drop its route named to-internet.
+  network-namespace get web | jq 'del(.routes["to-internet"])' |
     network-namespace replace web -f -`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {

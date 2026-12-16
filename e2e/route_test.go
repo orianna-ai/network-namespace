@@ -73,14 +73,14 @@ func TestFromHostDefaultIP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ip := namespace.Routes[0].FromHost.ExternalIP; ip != "127.0.0.1" {
+	if ip := namespace.Routes["from-host-3000"].FromHost.ExternalIP; ip != "127.0.0.1" {
 		t.Errorf("from-host listens on %q, want 127.0.0.1", ip)
 	}
 }
 
-// TestRouteFromHost checks that adding a route the namespace has changes nothing, and that a
-// route from the host added while a command runs reaches it too, while the first keeps its host
-// port.
+// TestRouteFromHost checks that adding a route the namespace has again changes nothing, and that a
+// route from the host of another name added while a command runs reaches it too, while the first
+// keeps its host port.
 func TestRouteFromHost(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")
@@ -100,7 +100,7 @@ func TestRouteFromHost(t *testing.T) {
 		t.Errorf("adding the route again changed the inbound routes from %v to %v", first, got)
 	}
 
-	out, _ = c.route("web", "from-host --internal-port 3000")
+	out, _ = c.route("web", "from-host --name second --internal-port 3000")
 
 	both := inboundPorts(t, out)
 	if len(both) != 2 || !slices.Contains(both, first[0]) {
@@ -243,7 +243,7 @@ func TestRouteToHost(t *testing.T) {
 		t.Error("didn't reach the host's localhost with a route to it")
 	}
 
-	c.route("web", "to-host --remove")
+	c.route("web", "--remove to-host")
 
 	if reaches(hostPort) {
 		t.Error("reached the host's localhost after its route was removed")
@@ -332,46 +332,64 @@ func TestRouteFileChecksRangesFirst(t *testing.T) {
 	}
 }
 
-// TestRouteRemove checks that --remove removes the routes that have every field given, matching a
-// route from the host by the port it picked, and that it's an error when none does.
+// TestRouteRemove checks that --remove removes the routes it names, and that a name no route has
+// is an error that names it and removes nothing.
 func TestRouteRemove(t *testing.T) {
 	c := newCLI(t)
 
-	out := c.namespace(
+	c.namespace(
 		"web",
 		"from-host --internal-port 3000",
 		"to-internet",
 		"to-host --internal-port 5432",
 	)
 
-	picked := inboundPorts(t, out)
-	if len(picked) != 1 {
-		t.Fatalf("route gave inbound routes on %v, want one", picked)
-	}
-
-	for _, route := range []string{
-		fmt.Sprintf("from-host --external-port %d --remove", picked[0]),
-		"to-internet --remove",
-	} {
-		if _, code := c.route("web", route); code != 0 {
-			t.Errorf("route web %s exited %d", route, code)
-		}
-	}
-
-	_, stderr, code := c.runWithStderr("route", "web", "to-internet", "--remove")
-	if code != 125 || !strings.Contains(stderr, "no route matches to-internet") {
+	_, stderr, code := c.runWithStderr("route", "web", "--remove", "to-internet", "--remove",
+		"cache")
+	if code != 125 || !strings.Contains(stderr, "no route is named cache") {
 		t.Errorf("removing a route the namespace hasn't exited %d: %q", code, stderr)
 	}
 
-	out, _ = c.run("get", "web")
+	if _, code := c.route("web", "--remove from-host-3000 --remove to-internet"); code != 0 {
+		t.Errorf("route web --remove exited %d", code)
+	}
+
+	out, _ := c.run("get", "web")
 	if strings.Contains(out, "from_host") || strings.Contains(out, "to_internet") ||
-		!strings.Contains(out, "to_host") {
+		!strings.Contains(out, `"to-host-5432"`) {
 		t.Errorf("get web = %s, want only the route to the host", out)
 	}
 }
 
-// TestRouteFile checks that route -f adds a file's routes, and that -f doesn't go with a KIND or
-// --remove.
+// TestRouteName checks that route names a route after its kind and port without --name, and
+// --name's name with it, and that a route of a name the namespace has replaces it whole.
+func TestRouteName(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("web", "to-internet --blocked-domain example.com")
+
+	c.route("web", "to-internet --name api --external-port 443")
+	out, _ := c.route("web", "to-internet --blocked-cidr 1.1.1.1")
+
+	var namespace api.Namespace
+	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
+		t.Fatal(err)
+	}
+
+	if names := namespace.RouteNames(); !slices.Equal(names, []string{"api", "to-internet"}) {
+		t.Errorf("routes named %q, want api and to-internet", names)
+	}
+
+	if domains := namespace.Routes["to-internet"].ToInternet.BlockedDomains; domains != nil {
+		t.Errorf("to-internet blocks %q after it was replaced, want none", domains)
+	}
+
+	if port := namespace.Routes["api"].ToInternet.ExternalPort; port != 443 {
+		t.Errorf("api reaches port %d, want 443", port)
+	}
+}
+
+// TestRouteFile checks that route -f adds a file's routes, and that -f doesn't go with a KIND,
+// --name or --remove.
 func TestRouteFile(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("web", "to-host --internal-port 5432")
@@ -384,12 +402,13 @@ func TestRouteFile(t *testing.T) {
 		want  []string
 	}{
 		{
-			"adding", []string{"-f", "-"}, `{"routes": [{"to_internet": {}}]}`, 0,
+			"adding", []string{"-f", "-"}, `{"routes": {"web": {"to_internet": {}}}}`, 0,
 			[]string{"to_host", "to_internet"},
 		},
-		{"another name", []string{"-f", "-"}, `{"name": "api", "routes": []}`, 125, nil},
-		{"with a kind", []string{"to-internet", "-f", "-"}, `{"routes": []}`, 125, nil},
-		{"with --remove", []string{"-f", "-", "--remove"}, `{"routes": []}`, 125, nil},
+		{"another name", []string{"-f", "-"}, `{"name": "api", "routes": {}}`, 125, nil},
+		{"with a kind", []string{"to-internet", "-f", "-"}, `{"routes": {}}`, 125, nil},
+		{"with --name", []string{"-f", "-", "--name", "a"}, `{"routes": {}}`, 125, nil},
+		{"with --remove", []string{"-f", "-", "--remove", "a"}, `{"routes": {}}`, 125, nil},
 	}
 
 	for _, test := range tests {
@@ -427,9 +446,9 @@ func TestRouteNotRunning(t *testing.T) {
 	}
 }
 
-// TestRouteReplacesPickedPort checks that a route from the host on the host port a picked port
-// listens on replaces that route.
-func TestRouteReplacesPickedPort(t *testing.T) {
+// TestRouteOnPickedPort checks that a route from the host on the host port a route of another
+// name picked is refused, naming that route, and that a route of the same name on it replaces it.
+func TestRouteOnPickedPort(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")
 
@@ -444,9 +463,17 @@ func TestRouteReplacesPickedPort(t *testing.T) {
 	c.start("exec", "picked", "--", "python3", "-c",
 		strings.Replace(serve, "3000", "4000", 1), "four")
 
-	out, code := c.route("picked", fromHost(ports[0], 4000))
+	_, stderr, code := c.runWithStderr(append([]string{"route", "picked"},
+		strings.Fields(fromHost(ports[0], 4000))...)...)
+	want := fmt.Sprintf("host port %d is taken by route from-host-3000", ports[0])
+
+	if code != 125 || !strings.Contains(stderr, want) {
+		t.Errorf("route on another route's picked port exited %d: %q, want %q", code, stderr, want)
+	}
+
+	out, code := c.route("picked", fromHost(ports[0], 4000)+" --name from-host-3000")
 	if code != 0 {
-		t.Fatalf("route on the picked port exited %d", code)
+		t.Fatalf("route of the same name on the picked port exited %d", code)
 	}
 
 	if got := inboundPorts(t, out); !slices.Equal(got, ports) {

@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -381,6 +383,42 @@ func (r Route) validate() error {
 	}
 }
 
+// DefaultName is the name a route added without one gets: its kind, and the port it's for if it
+// has one. That's from-host-3000 for the port inside, to-host-5432 for the port inside, or to-host
+// for every port, to-internet-443 for the port outside, or to-internet for every port, and
+// to-docker, as a namespace has one.
+func (r Route) DefaultName() string {
+	var port uint16
+
+	switch {
+	case r.FromHost != nil:
+		port = r.FromHost.InternalPort
+	case r.ToHost != nil:
+		port = r.ToHost.InternalPort
+	case r.ToInternet != nil:
+		port = r.ToInternet.ExternalPort
+	}
+
+	if port == 0 {
+		return commandKind(r.Kind())
+	}
+
+	return fmt.Sprintf("%s-%d", commandKind(r.Kind()), port)
+}
+
+// CheckClash refuses `route` as `name` if it would clash with one of `routes` of another name,
+// and names that route, the first by name if several would.
+func CheckClash(routes map[string]Route, name string, route Route) error {
+	for _, other := range slices.Sorted(maps.Keys(routes)) {
+		if other != name && routes[other].Clashes(route) {
+			port := route.FromHost.ExternalPort
+			return fmt.Errorf("host port %d is taken by route %s", port, other)
+		}
+	}
+
+	return nil
+}
+
 // Clashes reports whether `r` and `other` are two from_host routes listening on the same host port
 // and address, which can't both be routes. One with host port 0 clashes with none.
 func (r Route) Clashes(other Route) bool {
@@ -416,12 +454,6 @@ type field struct {
 
 	// set parses `value` into the field, or adds it to a list.
 	set func(value string) error
-
-	// key reports whether the field says which route it is. A route's other fields are settings.
-	key bool
-
-	// list reports whether the field holds a list of values.
-	list bool
 }
 
 // fields are the route's fields, in the order String writes them.
@@ -429,19 +461,19 @@ func (r Route) fields() []field {
 	switch {
 	case r.FromHost != nil:
 		return []field{
-			key(stringField("external-ip", &r.FromHost.ExternalIP)),
-			key(portField("external-port", &r.FromHost.ExternalPort)),
-			key(portField("internal-port", &r.FromHost.InternalPort)),
+			stringField("external-ip", &r.FromHost.ExternalIP),
+			portField("external-port", &r.FromHost.ExternalPort),
+			portField("internal-port", &r.FromHost.InternalPort),
 		}
 	case r.ToInternet != nil:
 		return []field{
-			key(portField("external-port", &r.ToInternet.ExternalPort)),
+			portField("external-port", &r.ToInternet.ExternalPort),
 			cidrsField("blocked-cidr", &r.ToInternet.BlockedCIDRs),
 			domainsField("blocked-domain", &r.ToInternet.BlockedDomains),
 		}
 	case r.ToHost != nil:
 		return []field{
-			key(portField("internal-port", &r.ToHost.InternalPort)),
+			portField("internal-port", &r.ToHost.InternalPort),
 			portField("external-port", &r.ToHost.ExternalPort),
 		}
 	case r.ToDocker != nil:
@@ -490,7 +522,6 @@ func cidrsField(name string, p *[]string) field {
 
 			return nil
 		},
-		list: true,
 	}
 }
 
@@ -509,14 +540,7 @@ func domainsField(name string, p *[]string) field {
 
 			return nil
 		},
-		list: true,
 	}
-}
-
-// key marks `f` as one of the fields that say which route it is.
-func key(f field) field {
-	f.key = true
-	return f
 }
 
 // nonEmpty is `value` alone, or nothing if it's empty.
@@ -591,4 +615,16 @@ func commandKinds() []string {
 	}
 
 	return kinds
+}
+
+// union is the values in `a` or `b`, sorted, each once.
+func union(a, b []string) []string {
+	if len(a)+len(b) == 0 {
+		return nil
+	}
+
+	values := slices.Concat(a, b)
+	slices.Sort(values)
+
+	return slices.Compact(values)
 }

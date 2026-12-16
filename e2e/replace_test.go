@@ -21,15 +21,20 @@ func TestReplace(t *testing.T) {
 		code  int
 		want  []string
 	}{
-		{"creating", `{"routes": [{"to_host": {"internal_port": 5432}}]}`, 0, []string{"to_host"}},
+		{
+			"creating",
+			`{"routes": {"db": {"to_host": {"internal_port": 5432}}}}`,
+			0,
+			[]string{"to_host"},
+		},
 		{
 			"replacing",
-			`{"name": "replaced", "routes": [{"to_internet": {}}]}`,
+			`{"name": "replaced", "routes": {"web": {"to_internet": {}}}}`,
 			0,
 			[]string{"to_internet"},
 		},
-		{"another subnet", `{"routes": [], "subnet": "10.8.0.0/24"}`, 125, nil},
-		{"another name", `{"name": "other", "routes": []}`, 125, nil},
+		{"another subnet", `{"routes": {}, "subnet": "10.8.0.0/24"}`, 125, nil},
+		{"another name", `{"name": "other", "routes": {}}`, 125, nil},
 	}
 
 	for _, test := range tests {
