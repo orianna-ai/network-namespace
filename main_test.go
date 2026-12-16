@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -339,6 +340,102 @@ func TestExitCodeAndCleanup(t *testing.T) {
 			t.Errorf("%s survived the namespace", strings.ReplaceAll(string(cmdline), "\x00", " "))
 		}
 	}
+}
+
+// TestDeleteEndsEverything checks that nothing started inside outlives the namespace, whether it
+// escapes its command's session or keeps forking, and whether the namespace is deleted or its
+// daemon is killed.
+func TestDeleteEndsEverything(t *testing.T) {
+	c := newCLI(t)
+
+	tests := []struct {
+		name   string
+		script string
+		end    func(name string)
+	}{
+		{
+			name:   "double-fork",
+			script: "(sleep MARKER >/dev/null 2>&1 &) ; exit 0",
+			end:    func(name string) { c.run("delete", name) },
+		},
+		{
+			name:   "setsid",
+			script: "setsid sleep MARKER >/dev/null 2>&1 < /dev/null & exit 0",
+			end:    func(name string) { c.run("delete", name) },
+		},
+		{
+			name:   "fork-loop",
+			script: "while :; do sleep MARKER & done >/dev/null 2>&1",
+			end:    func(name string) { c.run("delete", name) },
+		},
+		{
+			name:   "daemon-killed",
+			script: "setsid sleep MARKER >/dev/null 2>&1 < /dev/null & exit 0",
+			end:    func(name string) { killDaemon(t, c, name) },
+		},
+	}
+
+	for i, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c.namespace(test.name)
+
+			marker := fmt.Sprintf("%d.%d", 400+i, time.Now().UnixNano()%1000)
+			script := strings.ReplaceAll(test.script, "MARKER", marker)
+
+			c.start("exec", test.name, "--", "sh", "-c", script)
+
+			if !eventually(func() bool { return len(running(marker)) > 0 }, 5*time.Second) {
+				t.Fatal("the command didn't start")
+			}
+
+			test.end(test.name)
+
+			if !eventually(func() bool { return len(running(marker)) == 0 }, 5*time.Second) {
+				t.Errorf("survived the namespace: %q", running(marker))
+			}
+		})
+	}
+}
+
+// killDaemon kills the daemon of the namespace `name` with SIGKILL: the parent of its helper.
+func killDaemon(t *testing.T, c cli, name string) {
+	t.Helper()
+
+	var namespace api.Namespace
+	if out, _ := c.run("get", name); json.Unmarshal([]byte(out), &namespace) != nil {
+		t.Fatalf("get %s: %q", name, out)
+	}
+
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", namespace.Status.PID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+
+	var daemon int
+	if _, err := fmt.Sscan(fields[1], &daemon); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := syscall.Kill(daemon, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// running lists the command lines of the processes whose command line contains `marker`.
+func running(marker string) []string {
+	var found []string
+
+	matches, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+	for _, path := range matches {
+		cmdline, _ := os.ReadFile(path)
+		if strings.Contains(string(cmdline), marker) {
+			found = append(found, strings.ReplaceAll(string(cmdline), "\x00", " "))
+		}
+	}
+
+	return found
 }
 
 // TestExecSignal checks that interrupting one exec ends its command with exit status 130, and

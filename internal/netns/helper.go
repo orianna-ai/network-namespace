@@ -193,7 +193,8 @@ const endSweeps = 100
 
 // end kills every process started inside, as the namespace ends, and reaps them. As their
 // subreaper, the helper is an ancestor of each, also of ones that daemonize or start their own
-// session. It looks again until none is left, in case one forked while it killed.
+// session. It looks again until none is left, in case one forked while it killed, and gives up
+// after endSweeps looks.
 func (h *helper) end() {
 	for range endSweeps {
 		processes, err := descendants("/proc", os.Getpid())
@@ -201,19 +202,20 @@ func (h *helper) end() {
 			slog.Error("list the processes inside", "err", err)
 		}
 
+		h.reap()
+
 		if len(processes) == 0 {
-			break
+			return
 		}
 
 		for _, p := range processes {
 			p.kill("/proc")
 		}
 
-		h.reap()
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	h.reap()
+	slog.Error("processes inside outlived the namespace", "sweeps", endSweeps)
 }
 
 // dropCapabilities empties the calling thread's ambient and inheritable capabilities, so that
