@@ -1,20 +1,200 @@
 package dockerproxy
 
 import (
+	"bufio"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"reflect"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/orianna-ai/network-namespace/internal/tcpproxy"
 )
 
-func TestRewritePortBindings(t *testing.T) {
-	imagePorts := func(image string) []string {
-		if image == "nginx" {
-			return []string{"80/tcp"}
+// fakeContainer is a container the fake Docker daemon has.
+type fakeContainer struct {
+	// Labels are the container's labels.
+	Labels map[string]string
+
+	// Running reports whether the container runs.
+	Running bool
+
+	// Ports are where the container publishes its ports.
+	Ports map[string][]binding
+}
+
+// fakeDocker serves the parts of the Docker API the proxy calls itself, and records the requests
+// it passes through.
+type fakeDocker struct {
+	// containers are the daemon's containers, by ID.
+	containers map[string]fakeContainer
+
+	// mu guards requests.
+	mu sync.Mutex
+
+	// requests are the requests passed through, as "METHOD path body".
+	requests []string
+}
+
+func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/images/nginx/json":
+		_, _ = io.WriteString(w, `{"Config":{"ExposedPorts":{"80/tcp":{}}}}`)
+
+	case r.Method == http.MethodGet && r.URL.Path == "/containers/json":
+		var list []map[string]string
+
+		for id, container := range f.containers {
+			if container.Running && container.Labels[Label] == "a" {
+				list = append(list, map[string]string{"Id": id})
+			}
 		}
 
-		return nil
+		_ = json.NewEncoder(w).Encode(list)
+
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/"):
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/"), "/json")
+
+		container, ok := f.containers[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"Id":              id,
+			"Config":          map[string]any{"Labels": container.Labels},
+			"State":           map[string]any{"Running": container.Running},
+			"NetworkSettings": map[string]any{"Ports": container.Ports},
+		})
+
+	case r.Method == http.MethodGet && r.URL.Path == "/events":
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+
+	case strings.HasSuffix(r.URL.Path, "/attach"):
+		http.Error(w, `{"message":"no such container"}`, http.StatusNotFound)
+
+	default:
+		body, _ := io.ReadAll(r.Body)
+
+		f.mu.Lock()
+		f.requests = append(f.requests, r.Method+" "+r.URL.Path+" "+string(body))
+		f.mu.Unlock()
+
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"Id":"new"}`)
+	}
+}
+
+// passed is the requests passed through so far.
+func (f *fakeDocker) passed() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return slices.Clone(f.requests)
+}
+
+// fakeOutbound records the forwards the proxy makes.
+type fakeOutbound struct {
+	// mu guards ports.
+	mu sync.Mutex
+
+	// ports are the forwards, by port.
+	ports map[uint16]tcpproxy.OutboundPort
+}
+
+func (f *fakeOutbound) Add(
+	port uint16,
+	target netip.AddrPort,
+	owner string,
+) (tcpproxy.OutboundPort, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	forward := tcpproxy.OutboundPort{Port: port, Target: target.String(), Owner: owner}
+	f.ports[port] = forward
+
+	return forward, nil
+}
+
+func (f *fakeOutbound) RemoveOwner(owner string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	for port, forward := range f.ports {
+		if forward.Owner == owner {
+			delete(f.ports, port)
+		}
+	}
+}
+
+func (f *fakeOutbound) List() []tcpproxy.OutboundPort {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var ports []tcpproxy.OutboundPort
+	for _, forward := range f.ports {
+		ports = append(ports, forward)
 	}
 
+	slices.SortFunc(ports, func(a, b tcpproxy.OutboundPort) int { return int(a.Port - b.Port) })
+
+	return ports
+}
+
+// testContainers are the fake daemon's containers: one of namespace a's, one of b's, and one the
+// host started.
+var testContainers = map[string]fakeContainer{
+	"mine": {
+		Labels:  map[string]string{Label: "a"},
+		Running: true,
+		Ports: map[string][]binding{
+			"80/tcp": {{HostIp: "127.0.0.2", HostPort: "8080"}},
+			"53/udp": {{HostIp: "127.0.0.2", HostPort: "5353"}},
+		},
+	},
+	"theirs": {
+		Labels:  map[string]string{Label: "b"},
+		Running: true,
+		Ports:   map[string][]binding{"80/tcp": {{HostIp: "127.0.0.2", HostPort: "8081"}}},
+	},
+	"hosts": {
+		Running: true,
+		Ports:   map[string][]binding{"80/tcp": {{HostIp: "127.0.0.2", HostPort: "8082"}}},
+	},
+}
+
+// newProxy returns namespace a's proxy, publishing on 127.0.0.2, in front of a fake daemon.
+func newProxy(t *testing.T) (*Proxy, *fakeDocker, *fakeOutbound) {
+	t.Helper()
+
+	docker := &fakeDocker{containers: testContainers}
+	server := httptest.NewServer(docker)
+	t.Cleanup(server.Close)
+
+	outbound := &fakeOutbound{ports: map[uint16]tcpproxy.OutboundPort{}}
+	proxy := &Proxy{
+		Name:     "a",
+		Address:  netip.MustParseAddr("127.0.0.2"),
+		Upstream: server.Listener.Addr().String(),
+		Outbound: outbound,
+		ctx:      t.Context(),
+	}
+
+	return proxy, docker, outbound
+}
+
+func TestRewriteBody(t *testing.T) {
 	tests := []struct {
 		name string
 		body string
@@ -24,25 +204,51 @@ func TestRewritePortBindings(t *testing.T) {
 			name: "wildcard, loopback and empty addresses move to the namespace's address",
 			body: `{"Image":"postgres","HostConfig":{"PortBindings":{
 				"5432/tcp":[{"HostIp":"","HostPort":"5432"}],
-				"6432/tcp":[
-					{"HostIp":"0.0.0.0","HostPort":"6432"},
-					{"HostIp":"::","HostPort":"6432"}],
-				"7432/tcp":[{"HostIp":"127.0.0.1","HostPort":"7432"}]}}}`,
+				"6432/tcp":[{"HostIp":"0.0.0.0","HostPort":"6432"}],
+				"7432/tcp":[{"HostIp":"127.0.0.1","HostPort":"7432"}],
+				"8432/tcp":[{"HostIp":"::1","HostPort":"8432"}]}}}`,
 			want: map[string][]map[string]string{
-				"5432/tcp": {{"HostIp": "198.18.48.16", "HostPort": "5432"}},
-				"6432/tcp": {
-					{"HostIp": "198.18.48.16", "HostPort": "6432"},
-					{"HostIp": "198.18.48.16", "HostPort": "6432"},
-				},
-				"7432/tcp": {{"HostIp": "198.18.48.16", "HostPort": "7432"}},
+				"5432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "5432"}},
+				"6432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "6432"}},
+				"7432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "7432"}},
+				"8432/tcp": {{"HostIp": "127.0.0.2", "HostPort": "8432"}},
 			},
 		},
 		{
-			name: "another specific address is kept",
+			name: "every loopback address moves, another namespace's too",
 			body: `{"HostConfig":{"PortBindings":{
-				"80/tcp":[{"HostIp":"10.0.0.5","HostPort":"8080"}]}}}`,
+				"79/tcp":[{"HostIp":"127.0.0.3","HostPort":"79"}],
+				"80/tcp":[{"HostIp":"127.0.0.5","HostPort":"80"}],
+				"81/tcp":[{"HostIp":"::ffff:127.0.0.1","HostPort":"81"}],
+				"82/tcp":[{"HostIp":"0:0:0:0:0:0:0:0","HostPort":"82"}]}}}`,
 			want: map[string][]map[string]string{
-				"80/tcp": {{"HostIp": "10.0.0.5", "HostPort": "8080"}},
+				"79/tcp": {{"HostIp": "127.0.0.2", "HostPort": "79"}},
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "80"}},
+				"81/tcp": {{"HostIp": "127.0.0.2", "HostPort": "81"}},
+				"82/tcp": {{"HostIp": "127.0.0.2", "HostPort": "82"}},
+			},
+		},
+		{
+			name: "the namespace's own address is kept",
+			body: `{"HostConfig":{"PortBindings":{
+				"80/tcp":[{"HostIp":"127.0.0.2","HostPort":"8080"}]}}}`,
+			want: map[string][]map[string]string{
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "8080"}},
+			},
+		},
+		{
+			name: "bindings that end up the same are published once",
+			body: `{"HostConfig":{"PortBindings":{
+				"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"80"},{"HostIp":"::","HostPort":"80"}],
+				"81/tcp":[{"HostIp":"127.0.0.1","HostPort":"81"},{"HostIp":"::1","HostPort":"81"}],
+				"82/tcp":[{"HostIp":"","HostPort":"82"},{"HostIp":"","HostPort":"83"}]}}}`,
+			want: map[string][]map[string]string{
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "80"}},
+				"81/tcp": {{"HostIp": "127.0.0.2", "HostPort": "81"}},
+				"82/tcp": {
+					{"HostIp": "127.0.0.2", "HostPort": "82"},
+					{"HostIp": "127.0.0.2", "HostPort": "83"},
+				},
 			},
 		},
 		{
@@ -50,41 +256,140 @@ func TestRewritePortBindings(t *testing.T) {
 			body: `{"Image":"nginx","ExposedPorts":{"9000/tcp":{}},
 				"HostConfig":{"PublishAllPorts":true}}`,
 			want: map[string][]map[string]string{
-				"80/tcp":   {{"HostIp": "198.18.48.16", "HostPort": ""}},
-				"9000/tcp": {{"HostIp": "198.18.48.16", "HostPort": ""}},
+				"80/tcp":   {{"HostIp": "127.0.0.2", "HostPort": ""}},
+				"9000/tcp": {{"HostIp": "127.0.0.2", "HostPort": ""}},
+			},
+		},
+		{
+			name: "keys match regardless of case, as Docker matches them",
+			body: `{"hostconfig":{"portbindings":{
+				"80/tcp":[{"hostip":"0.0.0.0","hostport":"80"}]}}}`,
+			want: map[string][]map[string]string{
+				"80/tcp": {{"HostIp": "127.0.0.2", "HostPort": "80"}},
 			},
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			rewritten, err := rewritePortBindings([]byte(test.body), "198.18.48.16", imagePorts)
+			proxy, _, _ := newProxy(t)
+
+			rewritten, err := proxy.rewriteBody([]byte(test.body))
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			var got struct {
-				HostConfig struct {
-					PortBindings map[string][]map[string]string
-				}
-			}
-			if err := json.Unmarshal(rewritten, &got); err != nil {
+			var create map[string]json.RawMessage
+			if err := json.Unmarshal(rewritten, &create); err != nil {
 				t.Fatal(err)
 			}
 
-			if !reflect.DeepEqual(got.HostConfig.PortBindings, test.want) {
-				t.Errorf("got %v, want %v", got.HostConfig.PortBindings, test.want)
+			_, host := member(create, "HostConfig")
+
+			var got struct {
+				PortBindings    map[string][]map[string]string
+				PublishAllPorts bool
+			}
+			if err := json.Unmarshal(host, &got); err != nil {
+				t.Fatal(err)
+			}
+
+			if !reflect.DeepEqual(got.PortBindings, test.want) {
+				t.Errorf("got %v, want %v", got.PortBindings, test.want)
+			}
+
+			if got.PublishAllPorts {
+				t.Error("PublishAllPorts is still on")
 			}
 		})
 	}
 }
 
-func TestRewritePortBindingsKeepsOtherFields(t *testing.T) {
+func TestRewriteBodyRefuses(t *testing.T) {
+	tests := map[string]string{
+		"a non-local address": `{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"10.0.0.5","HostPort":"80"}]}}}`,
+		"a non-local IPv6 address": `{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"2001:db8::1","HostPort":"80"}]}}}`,
+		"an address that doesn't parse": `{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"localhost","HostPort":"80"}]}}}`,
+		"the host's network":         `{"HostConfig":{"NetworkMode":"host"}}`,
+		"the host's network, upcase": `{"HostConfig":{"NetworkMode":"HOST"}}`,
+		"another namespace's container's network": `{"HostConfig":{
+			"NetworkMode":"container:theirs"}}`,
+		"the host's container's network":    `{"HostConfig":{"NetworkMode":"container:hosts"}}`,
+		"a missing container's network":     `{"HostConfig":{"NetworkMode":"container:gone"}}`,
+		"HostConfig twice, in another case": `{"HostConfig":{},"hostconfig":{}}`,
+		"HostConfig twice":                  `{"HostConfig":{},"HostConfig":{}}`,
+		"PortBindings twice": `{"HostConfig":{"PortBindings":{},
+			"portBindings":{"80/tcp":[{"HostPort":"80"}]}}}`,
+		"HostIp twice": `{"HostConfig":{"PortBindings":{
+			"80/tcp":[{"HostIp":"","hostip":"10.0.0.5","HostPort":"80"}]}}}`,
+		"not an object": `[]`,
+	}
+
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			proxy, _, _ := newProxy(t)
+
+			if rewritten, err := proxy.rewriteBody([]byte(body)); err == nil {
+				t.Errorf("got %s, want an error", rewritten)
+			}
+		})
+	}
+}
+
+func TestRewriteBodyAllowsOwnContainersNetwork(t *testing.T) {
+	proxy, _, _ := newProxy(t)
+
+	if _, err := proxy.rewriteBody(
+		[]byte(`{"HostConfig":{"NetworkMode":"container:mine"}}`),
+	); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestRewriteBodyLabels(t *testing.T) {
+	for _, body := range []string{
+		`{"Image":"postgres"}`,
+		`{"Labels":null}`,
+		`{"Labels":{"app":"db"}}`,
+		`{"Labels":{"app":"db","network-namespace.name":"b"}}`,
+		`{"labels":{"app":"db"}}`,
+	} {
+		proxy, _, _ := newProxy(t)
+
+		rewritten, err := proxy.rewriteBody([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var create map[string]json.RawMessage
+		if err := json.Unmarshal(rewritten, &create); err != nil {
+			t.Fatal(err)
+		}
+
+		_, raw := member(create, "Labels")
+
+		var labels map[string]string
+		if err := json.Unmarshal(raw, &labels); err != nil {
+			t.Fatal(err)
+		}
+
+		if labels[Label] != "a" || (strings.Contains(body, "app") && labels["app"] != "db") {
+			t.Errorf("%s: got labels %v", body, labels)
+		}
+	}
+}
+
+func TestRewriteBodyKeepsOtherFields(t *testing.T) {
 	body := `{"Image":"postgres","Env":["A=1"],"Unknown":{"x":[1,2]},
 		"HostConfig":{"Memory":5,"Future":true,
 		"PortBindings":{"5432/tcp":[{"HostIp":"","HostPort":"5432"}]}}}`
 
-	rewritten, err := rewritePortBindings([]byte(body), "198.18.48.16", nil)
+	proxy, _, _ := newProxy(t)
+
+	rewritten, err := proxy.rewriteBody([]byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,26 +403,143 @@ func TestRewritePortBindingsKeepsOtherFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	want["Labels"] = map[string]any{Label: "a"}
 	want["HostConfig"].(map[string]any)["PortBindings"] = map[string]any{
-		"5432/tcp": []any{map[string]any{"HostIp": "198.18.48.16", "HostPort": "5432"}},
+		"5432/tcp": []any{map[string]any{"HostIp": "127.0.0.2", "HostPort": "5432"}},
 	}
+
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
 
-func TestRewritePortBindingsLeavesSharedNetworksAlone(t *testing.T) {
-	for _, mode := range []string{"host", "container:db"} {
-		body := `{"HostConfig":{"NetworkMode":"` + mode + `",` +
-			`"PortBindings":{"80/tcp":[{"HostPort":"80"}]}}}`
+// startProxy starts `proxy` on a free port, and returns its address.
+func startProxy(t *testing.T, proxy *Proxy) string {
+	t.Helper()
 
-		rewritten, err := rewritePortBindings([]byte(body), "198.18.48.16", nil)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxy.Start(listener)
+	t.Cleanup(proxy.Close)
+
+	return listener.Addr().String()
+}
+
+func TestRefusals(t *testing.T) {
+	proxy, docker, _ := newProxy(t)
+	address := startProxy(t, proxy)
+
+	tests := []struct {
+		path   string
+		body   string
+		status int
+	}{
+		{"/swarm/init", `{}`, http.StatusForbidden},
+		{"/v1.47/swarm/join", `{}`, http.StatusForbidden},
+		{"/services/create", `{}`, http.StatusForbidden},
+		{"/v1.47/services/web/update", `{}`, http.StatusForbidden},
+		{"//v1.47/./services/create", `{}`, http.StatusForbidden},
+		{
+			"/v1.47/containers/create",
+			`{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"10.0.0.5"}]}}}`,
+			http.StatusBadRequest,
+		},
+		{"/containers/create", `{"HostConfig":{"NetworkMode":"host"}}`, http.StatusBadRequest},
+		{"/v1.47/swarm/leave", `{}`, http.StatusCreated},
+		{"/v1.47/containers/create", `{}`, http.StatusCreated},
+	}
+
+	for _, test := range tests {
+		response, err := http.Post(
+			"http://"+address+test.path,
+			"application/json",
+			strings.NewReader(test.body),
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if string(rewritten) != body {
-			t.Errorf("%s: got %s", mode, rewritten)
+		var message struct{ Message string }
+
+		decodeErr := json.NewDecoder(response.Body).Decode(&message)
+		response.Body.Close()
+
+		if response.StatusCode != test.status {
+			t.Errorf("%s: got %d, want %d", test.path, response.StatusCode, test.status)
+		}
+
+		if test.status/100 == 4 && (decodeErr != nil || message.Message == "") {
+			t.Errorf("%s: no Docker-style error message: %v", test.path, decodeErr)
 		}
 	}
+
+	if passed := docker.passed(); len(passed) != 2 {
+		t.Errorf("the daemon got %q, want only the allowed requests", passed)
+	}
+}
+
+// TestTunnelPassesOnlyUpgrades checks that a request on a connection whose upgrade the daemon
+// refused still goes through the proxy, rather than straight to the daemon.
+func TestTunnelPassesOnlyUpgrades(t *testing.T) {
+	proxy, docker, _ := newProxy(t)
+	address := startProxy(t, proxy)
+
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	create := `{"HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"10.0.0.5"}]}}}`
+	_, _ = fmt.Fprintf(conn,
+		"POST /containers/gone/attach HTTP/1.1\r\nHost: docker\r\nConnection: Upgrade\r\n"+
+			"Upgrade: tcp\r\nContent-Length: 0\r\n\r\n"+
+			"POST /containers/create HTTP/1.1\r\nHost: docker\r\n"+
+			"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+		len(create), create)
+
+	reader := bufio.NewReader(conn)
+	for _, want := range []int{http.StatusNotFound, http.StatusBadRequest} {
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+		response, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+
+		if response.StatusCode != want {
+			t.Errorf("got %d, want %d", response.StatusCode, want)
+		}
+	}
+
+	if passed := docker.passed(); len(passed) != 0 {
+		t.Errorf("the daemon got %q", passed)
+	}
+}
+
+// TestStartSyncs checks that a proxy forwards the TCP ports of the namespace's running containers
+// when it starts, and closes the forwards of containers that stopped.
+func TestStartSyncs(t *testing.T) {
+	proxy, _, outbound := newProxy(t)
+	outbound.ports[9000] = tcpproxy.OutboundPort{Port: 9000, Owner: "stopped"}
+	outbound.ports[8080] = tcpproxy.OutboundPort{Port: 8080, Owner: "mine"}
+
+	startProxy(t, proxy)
+
+	want := []tcpproxy.OutboundPort{{Port: 8080, Target: "127.0.0.2:8080", Owner: "mine"}}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		if reflect.DeepEqual(outbound.List(), want) {
+			return
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Errorf("got forwards %v, want %v", outbound.List(), want)
 }
