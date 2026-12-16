@@ -88,6 +88,9 @@ type Proxy struct {
 	// transport carries requests to the Docker daemon.
 	transport *http.Transport
 
+	// listener is where the proxy serves the Docker API.
+	listener net.Listener
+
 	// server serves the Docker API.
 	server *http.Server
 
@@ -135,6 +138,8 @@ func New(
 // Start serves the Docker API on `listener` until the proxy is closed. It forwards the ports of the
 // namespace's running containers, and keeps forwarding them as they start and stop.
 func (p *Proxy) Start(listener net.Listener) {
+	p.listener = listener
+
 	reverse := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: daemonHost})
 	reverse.Transport = p.transport
 	reverse.FlushInterval = -1
@@ -213,10 +218,12 @@ func refuse(w http.ResponseWriter, status int, err error) {
 }
 
 // Close stops serving, ends the requests in flight and the connections tunneled, and returns once
-// the proxy has stopped changing forwards. The ports it forwarded stay open until whoever owns
+// the proxy has stopped changing forwards. It closes the listener itself, as Shutdown misses one
+// that Serve hasn't begun to accept on yet. The ports it forwarded stay open until whoever owns
 // Outbound closes them.
 func (p *Proxy) Close() {
 	p.cancel()
+	_ = p.listener.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), daemonTimeout)
 	defer cancel()

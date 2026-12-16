@@ -42,8 +42,8 @@ const (
 	udpLifetime = 10 * time.Minute
 )
 
-// Config describes the namespace side of the link.
-type Config struct {
+// Options describe the namespace side of the link.
+type Options struct {
 	// Gateway is the address the namespace routes through, with its subnet.
 	Gateway netip.Prefix
 
@@ -65,7 +65,7 @@ type Config struct {
 // Stack carries a namespace's outbound connections.
 type Stack struct {
 	// config is how the stack was started.
-	config Config
+	options Options
 
 	// tap is the TAP device the stack serves, which goes away when it's closed.
 	tap *os.File
@@ -80,10 +80,10 @@ const linkAddress = tcpip.LinkAddress("\x02\x00\x00\x00\x00\x01")
 // Start serves the TAP device tap, whose other end is in the namespace. The device goes away when
 // tap is closed, so the stack keeps it. The stack accepts packets for every destination, and
 // answers from it, so it terminates every connection the namespace opens.
-func Start(tap *os.File, config Config) (*Stack, error) {
+func Start(tap *os.File, options Options) (*Stack, error) {
 	endpoint, err := fdbased.New(&fdbased.Options{
 		FDs:            []int{int(tap.Fd())},
-		MTU:            config.MTU,
+		MTU:            options.MTU,
 		EthernetHeader: true,
 		Address:        linkAddress,
 	})
@@ -92,8 +92,8 @@ func Start(tap *os.File, config Config) (*Stack, error) {
 	}
 
 	s := &Stack{
-		config: config,
-		tap:    tap,
+		options: options,
+		tap:     tap,
 		stack: stack.New(stack.Options{
 			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
 			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
@@ -156,8 +156,8 @@ func (s *Stack) configure(endpoint stack.LinkEndpoint) error {
 // link, all in the gateway's subnet.
 func (s *Stack) addAddresses() error {
 	addresses := append(
-		[]netip.Prefix{s.config.Gateway},
-		prefixes(s.config.Addresses, s.config.Gateway.Bits())...,
+		[]netip.Prefix{s.options.Gateway},
+		prefixes(s.options.Addresses, s.options.Gateway.Bits())...,
 	)
 	for _, address := range addresses {
 		if err := s.stack.AddProtocolAddress(nicID, tcpip.ProtocolAddress{
@@ -193,7 +193,7 @@ func prefixes(addresses []netip.Addr, bits int) []netip.Prefix {
 func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 	id := request.ID()
 
-	upstream, err := s.config.Dial("tcp", id.Local)
+	upstream, err := s.options.Dial("tcp", id.Local)
 	if err != nil {
 		slog.Debug("dial", "destination", id.Local, "err", err)
 		request.Complete(true)
@@ -226,7 +226,7 @@ func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 	id := request.ID()
 
-	upstream, err := s.config.Dial("udp", id.Local)
+	upstream, err := s.options.Dial("udp", id.Local)
 	if err != nil {
 		slog.Debug("dial", "destination", id.Local, "err", err)
 		return false
@@ -247,7 +247,7 @@ func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 
 // carryUDP carries the datagrams of a flow to `destination` between `inside`, the namespace's
 // end, and `upstream`, until it's idle or old. It relays the namespace's datagrams itself, and
-// answers those Config.Answer answers in place of forwarding them.
+// answers those Options.Answer answers in place of forwarding them.
 func (s *Stack) carryUDP(inside, upstream net.Conn, destination netip.AddrPort) {
 	flow := newUDPFlow(inside, upstream, udpIdle)
 
@@ -255,8 +255,8 @@ func (s *Stack) carryUDP(inside, upstream net.Conn, destination netip.AddrPort) 
 	defer expired.Stop()
 
 	var answer func([]byte) []byte
-	if s.config.Answer != nil {
-		answer = func(datagram []byte) []byte { return s.config.Answer(destination, datagram) }
+	if s.options.Answer != nil {
+		answer = func(datagram []byte) []byte { return s.options.Answer(destination, datagram) }
 	}
 
 	go flow.relayDatagrams(inside, upstream, nil)
