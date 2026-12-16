@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/gofrs/flock"
 	"golang.org/x/sys/unix"
@@ -22,6 +23,10 @@ import (
 
 // gatewayIP is where commands inside reach the host: its own localhost.
 const gatewayIP = "127.0.0.1"
+
+// dialTimeout is how long a connection from the host to a port inside may take. A port bound but
+// not yet listening doesn't refuse connections on macOS, it lets them wait.
+const dialTimeout = 5 * time.Second
 
 // Daemon serves one network namespace. On macOS a namespace is a loopback address of its own,
 // which the shim moves its commands' sockets to.
@@ -178,7 +183,7 @@ func (d *Daemon) Dial(port uint16) (net.Conn, error) {
 		return nil, fmt.Errorf("nothing listens on port %d inside", port)
 	}
 
-	return net.Dial("tcp", netip.AddrPortFrom(d.loopbackIP, port).String())
+	return net.DialTimeout("tcp", netip.AddrPortFrom(d.loopbackIP, port).String(), dialTimeout)
 }
 
 // Listen isn't supported: on macOS the namespace has no ports of its own to listen on.

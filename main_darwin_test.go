@@ -83,6 +83,13 @@ type server struct {
 	path string
 }
 
+// The Python servers bind 127.0.0.1: on a wildcard address, http.server looks up the machine's
+// own name, which can take a minute where mDNS doesn't answer for it, as on CI's Macs. Node and Go
+// bind wildcards.
+
+// pythonServer serves the files in the current folder on port 3000.
+var pythonServer = []string{"python3", "-m", "http.server", "3000", "--bind", "127.0.0.1"}
+
 // TestSamePortInTwoNamespaces checks that a server on port 3000 runs in each of two namespaces, is
 // reached from the host on each namespace's own port, and is what localhost:3000 reaches inside.
 func TestSamePortInTwoNamespaces(t *testing.T) {
@@ -91,7 +98,7 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 			name:  "python http.server",
 			needs: []string{"python3"},
 			command: func(*testing.T, string) []string {
-				return []string{"python3", "-m", "http.server", "3000"}
+				return pythonServer
 			},
 			path: "/name.txt",
 		},
@@ -99,7 +106,7 @@ func TestSamePortInTwoNamespaces(t *testing.T) {
 			name:  "python through sh -c",
 			needs: []string{"python3"},
 			command: func(*testing.T, string) []string {
-				return []string{"sh", "-c", "exec python3 -m http.server 3000"}
+				return []string{"sh", "-c", "exec " + strings.Join(pythonServer, " ")}
 			},
 			path: "/name.txt",
 		},
@@ -256,7 +263,7 @@ func TestProtectedProgramsRunWithoutShim(t *testing.T) {
 	c := newCLI(t)
 	port := freePort(t)
 	c.create("sip", "from-host", "--internal-port", "3000", "--external-port", strconv.Itoa(port))
-	c.start(filesFor(t, "sip"), "exec", "sip", "--", "python3", "-m", "http.server", "3000")
+	c.start(filesFor(t, "sip"), append([]string{"exec", "sip", "--"}, pythonServer...)...)
 	c.waitFor(fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "sip")
 
 	tests := []struct {
@@ -378,7 +385,7 @@ func TestDeleteEndsCommands(t *testing.T) {
 	c.create("end", "from-host", "--internal-port", "3000", "--external-port", strconv.Itoa(port))
 
 	dir := filesFor(t, "end")
-	server := c.start(dir, "exec", "end", "--", "sh", "-c", "python3 -m http.server 3000")
+	server := c.start(dir, "exec", "end", "--", "sh", "-c", strings.Join(pythonServer, " "))
 
 	c.waitFor(fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "end")
 
@@ -402,7 +409,7 @@ func TestGetListeningPorts(t *testing.T) {
 	c := newCLI(t)
 	port := freePort(t)
 	c.create("ports", "from-host", "--internal-port", "3000", "--external-port", strconv.Itoa(port))
-	c.start(filesFor(t, "ports"), "exec", "ports", "--", "python3", "-m", "http.server", "3000")
+	c.start(filesFor(t, "ports"), append([]string{"exec", "ports", "--"}, pythonServer...)...)
 	c.waitFor(fmt.Sprintf("http://127.0.0.1:%d/name.txt", port), "ports")
 
 	out := c.mustRun("get", "ports")

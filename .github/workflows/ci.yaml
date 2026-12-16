@@ -65,6 +65,9 @@ jobs:
           lsof -nP -iTCP:3000 || true
           sleep 6
           cat diag.log
+          fqdn='import socket, time; t = time.time(); socket.getfqdn("::"); print(f"getfqdn took {time.time() - t:.1f}s")'
+          python3 -c "$fqdn"
+          "$nn" exec diag -- python3 -c "$fqdn"
           "$nn" delete diag
       - run: go test -v ./...
   pre-commit:
