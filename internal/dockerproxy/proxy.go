@@ -3,12 +3,17 @@
 // Package dockerproxy gives a namespace its own view of a shared Docker daemon. It serves the
 // Docker API inside the namespace and passes requests through, except that:
 //
-//   - Containers it creates are labelled with the namespace's name.
-//   - Ports they publish on the host's wildcard or loopback addresses are published on the
+//   - Containers, volumes and networks it creates are labelled with the namespace's name, as are
+//     the volumes a container's binds and mounts create.
+//   - Ports containers publish on the host's wildcard or loopback addresses are published on the
 //     namespace's own address instead, and forwarded to the same port on localhost inside. Two
 //     namespaces can then both publish the same ports.
-//   - It refuses requests that would publish ports anywhere else: another address, the host's
-//     network, or a swarm service.
+//   - It refuses requests that would publish ports anywhere else: another address, a swarm
+//     service, or a container or build on the host's network or on the network of a container
+//     another namespace created.
+//
+// Remove removes everything labelled with the namespace's name, as the namespace ends or its route
+// to Docker goes.
 package dockerproxy
 
 import (
