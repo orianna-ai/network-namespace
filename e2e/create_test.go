@@ -40,8 +40,8 @@ func TestConcurrentCreate(t *testing.T) {
 					t.Errorf("create %s exited %d", name, code)
 				}
 
-				if out, code := c.route(name, route); code != 0 {
-					t.Errorf("route %s %s exited %d: %s", name, route, code, out)
+				if code := c.route(name, route); code != 0 {
+					t.Errorf("route %s %s exited %d", name, route, code)
 				}
 			})
 		}
@@ -201,5 +201,28 @@ func TestRouteOnPortInUse(t *testing.T) {
 	if code != 125 || !strings.HasPrefix(stderr, "network-namespace: ") ||
 		!strings.Contains(stderr, "address already in use") || strings.Count(stderr, "\n") != 1 {
 		t.Errorf("route on a port in use exited %d: %q", code, stderr)
+	}
+}
+
+// TestCreatePrintsNothing checks that create prints nothing on success, whether it starts the
+// namespace or finds it running, and that get then prints it.
+func TestCreatePrintsNothing(t *testing.T) {
+	c := newCLI(t)
+	t.Cleanup(func() { _ = c.command("delete", "quiet").Run() })
+
+	for _, name := range []string{"a new namespace", "a running namespace"} {
+		t.Run(name, func(t *testing.T) {
+			c := c.with(t)
+
+			if out, stderr, code := c.runWithStderr("create", "quiet"); code != 0 || out != "" ||
+				stderr != "" {
+				t.Errorf("create exited %d with stdout %q and stderr %q, want 0 and nothing",
+					code, out, stderr)
+			}
+
+			if out := c.get("quiet"); !strings.Contains(out, `"name": "quiet"`) {
+				t.Errorf("get after create printed %q", out)
+			}
+		})
 	}
 }

@@ -21,13 +21,13 @@ func TestDockerExternalIPInUse(t *testing.T) {
 	c.namespace("a", "to-docker --external-ip 127.0.0.2")
 	c.namespace("b")
 
-	if out, code := c.route("b", "to-docker --external-ip 127.0.0.2"); code == 0 {
-		t.Fatalf("b took a's docker external_ip: %s", out)
+	if code := c.route("b", "to-docker --external-ip 127.0.0.2"); code == 0 {
+		t.Fatal("b took a's docker external_ip")
 	}
 
 	c.route("a", "to-docker --external-ip 127.0.0.3")
 
-	if _, code := c.route("b", "to-docker --external-ip 127.0.0.2"); code != 0 {
+	if code := c.route("b", "to-docker --external-ip 127.0.0.2"); code != 0 {
 		t.Errorf("b couldn't take the docker external_ip a gave up: exited %d", code)
 	}
 }

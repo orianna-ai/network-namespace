@@ -27,7 +27,7 @@ func TestManyBootsInOneSandbox(t *testing.T) {
 		for _, port := range stackPorts {
 			route := fmt.Sprintf("from-host --internal-port %d --external-port %d --external-ip %s",
 				port, port, ip)
-			if _, code := c.route(name, route); code != 0 {
+			if code := c.route(name, route); code != 0 {
 				t.Fatalf("%s: route %s failed", name, route)
 			}
 		}
