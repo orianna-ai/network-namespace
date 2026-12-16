@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -34,20 +35,22 @@ func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, err
 // logRefused logs a refused connection, once a minute for each destination. It forgets
 // destinations last refused over a minute ago, so what it remembers stays bounded.
 func (d *Daemon) logRefused(destination netip.AddrPort, err error) {
-	last, _ := d.denied.Load(destination)
-	if last, ok := last.(time.Time); ok && time.Since(last) <= time.Minute {
+	d.deniedMu.Lock()
+	defer d.deniedMu.Unlock()
+
+	if last, ok := d.denied[destination]; ok && time.Since(last) <= time.Minute {
 		return
 	}
 
-	d.denied.Range(func(key, value any) bool {
-		if time.Since(value.(time.Time)) > time.Minute {
-			d.denied.Delete(key)
-		}
+	if d.denied == nil {
+		d.denied = map[netip.AddrPort]time.Time{}
+	}
 
-		return true
+	maps.DeleteFunc(d.denied, func(_ netip.AddrPort, last time.Time) bool {
+		return time.Since(last) > time.Minute
 	})
 
-	d.denied.Store(destination, time.Now())
+	d.denied[destination] = time.Now()
 	slog.Warn("refused a connection", "destination", destination, "err", err)
 }
 

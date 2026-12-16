@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gofrs/flock"
 
@@ -70,8 +71,11 @@ type Daemon struct {
 	// policy decides where connections commands inside open may go.
 	policy atomic.Pointer[firewall.Policy]
 
-	// denied is when each destination was last refused, a time.Time by netip.AddrPort.
-	denied sync.Map
+	// deniedMu guards denied.
+	deniedMu sync.Mutex
+
+	// denied is when each destination was last logged as refused.
+	denied map[netip.AddrPort]time.Time
 
 	// mu guards the fields below it.
 	mu sync.Mutex
