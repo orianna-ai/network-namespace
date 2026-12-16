@@ -264,7 +264,7 @@ func (p *Process) Signal(sig syscall.Signal) error {
 // Dial connects to 127.0.0.1:port inside the namespace, or to [::1]:port if that fails. The helper
 // only opens the socket, so a port that's slow to accept holds up no other call.
 func (n *Namespace) Dial(port uint16) (net.Conn, error) {
-	conn, err := n.dial(netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), port))
+	conn, err := n.dial(netip.AddrPortFrom(api.Localhost, port))
 	if err != nil {
 		conn, err = n.dial(netip.AddrPortFrom(netip.IPv6Loopback(), port))
 	}

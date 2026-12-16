@@ -92,7 +92,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 
 	killAll(paths.PIDs(root, name))
 
-	if err := d.Update(spec, false); err != nil {
+	if err := d.Replace(spec); err != nil {
 		d.Close()
 		return nil, err
 	}

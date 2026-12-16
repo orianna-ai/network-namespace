@@ -10,38 +10,61 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
-// Update changes the namespace's routes to `spec`'s, or, if `add`, adds `spec`'s routes to its own
-// as [api.NamespaceSpec.AddRoute] does. `spec`'s other fields must be empty or what they are. If
-// the change fails partway, the namespace goes back to its spec as it was.
-func (d *Daemon) Update(spec api.NamespaceSpec, add bool) error {
+// Replace changes the namespace's routes to `spec`'s. `spec`'s other fields must be empty or what
+// they are. If the change fails partway, the namespace goes back to its spec as it was.
+func (d *Daemon) Replace(spec api.NamespaceSpec) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if d.closed {
-		return ErrClosed
-	}
-
-	if err := spec.Validate(); err != nil {
+	spec, err := d.checkUpdate(spec)
+	if err != nil {
 		return err
-	}
-
-	if err := d.fixed(spec); err != nil {
-		return err
-	}
-
-	spec.Subnet, spec.MTU = d.spec.Subnet, d.spec.MTU
-	spec = spec.WithDefaults()
-
-	if add {
-		routes := spec.Routes
-
-		spec.Routes = slices.Clone(d.spec.Routes)
-		for _, route := range routes {
-			d.addRoute(&spec, route)
-		}
 	}
 
 	return d.change(spec)
+}
+
+// Add adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does. `spec`'s other
+// fields must be empty or what they are. If the change fails partway, the namespace goes back to
+// its spec as it was.
+func (d *Daemon) Add(spec api.NamespaceSpec) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	spec, err := d.checkUpdate(spec)
+	if err != nil {
+		return err
+	}
+
+	routes := spec.Routes
+
+	spec.Routes = slices.Clone(d.spec.Routes)
+	for _, route := range routes {
+		d.addRoute(&spec, route)
+	}
+
+	return d.change(spec)
+}
+
+// checkUpdate checks `spec` as a change to the namespace, with mu held, and returns it with the
+// namespace's subnet and MTU and the defaults filled in. It refuses it once Close has begun, if
+// it's invalid, and if it changes the subnet or MTU.
+func (d *Daemon) checkUpdate(spec api.NamespaceSpec) (api.NamespaceSpec, error) {
+	if d.closed {
+		return api.NamespaceSpec{}, ErrClosed
+	}
+
+	if err := spec.Validate(); err != nil {
+		return api.NamespaceSpec{}, err
+	}
+
+	if err := d.checkImmutable(spec); err != nil {
+		return api.NamespaceSpec{}, err
+	}
+
+	spec.Subnet, spec.MTU = d.spec.Subnet, d.spec.MTU
+
+	return spec.WithDefaults(), nil
 }
 
 // ErrClosed is returned when the routes are changed once the namespace has begun to end.
@@ -107,8 +130,8 @@ func (d *Daemon) addRoute(spec *api.NamespaceSpec, route api.Route) {
 	spec.AddRoute(route)
 }
 
-// fixed reports a change to a field update can't change.
-func (d *Daemon) fixed(spec api.NamespaceSpec) error {
+// checkImmutable reports a change to a field that can't change while the namespace runs.
+func (d *Daemon) checkImmutable(spec api.NamespaceSpec) error {
 	var changed []string
 
 	if spec.Subnet != "" && spec.Subnet != d.spec.Subnet {

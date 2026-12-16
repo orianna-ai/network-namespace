@@ -158,7 +158,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	d.outbound = tcpproxy.NewOutbound(ns)
 
 	d.spec = api.NamespaceSpec{Subnet: spec.Subnet, MTU: spec.MTU}
-	if err := d.Update(spec, false); err != nil {
+	if err := d.Replace(spec); err != nil {
 		d.Close()
 		return nil, err
 	}
@@ -380,7 +380,7 @@ func (d *Daemon) env(env []string, dockerPort uint16) []string {
 	return env
 }
 
-func setEnv(env []string, key string, value string) []string {
+func setEnv(env []string, key, value string) []string {
 	result := slices.DeleteFunc(
 		slices.Clone(env),
 		func(kv string) bool { return strings.HasPrefix(kv, key+"=") },
@@ -476,29 +476,32 @@ func (d *Daemon) listeningInside(port uint16) bool {
 
 	return slices.ContainsFunc(listeners, func(l sockdiag.Socket) bool {
 		return l.Port == port &&
-			(l.Address.IsUnspecified() || l.Address == netip.AddrFrom4([4]byte{127, 0, 0, 1}))
+			(l.Address.IsUnspecified() || l.Address == api.Localhost)
 	})
 }
 
-// listening lists the ports commands listen on inside, leaving out the namespace's own.
+// listening lists the ports commands inside listen on, which include the ports the namespace's
+// containers publish, as they're forwarded to localhost inside. The Docker API's own port isn't
+// one.
 func (d *Daemon) listening() []uint16 {
 	listeners, err := d.ns.Listeners()
 	if err != nil {
 		return []uint16{}
 	}
 
-	ours := map[uint16]bool{}
-	for _, r := range d.outbound.List() {
-		ours[r.Port] = true
-	}
-
 	d.mu.Lock()
-	if d.dockerRoute.InternalPort != 0 {
-		ours[d.dockerRoute.InternalPort] = true
-	}
+	dockerPort := d.dockerRoute.InternalPort
 	d.mu.Unlock()
 
-	listeners = slices.DeleteFunc(listeners, func(l sockdiag.Socket) bool { return ours[l.Port] })
+	return listeningPorts(listeners, dockerPort)
+}
+
+// listeningPorts are the ports of `listeners`, but for `dockerPort`, the Docker API's.
+func listeningPorts(listeners []sockdiag.Socket, dockerPort uint16) []uint16 {
+	listeners = slices.DeleteFunc(
+		slices.Clone(listeners),
+		func(l sockdiag.Socket) bool { return dockerPort != 0 && l.Port == dockerPort },
+	)
 
 	ports := sockdiag.Ports(listeners)
 	if ports == nil {
