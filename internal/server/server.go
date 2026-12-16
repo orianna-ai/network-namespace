@@ -240,10 +240,10 @@ func replyError(w http.ResponseWriter, status int, err error) {
 // replyDecodeError says why the request's spec couldn't be read: 413 if it's too large, and 400
 // otherwise.
 func replyDecodeError(w http.ResponseWriter, err error) {
-	var tooLarge *http.MaxBytesError
+	tooLarge, isTooLarge := errors.AsType[*http.MaxBytesError](err)
 
 	switch {
-	case errors.As(err, &tooLarge):
+	case isTooLarge:
 		replyError(
 			w,
 			http.StatusRequestEntityTooLarge,
