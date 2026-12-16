@@ -10,11 +10,15 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gofrs/flock"
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/dockerproxy"
@@ -86,8 +90,9 @@ type Daemon struct {
 	// dockerRoute is the route docker serves.
 	dockerRoute api.ToDocker
 
-	// dockerLock locks dockerRoute's external IP, or is nil without a route to Docker.
-	dockerLock *dockerLock
+	// ipLock reserves dockerRoute's external IP for this namespace, or is nil without a route to
+	// Docker.
+	ipLock *flock.Flock
 
 	// fallback is whether the localhost fallback is on.
 	fallback bool
@@ -203,7 +208,7 @@ func (d *Daemon) Update(spec api.Spec, add bool) error {
 
 		spec.Routes = slices.Clone(d.spec.Routes)
 		for _, route := range routes {
-			spec.AddRoute(route)
+			d.addRoute(&spec, route)
 		}
 	}
 
@@ -218,6 +223,21 @@ func (d *Daemon) Update(spec api.Spec, add bool) error {
 	d.spec = spec
 
 	return nil
+}
+
+// addRoute adds `route` to `spec`, a copy of the namespace's spec, as [api.Spec.AddRoute] does,
+// except that it replaces an inbound route on the host port that route listens on, even if the
+// spec left the port to be picked.
+func (d *Daemon) addRoute(spec *api.Spec, route api.Route) {
+	clashes := func(running api.Route) bool { return api.Clash(running, route) }
+
+	if i := slices.IndexFunc(d.routes, clashes); i >= 0 &&
+		!reflect.DeepEqual(spec.Routes[i], route) {
+		spec.Routes[i] = route
+		return
+	}
+
+	spec.AddRoute(route)
 }
 
 // apply makes the namespace's routes `spec`'s. The firewall and the status change only once
@@ -285,16 +305,9 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 		return nil
 	}
 
-	var lock *dockerLock
-
-	if route != nil {
-		ip := netip.MustParseAddr(route.ExternalIP)
-		if d.dockerLock == nil || d.dockerLock.ip != ip {
-			var err error
-			if lock, err = lockDockerIP(d.dir, ip, d.name); err != nil {
-				return err
-			}
-		}
+	lock, err := d.lockExternalIP(route)
+	if err != nil {
+		return err
 	}
 
 	if d.docker != nil {
@@ -304,23 +317,21 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	if route == nil {
 		d.outbound.Close()
-		d.setDockerLock(nil)
+		d.setIPLock(nil)
 
 		return nil
 	}
 
 	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.InternalPort))
 	if err != nil {
-		if lock != nil {
-			lock.unlock()
+		if lock != d.ipLock {
+			_ = lock.Close()
 		}
 
 		return fmt.Errorf("listen for Docker inside: %w", err)
 	}
 
-	if lock != nil {
-		d.setDockerLock(lock)
-	}
+	d.setIPLock(lock)
 
 	d.docker = &dockerproxy.Proxy{
 		Name:     d.name,
@@ -334,13 +345,48 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	return nil
 }
 
-// setDockerLock replaces the lock on the Docker route's external IP with `lock`, which may be nil.
-func (d *Daemon) setDockerLock(lock *dockerLock) {
-	if d.dockerLock != nil {
-		d.dockerLock.unlock()
+// lockExternalIP reserves `route`'s external IP for this namespace, unless it holds it already,
+// and returns the lock to hold while `route` is the route to Docker, or nil without one. Docker,
+// not the daemon, binds the ports containers publish on the external IP, so two namespaces sharing
+// one would never see a bind fail. The lock is the file IP.lock in the state folder.
+func (d *Daemon) lockExternalIP(route *api.ToDocker) (*flock.Flock, error) {
+	if route == nil {
+		return nil, nil
 	}
 
-	d.dockerLock = lock
+	path := filepath.Join(d.dir, route.ExternalIP+".lock")
+	if d.ipLock != nil && d.ipLock.Path() == path {
+		return d.ipLock, nil
+	}
+
+	lock := flock.New(path)
+
+	locked, err := lock.TryLock()
+	if err != nil || !locked {
+		_ = lock.Close()
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("lock %s: %w", route.ExternalIP, err)
+	}
+
+	if !locked {
+		return nil, fmt.Errorf(
+			"docker external_ip %s is another namespace's: give each namespace its own",
+			route.ExternalIP,
+		)
+	}
+
+	return lock, nil
+}
+
+// setIPLock holds `lock`, which may be nil, and releases the lock it held before if that's another.
+func (d *Daemon) setIPLock(lock *flock.Flock) {
+	if d.ipLock != nil && d.ipLock != lock {
+		_ = d.ipLock.Close()
+	}
+
+	d.ipLock = lock
 }
 
 // fixed reports a change to a field update can't change.
@@ -431,7 +477,7 @@ func (d *Daemon) Close() {
 			d.outbound.Close()
 		}
 
-		d.setDockerLock(nil)
+		d.setIPLock(nil)
 		d.mu.Unlock()
 
 		d.ns.Close()
