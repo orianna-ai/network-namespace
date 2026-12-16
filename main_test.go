@@ -1082,3 +1082,23 @@ func TestDockerExternalIPInUse(t *testing.T) {
 	c.namespace("a", "--outbound", "docker:127.0.0.3")
 	c.namespace("b", "--outbound", "docker:127.0.0.2")
 }
+
+// A namespace that fails to start says why, in one line.
+func TestStartFailure(t *testing.T) {
+	c := newCLI(t)
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	port := l.Addr().(*net.TCPAddr).Port
+
+	_, stderr, code := c.runWithStderr(
+		"configure", "taken", "--inbound", fmt.Sprintf("127.0.0.1:%d:3000", port))
+	if code != 125 || !strings.HasPrefix(stderr, "network-namespace: taken failed to start: ") ||
+		!strings.Contains(stderr, "address already in use") || strings.Count(stderr, "\n") != 1 {
+		t.Errorf("configure on a port in use exited %d: %q", code, stderr)
+	}
+}

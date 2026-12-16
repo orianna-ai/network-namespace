@@ -194,14 +194,33 @@ func start(name string, spec api.Spec) (api.Namespace, error) {
 		return api.Namespace{}, err
 	}
 
+	statusReader, statusWriter, err := os.Pipe()
+	if err != nil {
+		return api.Namespace{}, err
+	}
+	defer statusReader.Close()
+
 	process := exec.Command(self, daemonCommand, name)
 	process.Stdin = bytes.NewReader(specJSON)
 	process.Stdout, process.Stderr = logFile, logFile
+	process.ExtraFiles = []*os.File{statusWriter}
 	process.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
-	if err := process.Start(); err != nil {
+	err = process.Start()
+
+	statusWriter.Close()
+
+	if err != nil {
 		return api.Namespace{}, err
 	}
+
+	// The daemon writes why it failed to start on the status pipe, or closes it.
+	status := make(chan string, 1)
+
+	go func() {
+		data, _ := io.ReadAll(statusReader)
+		status <- strings.TrimSpace(string(data))
+	}()
 
 	exited := make(chan struct{})
 
@@ -217,6 +236,10 @@ func start(name string, spec api.Spec) (api.Namespace, error) {
 	for {
 		select {
 		case <-exited:
+			if why := <-status; why != "" {
+				return api.Namespace{}, fmt.Errorf("%s failed to start: %s", name, why)
+			}
+
 			return api.Namespace{}, fmt.Errorf(
 				"%s failed to start: %s",
 				name,
