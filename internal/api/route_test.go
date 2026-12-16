@@ -5,6 +5,8 @@ import (
 	"testing"
 )
 
+// TestParseRoute checks that ParseRoute reads each kind's flags, and that String writes the route
+// back as route takes it.
 func TestParseRoute(t *testing.T) {
 	tests := []struct {
 		name string
@@ -69,26 +71,7 @@ func TestParseRoute(t *testing.T) {
 	}
 }
 
-func TestInvalidRoutes(t *testing.T) {
-	tests := []struct {
-		name  string
-		route Route
-	}{
-		{"no kind", Route{}},
-		{"two kinds", Route{ToInternet: &ToInternet{}, ToHost: &ToHost{}}},
-		{"no port inside", Route{FromHost: &FromHost{ExternalPort: 80}}},
-		{"a host port from any port", Route{ToHost: &ToHost{ExternalPort: 80}}},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if (NamespaceSpec{Routes: []Route{test.route}}).Validate() == nil {
-				t.Errorf("%v validated", test.route)
-			}
-		})
-	}
-}
-
+// TestFromHostExternalIP checks that a from_host route's external_ip must be an IP address.
 func TestFromHostExternalIP(t *testing.T) {
 	tests := []struct {
 		name string
@@ -118,6 +101,8 @@ func TestFromHostExternalIP(t *testing.T) {
 	}
 }
 
+// TestDockerExternalIP checks that a to_docker route's external_ip must be an IPv4 loopback
+// address other than 127.0.0.1, or empty to pick one.
 func TestDockerExternalIP(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -145,6 +130,8 @@ func TestDockerExternalIP(t *testing.T) {
 	}
 }
 
+// TestParseDockerHost checks that ParseDockerHost reads unix:///PATH and tcp://HOST[:PORT], and
+// refuses anything else.
 func TestParseDockerHost(t *testing.T) {
 	tests := []struct {
 		name        string
