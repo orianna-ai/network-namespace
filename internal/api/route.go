@@ -29,17 +29,17 @@ type Route struct {
 	ToDocker *ToDocker `json:"to_docker,omitempty"`
 }
 
-// DefaultExternalIP is the host address a from_host route listens on if it names none: only the
-// host, and other namespaces through their gateways, reach it.
-const DefaultExternalIP = "127.0.0.1"
+// DefaultFromHostExternalIP is the host address a from_host route listens on if it names none:
+// only the host, and other namespaces through their gateways, reach it.
+const DefaultFromHostExternalIP = "127.0.0.1"
 
 // Localhost is 127.0.0.1, the address of the host's localhost and of the namespace's own.
-var Localhost = netip.MustParseAddr(DefaultExternalIP)
+var Localhost = netip.MustParseAddr("127.0.0.1")
 
 // FromHost listens on a host port and carries each connection to a port inside.
 type FromHost struct {
-	// ExternalIP is the host address it listens on, DefaultExternalIP if empty. 0.0.0.0 or ::
-	// listens on every address, which the network can reach.
+	// ExternalIP is the host address it listens on, DefaultFromHostExternalIP if empty. 0.0.0.0
+	// or :: listens on every address, which the network can reach.
 	ExternalIP string `json:"external_ip,omitempty"`
 
 	// ExternalPort is the host port it listens on. If 0, it takes a free port, which status shows.
@@ -382,20 +382,20 @@ func (r Route) Clashes(other Route) bool {
 		return false
 	}
 
-	ipA, ipB := r.FromHost.hostIP(), other.FromHost.hostIP()
+	ipA, ipB := r.FromHost.HostAddress().Addr(), other.FromHost.HostAddress().Addr()
 
 	return ipA == ipB || ipA.IsUnspecified() || ipB.IsUnspecified()
 }
 
-// hostIP is the host address the route listens on, with an IPv4-mapped IPv6 address as the IPv4
-// address it is, or the zero address if ExternalIP isn't one.
-func (f FromHost) hostIP() netip.Addr {
-	ip, err := netip.ParseAddr(cmp.Or(f.ExternalIP, DefaultExternalIP))
+// HostAddress is the host address and port the route listens on, with an IPv4-mapped IPv6 address
+// as the IPv4 address it is. Its address is the zero address if ExternalIP isn't one.
+func (f FromHost) HostAddress() netip.AddrPort {
+	ip, err := netip.ParseAddr(cmp.Or(f.ExternalIP, DefaultFromHostExternalIP))
 	if err != nil {
-		return netip.Addr{}
+		return netip.AddrPort{}
 	}
 
-	return ip.Unmap()
+	return netip.AddrPortFrom(ip.Unmap(), f.ExternalPort)
 }
 
 // ParseRoute parses a route as String writes it and route add takes it: its kind, as from-host,
