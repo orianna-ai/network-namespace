@@ -361,11 +361,11 @@ func forwardSignals(conn *net.UnixConn, process *netns.Process, exited <-chan st
 func startFailure(err error) int {
 	switch {
 	case errors.Is(err, syscall.ENOENT):
-		return 127
+		return api.ExitNotFound
 	case errors.Is(err, syscall.EACCES), errors.Is(err, syscall.ENOEXEC),
 		errors.Is(err, syscall.EISDIR):
-		return 126
+		return api.ExitCannotRun
 	default:
-		return 125
+		return api.ExitFailure
 	}
 }
