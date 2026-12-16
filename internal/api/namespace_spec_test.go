@@ -9,7 +9,7 @@ import (
 func TestSubnet(t *testing.T) {
 	valid := []string{"10.0.0.0/8", "172.31.255.248/29", "192.168.127.0/24", "100.64.0.0/10"}
 	for _, subnet := range valid {
-		if err := (Config{Subnet: subnet}).Validate(); err != nil {
+		if err := (NamespaceSpec{Subnet: subnet}).Validate(); err != nil {
 			t.Errorf("subnet %s: %v", subnet, err)
 		}
 	}
@@ -19,7 +19,7 @@ func TestSubnet(t *testing.T) {
 		"nonsense",
 	}
 	for _, subnet := range invalid {
-		err := (Config{Subnet: subnet}).Validate()
+		err := (NamespaceSpec{Subnet: subnet}).Validate()
 		if err == nil || !strings.Contains(err.Error(), "private IPv4 subnet") {
 			t.Errorf("subnet %s: %v, want it refused", subnet, err)
 		}
@@ -28,26 +28,26 @@ func TestSubnet(t *testing.T) {
 
 func TestMTU(t *testing.T) {
 	for mtu, valid := range map[int]bool{68: true, 65520: true, 67: false, 65521: false} {
-		if err := (Config{MTU: mtu}).Validate(); (err == nil) != valid {
+		if err := (NamespaceSpec{MTU: mtu}).Validate(); (err == nil) != valid {
 			t.Errorf("mtu %d: %v, want valid %v", mtu, err, valid)
 		}
 	}
 }
 
 func TestOneRouteToDocker(t *testing.T) {
-	config := Config{
+	spec := NamespaceSpec{
 		Routes: []Route{
 			route(t, "to-docker --external-ip 127.0.0.2"),
 			route(t, "to-docker --external-ip 127.0.0.3"),
 		},
 	}
-	if config.Validate() == nil {
+	if spec.Validate() == nil {
 		t.Error("two routes to Docker validated")
 	}
 }
 
 func TestDockerDefaults(t *testing.T) {
-	docker := Config{
+	docker := NamespaceSpec{
 		Routes: []Route{route(t, "to-docker --external-ip 127.0.0.2")},
 	}.WithDefaults().
 		Docker()
@@ -59,7 +59,7 @@ func TestDockerDefaults(t *testing.T) {
 }
 
 func TestValidateNamesTheRoute(t *testing.T) {
-	err := (Config{Routes: []Route{{}}}).Validate()
+	err := (NamespaceSpec{Routes: []Route{{}}}).Validate()
 	if err == nil || !strings.Contains(err.Error(), "route 0, an empty route:") {
 		t.Errorf("an empty route: %v, want it named", err)
 	}
@@ -68,11 +68,11 @@ func TestValidateNamesTheRoute(t *testing.T) {
 func TestWithoutDuplicates(t *testing.T) {
 	in := route(t, "from-host --external-port 32001 --internal-port 3000")
 	internet := route(t, "to-internet")
-	config := Config{
+	spec := NamespaceSpec{
 		Routes: []Route{in, internet, in, route(t, "to-host --internal-port 5432"), internet},
 	}
 
-	got := routeStrings(config.WithoutDuplicates().Routes)
+	got := routeStrings(spec.WithoutDuplicates().Routes)
 
 	want := []string{
 		"from-host --external-port 32001 --internal-port 3000",
@@ -126,15 +126,15 @@ func TestAddRoute(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		config := Config{
+		spec := NamespaceSpec{
 			Routes: []Route{
 				route(t, "from-host --external-port 32001 --internal-port 3000"),
 				route(t, "to-docker --external-ip 127.0.0.2"),
 			},
 		}
-		config.AddRoute(route(t, test.add))
+		spec.AddRoute(route(t, test.add))
 
-		if got := routeStrings(config.Routes); !slices.Equal(got, test.want) {
+		if got := routeStrings(spec.Routes); !slices.Equal(got, test.want) {
 			t.Errorf("adding %s (%s): routes = %q, want %q", test.add, test.name, got, test.want)
 		}
 	}

@@ -1,4 +1,4 @@
-// Package api is the network namespace resource: what a namespace should be, its config, and what
+// Package api is the network namespace resource: what a namespace should be, its spec, and what
 // it is, its status.
 package api
 
@@ -14,12 +14,11 @@ type Namespace struct {
 	// Name names the namespace on this host.
 	Name string `json:"name"`
 
-	// Config is what the namespace should be, and its fields are the namespace's in JSON. route and
-	// configure change a running namespace's routes; the rest is fixed when it's created.
-	Config
+	// NamespaceSpec is what the namespace should be. Its fields are the namespace's in JSON.
+	NamespaceSpec
 
-	// Status is what the namespace is, while it runs. Configuring a namespace ignores it.
-	Status *Status `json:"status,omitempty"`
+	// Status is what the namespace is, while it runs. A spec read from JSON ignores it.
+	Status *NamespaceStatus `json:"status,omitempty"`
 }
 
 // ValidateName reports whether `name` can name a namespace: any string that isn't empty and has

@@ -438,8 +438,8 @@ func TestExecStartFailure(t *testing.T) {
 	}
 }
 
-// TestLargeConfig checks that a config too big for a command line still creates a namespace.
-func TestLargeConfig(t *testing.T) {
+// TestLargeSpec checks that a spec too big for a command line still creates a namespace.
+func TestLargeSpec(t *testing.T) {
 	c := newCLI(t)
 
 	var routes []string
@@ -449,8 +449,8 @@ func TestLargeConfig(t *testing.T) {
 
 	file := filepath.Join(t.TempDir(), "large.json")
 
-	config := `{"routes": [` + strings.Join(routes, ",") + `]}`
-	if err := os.WriteFile(file, []byte(config), 0o644); err != nil {
+	spec := `{"routes": [` + strings.Join(routes, ",") + `]}`
+	if err := os.WriteFile(file, []byte(spec), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -462,13 +462,13 @@ func TestLargeConfig(t *testing.T) {
 
 	out, _ := c.run("get", "large")
 	if n := strings.Count(out, "to_host"); n != 8000 {
-		t.Errorf("get large has %d routes to the host, want 4000 in config and status", n)
+		t.Errorf("get large has %d routes to the host, want 4000 in spec and status", n)
 	}
 }
 
-// TestAPIRefusesBadConfigs checks that the API refuses a config it can't read without changing the
+// TestAPIRefusesBadSpecs checks that the API refuses a spec it can't read without changing the
 // namespace, and answers every error in JSON.
-func TestAPIRefusesBadConfigs(t *testing.T) {
+func TestAPIRefusesBadSpecs(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("api", "to-internet")
 
@@ -536,7 +536,7 @@ func TestAPIRefusesBadConfigs(t *testing.T) {
 	}
 
 	if out, _ := c.run("get", "api"); !strings.Contains(out, "to_internet") {
-		t.Errorf("a refused config changed the routes: %s", out)
+		t.Errorf("a refused spec changed the routes: %s", out)
 	}
 }
 
@@ -860,14 +860,14 @@ func TestStartFailure(t *testing.T) {
 
 	port := l.Addr().(*net.TCPAddr).Port
 
-	config := fmt.Sprintf(
+	spec := fmt.Sprintf(
 		`{"routes": [{"from_host": {"external_ip": "127.0.0.1", "external_port": %d, `+
 			`"internal_port": 3000}}]}`,
 		port,
 	)
 
 	command := c.command("configure", "taken", "-f", "-")
-	command.Stdin = strings.NewReader(config)
+	command.Stdin = strings.NewReader(spec)
 
 	var stderrBuilder strings.Builder
 

@@ -60,17 +60,17 @@ func (c *Client) Get() (api.Namespace, error) {
 	return namespace, c.call(http.MethodGet, "/v1/namespace", nil, &namespace)
 }
 
-// Update replaces the namespace's routes with `config`'s, and returns the namespace as it is then.
-func (c *Client) Update(config api.Config) (api.Namespace, error) {
+// Update replaces the namespace's routes with `spec`'s, and returns the namespace as it is then.
+func (c *Client) Update(spec api.NamespaceSpec) (api.Namespace, error) {
 	var namespace api.Namespace
-	return namespace, c.call(http.MethodPut, "/v1/namespace", config, &namespace)
+	return namespace, c.call(http.MethodPut, "/v1/namespace", spec, &namespace)
 }
 
-// Add adds `config`'s routes to the namespace's, as [api.Config.AddRoute] does, and returns the
-// namespace as it is then.
-func (c *Client) Add(config api.Config) (api.Namespace, error) {
+// Add adds `spec`'s routes to the namespace's, as [api.NamespaceSpec.AddRoute] does, and returns
+// the namespace as it is then.
+func (c *Client) Add(spec api.NamespaceSpec) (api.Namespace, error) {
 	var namespace api.Namespace
-	return namespace, c.call(http.MethodPatch, "/v1/namespace", config, &namespace)
+	return namespace, c.call(http.MethodPatch, "/v1/namespace", spec, &namespace)
 }
 
 // RemoveRoutes removes the routes that match `filter`, as [api.Route.Matches] has it, and returns
