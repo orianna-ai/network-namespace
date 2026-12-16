@@ -111,7 +111,7 @@ func (h *helper) reap() {
 
 // signal sends `sig` to the process group of `pid`, a command the helper ran, unless the command
 // has exited and its pid may have been reused.
-func (h *helper) signal(pid int, sig syscall.Signal) error {
+func (h *helper) signal(pid int, sig unix.Signal) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 

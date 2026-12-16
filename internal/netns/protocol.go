@@ -1,6 +1,6 @@
 package netns
 
-import "syscall"
+import "golang.org/x/sys/unix"
 
 // The daemon and the helper talk over a SOCK_SEQPACKET socket pair: each request and each
 // response is one JSON message, which can carry file descriptors.
@@ -42,7 +42,7 @@ type response struct {
 	Error string `json:"error,omitempty"`
 
 	// Errno is the errno behind Error, if there is one.
-	Errno syscall.Errno `json:"errno,omitempty"`
+	Errno unix.Errno `json:"errno,omitempty"`
 
 	// Listeners are the listening sockets inside.
 	Listeners []listener `json:"listeners,omitempty"`

@@ -11,7 +11,6 @@ import (
 	"os/signal"
 	"runtime"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -182,7 +181,7 @@ func (h *helper) run() int {
 
 			h.end()
 
-			return api.SignalExit(sig.(syscall.Signal))
+			return api.SignalExit(sig.(unix.Signal))
 		}
 	}
 }
@@ -276,7 +275,7 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 		return nil, response{PID: result.pid}, result.err
 
 	case opSignal:
-		return nil, response{}, h.signal(r.PID, syscall.Signal(r.Signal))
+		return nil, response{}, h.signal(r.PID, unix.Signal(r.Signal))
 
 	case opSocket:
 		file, err := openSocket(r.IPv6)
