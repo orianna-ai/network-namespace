@@ -25,8 +25,8 @@ func ExecSocket(root, name string) string {
 // LogFile is the daemon's log, which each start of the namespace appends to.
 func LogFile(root, name string) string { return filepath.Join(NamespaceDir(root, name), "log") }
 
-// LockFile is the file create and replace lock while they check for the namespace and start
-// it, delete while it removes the namespace's folder, and list while it removes stale sockets.
+// LockFile is the file create locks while it checks for the namespace and starts it, delete while
+// it removes the namespace's folder, and list while it removes stale sockets.
 func LockFile(root, name string) string {
 	return filepath.Join(NamespaceDir(root, name), "lock")
 }

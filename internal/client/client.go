@@ -62,12 +62,6 @@ func (c *Client) Get(ctx context.Context) (api.Namespace, error) {
 	return namespace, c.call(ctx, http.MethodGet, "/v1/namespace", nil, &namespace)
 }
 
-// Replace replaces the namespace's routes with `spec`'s, and returns the namespace as it is then.
-func (c *Client) Replace(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {
-	var namespace api.Namespace
-	return namespace, c.call(ctx, http.MethodPut, "/v1/namespace", spec, &namespace)
-}
-
 // AddRoutes adds `spec`'s routes to the namespace's, each in place of the route of its name, as
 // [api.NamespaceSpec.AddRoute] does, and returns the namespace as it is then.
 func (c *Client) AddRoutes(ctx context.Context, spec api.NamespaceSpec) (api.Namespace, error) {

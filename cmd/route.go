@@ -5,6 +5,8 @@ package cmd
 import (
 	"cmp"
 	"errors"
+	"fmt"
+	"net/netip"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -59,14 +61,14 @@ var (
 	// routeRemove is route's --remove: the names of the routes to remove.
 	routeRemove []string
 
-	// routeFile is route's -f: a file of the namespace as JSON, or - for stdin.
-	routeFile string
+	// routeAllowed is route's --allowed-cidr: the ranges a route to the internet reaches, though
+	// they're blocked.
+	routeAllowed []string
 )
 
 // routeCmd is the route command.
 var routeCmd = &cobra.Command{
-	Use: "route NAMESPACE (KIND [--name ROUTE] [--FIELD VALUE]... | --remove ROUTE... | " +
-		"-f FILE)",
+	Use:   "route NAMESPACE (KIND [--name ROUTE] [--FIELD VALUE]... | --remove ROUTE...)",
 	Short: "Add, replace or remove a running network namespace's named routes",
 	Long: `Change the routes of the running namespace NAMESPACE, then print the namespace as JSON.
 Commands running in it keep running. Each route has a name, unique in its namespace.
@@ -80,12 +82,8 @@ Commands running in it keep running. Each route has a name, unique in its namesp
   route NAMESPACE --remove ROUTE [--remove ROUTE]...
       Remove the routes named ROUTE. A name the namespace has no route of is an error, and
       removes nothing.
-  route NAMESPACE -f FILE
-      Add each route in FILE, a namespace as JSON in the form get prints, or - for stdin, in
-      place of the route of its name. To make the namespace exactly what a file says, removing
-      the routes it doesn't have, use replace.
 
-route doesn't create a namespace: create and replace do. A ROUTE name is up to 63 letters,
+route doesn't create a namespace: create does. A ROUTE name is up to 63 letters,
 digits, '.', '_' and '-', starting with a letter or digit.
 
 Kinds and their fields:
@@ -93,12 +91,13 @@ Kinds and their fields:
       Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
       every address), and carry each connection to --internal-port inside. Without
       --external-port, it takes a free port, which get shows.
-  to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--blocked-domain NAME]...
+  to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--allowed-cidr CIDR]...
+              [--blocked-domain NAME]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
       resolvers, but not the host's own addresses, nor the ranges that aren't on the internet
       (private, link-local, special-purpose), nor the --blocked-cidr ranges, which add to those.
-      In JSON, blocked_cidrs is the whole list: [] blocks none, and leaving it out blocks the
-      ranges that aren't on the internet.
+      --allowed-cidr reaches a range all the same, even one inside a blocked range, such as a
+      cluster's services on 10.0.0.0/8. get shows the ranges blocked, as blocked_cidrs.
       DNS queries over UDP for a --blocked-domain, or a name under it, get NXDOMAIN; a command
       that uses an IP, its own resolver, DNS over TCP or HTTPS gets past that, so pair it with
       --blocked-cidr where that matters.
@@ -140,8 +139,8 @@ restarts of the containers and of the daemon.`,
   network-namespace route web to-host --internal-port 5432 --external-port 15432
   network-namespace route web to-docker
   network-namespace route web to-internet --name api-only --external-port 443
-  network-namespace route web --remove from-host-3000
-  network-namespace route web -f routes.json`,
+  network-namespace route web to-internet --allowed-cidr 10.0.0.0/8   # in-cluster services
+  network-namespace route web --remove from-host-3000`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name := args[0]
@@ -155,8 +154,6 @@ restarts of the containers and of the daemon.`,
 		)
 
 		switch {
-		case routeFile != "":
-			namespace, err = routeFromFile(cmd, args)
 		case len(routeRemove) > 0:
 			namespace, err = removeRoutes(cmd, args)
 		default:
@@ -186,15 +183,15 @@ func init() {
 	flags.StringVar(&routeName, "name", "",
 		"the `ROUTE` name of the route to add (default its kind and port, as from-host-3000)")
 	flags.StringArrayVar(&routeRemove, "remove", nil, "remove the route named `ROUTE`")
-	flags.StringVarP(&routeFile, "filename", "f", "",
-		"a namespace as JSON in `FILE`, or - for stdin")
+	flags.StringArrayVar(&routeAllowed, "allowed-cidr", nil,
+		"reach this range, a `CIDR` or an IP, though it's blocked, e.g. a cluster's pod range")
 }
 
 // addRoute adds the route KIND [--FIELD VALUE]... to the namespace, as --name or the name its kind
 // and port give it.
 func addRoute(cmd *cobra.Command, args []string) (api.Namespace, error) {
 	if len(args) != 2 {
-		return api.Namespace{}, errors.New("give a KIND, --remove ROUTE or -f FILE")
+		return api.Namespace{}, errors.New("give a KIND or --remove ROUTE")
 	}
 
 	route, err := parseRoute(cmd, args[1])
@@ -202,8 +199,13 @@ func addRoute(cmd *cobra.Command, args []string) (api.Namespace, error) {
 		return api.Namespace{}, err
 	}
 
+	allowed, err := allowedCIDRs(route)
+	if err != nil {
+		return api.Namespace{}, err
+	}
+
 	name := cmp.Or(routeName, route.DefaultName())
-	spec := api.NamespaceSpec{Routes: map[string]api.Route{name: route.AlsoBlockingDefaults()}}
+	spec := api.NamespaceSpec{Routes: map[string]api.Route{name: route.BlockingDefaults(allowed)}}
 
 	return client.New(rootDir, args[0]).
 		AddRoutes(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
@@ -211,27 +213,31 @@ func addRoute(cmd *cobra.Command, args []string) (api.Namespace, error) {
 
 // removeRoutes removes the routes --remove names from the namespace.
 func removeRoutes(cmd *cobra.Command, args []string) (api.Namespace, error) {
-	if len(args) != 1 || routeName != "" || len(changedFields(cmd)) > 0 {
+	if len(args) != 1 || routeName != "" || len(routeAllowed) > 0 || len(changedFields(cmd)) > 0 {
 		return api.Namespace{}, errors.New("give --remove ROUTE alone, without a KIND or fields")
 	}
 
 	return client.New(rootDir, args[0]).RemoveRoutes(cmd.Context(), routeRemove)
 }
 
-// routeFromFile adds -f's routes to the namespace.
-func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
-	if len(args) != 1 || len(routeRemove) > 0 || routeName != "" || len(changedFields(cmd)) > 0 {
-		return api.Namespace{}, errors.New("give -f FILE alone, without a KIND, --name or --remove")
+// allowedCIDRs are the ranges --allowed-cidr gives, which only a route to the internet takes.
+func allowedCIDRs(route api.Route) ([]netip.Prefix, error) {
+	if len(routeAllowed) > 0 && route.ToInternet == nil {
+		return nil, errors.New("only to-internet takes --allowed-cidr")
 	}
 
-	spec, err := readSpec(routeFile, args[0], cmd.InOrStdin())
-	if err != nil {
-		return api.Namespace{}, err
+	allowed := make([]netip.Prefix, 0, len(routeAllowed))
+
+	for _, cidr := range routeAllowed {
+		prefix, err := api.ParseCIDR(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("--allowed-cidr %q isn't a CIDR or an IP", cidr)
+		}
+
+		allowed = append(allowed, prefix)
 	}
 
-	spec = spec.WithDockerHost(os.Getenv("DOCKER_HOST"))
-
-	return client.New(rootDir, args[0]).AddRoutes(cmd.Context(), spec)
+	return allowed, nil
 }
 
 // parseRoute is the route of the kind `kind` that the field flags given on the command line

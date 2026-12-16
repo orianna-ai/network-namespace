@@ -80,7 +80,7 @@ func TestHandlerRefuses(t *testing.T) {
 			method:     http.MethodPost,
 			path:       "/v1/namespace",
 			wantStatus: http.StatusMethodNotAllowed,
-			wantAllow:  "GET, PUT, PATCH, DELETE",
+			wantAllow:  "GET, PATCH, DELETE",
 		},
 		{
 			name:       "the wrong method for the routes",

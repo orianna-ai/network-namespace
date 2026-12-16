@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -56,35 +56,6 @@ func TestConcurrentCreate(t *testing.T) {
 	}
 }
 
-// TestLargeSpec checks that a spec too big for a command line still creates a namespace.
-func TestLargeSpec(t *testing.T) {
-	c := newCLI(t)
-
-	routes := make([]string, 0, 4000)
-	for port := 1; port <= 4000; port++ {
-		routes = append(routes, fmt.Sprintf(`"db-%[1]d": {"to_host": {"internal_port": %[1]d}}`,
-			port))
-	}
-
-	file := filepath.Join(t.TempDir(), "large.json")
-
-	spec := `{"routes": {` + strings.Join(routes, ",") + `}}`
-	if err := os.WriteFile(file, []byte(spec), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, code := c.run("create", "large", "-f", file); code != 0 {
-		t.Fatalf("create -f exited %d", code)
-	}
-
-	t.Cleanup(func() { _ = c.command("delete", "large").Run() })
-
-	out, _ := c.run("get", "large")
-	if n := strings.Count(out, "to_host"); n != 4000 {
-		t.Errorf("get large has %d routes to the host, want 4000", n)
-	}
-}
-
 // TestAPIRefusesBadSpecs checks that the API refuses a spec it can't read without changing the
 // namespace, and answers every error in JSON.
 func TestAPIRefusesBadSpecs(t *testing.T) {
@@ -103,21 +74,22 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 		method, path, body string
 		status             int
 	}{
-		{"an unknown field", "PUT", "/v1/namespace", `{"routes": {}, "bogus": 1}`, 400},
-		{"null", "PUT", "/v1/namespace", `null`, 400},
-		{"two objects", "PUT", "/v1/namespace", `{"routes": {}} {}`, 400},
-		{"nothing", "PUT", "/v1/namespace", ``, 400},
-		{"an empty route", "PUT", "/v1/namespace", `{"routes": {"r": {}}}`, 422},
+		{"an unknown field", "PATCH", "/v1/namespace", `{"routes": {}, "bogus": 1}`, 400},
+		{"null", "PATCH", "/v1/namespace", `null`, 400},
+		{"two objects", "PATCH", "/v1/namespace", `{"routes": {}} {}`, 400},
+		{"nothing", "PATCH", "/v1/namespace", ``, 400},
+		{"an empty route", "PATCH", "/v1/namespace", `{"routes": {"r": {}}}`, 422},
 		{
-			"a route name that isn't one", "PUT", "/v1/namespace",
+			"a route name that isn't one", "PATCH", "/v1/namespace",
 			`{"routes": {"a b": {"to_host": {}}}}`, 422,
 		},
 		{
-			"over the size limit", "PUT", "/v1/namespace",
+			"over the size limit", "PATCH", "/v1/namespace",
 			`{"routes": {}}` + strings.Repeat(" ", 17<<20), 413,
 		},
 		{"the wrong method", "POST", "/v1/namespace", ``, 405},
-		{"an unknown path in the namespace", "PUT", "/v1/namespace/spec", `{"routes": {}}`, 404},
+		{"a replace, which the API doesn't take", "PUT", "/v1/namespace", `{"routes": {}}`, 405},
+		{"an unknown path in the namespace", "PATCH", "/v1/namespace/spec", `{"routes": {}}`, 404},
 		{"a removal of no names", "DELETE", "/v1/namespace/routes", `{"names": []}`, 422},
 		{
 			"a removal of a name no route has",
@@ -199,7 +171,7 @@ func TestLongHome(t *testing.T) {
 	}
 }
 
-// TestErrorMessages checks that each error line is prefixed, and a failed create -f says why.
+// TestErrorMessages checks that each error line is prefixed.
 func TestErrorMessages(t *testing.T) {
 	c := newCLI(t)
 
@@ -209,19 +181,13 @@ func TestErrorMessages(t *testing.T) {
 			t.Errorf("delete a b: %q lacks the prefix", line)
 		}
 	}
-
-	command := c.command("create", "empty", "-f", "-")
-	command.Stdin = bytes.NewReader(nil)
-
-	out, _ := command.CombinedOutput()
-	if !strings.Contains(string(out), "stdin is empty") {
-		t.Errorf("create -f with nothing on stdin: %q", out)
-	}
 }
 
-// TestStartFailure checks that a namespace that fails to start says why, in one line.
-func TestStartFailure(t *testing.T) {
+// TestRouteOnPortInUse checks that a route from the host on a port something else on the host
+// listens on says why it failed, in one line.
+func TestRouteOnPortInUse(t *testing.T) {
 	c := newCLI(t)
+	c.namespace("taken")
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -231,23 +197,10 @@ func TestStartFailure(t *testing.T) {
 
 	port := l.Addr().(*net.TCPAddr).Port
 
-	spec := fmt.Sprintf(
-		`{"routes": {"web": {"from_host": {"external_ip": "127.0.0.1", "external_port": %d, `+
-			`"internal_port": 3000}}}}`,
-		port,
-	)
-
-	command := c.command("create", "taken", "-f", "-")
-	command.Stdin = strings.NewReader(spec)
-
-	var stderrBuilder strings.Builder
-
-	command.Stderr = &stderrBuilder
-	_ = command.Run()
-
-	stderr, code := stderrBuilder.String(), command.ProcessState.ExitCode()
-	if code != 125 || !strings.HasPrefix(stderr, "network-namespace: taken failed to start: ") ||
+	_, stderr, code := c.runWithStderr("route", "taken", "from-host", "--internal-port", "3000",
+		"--external-port", strconv.Itoa(port))
+	if code != 125 || !strings.HasPrefix(stderr, "network-namespace: ") ||
 		!strings.Contains(stderr, "address already in use") || strings.Count(stderr, "\n") != 1 {
-		t.Errorf("create on a port in use exited %d: %q", code, stderr)
+		t.Errorf("route on a port in use exited %d: %q", code, stderr)
 	}
 }

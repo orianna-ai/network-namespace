@@ -168,7 +168,7 @@ func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	d.outbound = tcpproxy.NewOutbound(ns)
 
 	d.spec = api.NamespaceSpec{Subnet: spec.Subnet, MTU: spec.MTU}
-	if err := d.Replace(spec); err != nil {
+	if err := d.replace(spec); err != nil {
 		d.Close()
 		return nil, err
 	}
@@ -202,9 +202,9 @@ func (d *Daemon) Get() api.Namespace {
 	}
 }
 
-// Replace changes the namespace's routes to `spec`'s. `spec`'s other fields must be empty or what
+// replace changes the namespace's routes to `spec`'s. `spec`'s other fields must be empty or what
 // they are. If the change fails partway, the namespace goes back to its spec as it was.
-func (d *Daemon) Replace(spec api.NamespaceSpec) error {
+func (d *Daemon) replace(spec api.NamespaceSpec) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 

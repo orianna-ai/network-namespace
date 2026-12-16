@@ -19,21 +19,6 @@ import (
 // These tests run the real binary, so they need what it needs from the kernel: unprivileged user
 // and network namespaces and an openable /dev/net/tun. They skip where those aren't available.
 
-// createFrom creates the namespace `name` from `spec`, the namespace as JSON, and deletes it when
-// the test ends.
-func createFrom(t *testing.T, c cli, name, spec string) {
-	t.Helper()
-
-	create := c.command("create", name, "-f", "-")
-	create.Stdin = strings.NewReader(spec)
-
-	if out, err := create.CombinedOutput(); err != nil {
-		t.Fatalf("create %s: %v: %s", name, err, out)
-	}
-
-	t.Cleanup(func() { _ = c.command("delete", name).Run() })
-}
-
 // waitListening waits until the namespace `name` shows each of `ports` in listening_ports.
 func waitListening(t *testing.T, c cli, name string, ports ...int) {
 	t.Helper()
