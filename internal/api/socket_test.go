@@ -5,6 +5,8 @@ import (
 	"testing"
 )
 
+// Socket paths are too long only when the directory makes them so, as every name hashes to the same
+// length.
 func TestCheckSocketPaths(t *testing.T) {
 	if err := CheckSocketPaths("/home/user/.network-namespace", "web"); err != nil {
 		t.Error(err)

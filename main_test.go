@@ -66,14 +66,7 @@ func newCLI(t *testing.T) cli {
 		t.Fatal(buildErr)
 	}
 
-	// Not t.TempDir, whose path has the test's name in it: socket paths must stay short.
-	home, err := os.MkdirTemp("", "nn")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
-
+	home := shortTempDir(t)
 	c := cli{t: t, bin: binary, home: home, env: append(os.Environ(), "HOME="+home)}
 
 	probe := c.command("configure", "probe")
@@ -89,6 +82,22 @@ func newCLI(t *testing.T) cli {
 // dir is where the binary keeps namespaces.
 func (c cli) dir() string {
 	return filepath.Join(c.home, ".network-namespace")
+}
+
+// shortTempDir makes a directory with a short path, removed when the test ends. It's not
+// t.TempDir, whose path has the test's name in it, because a namespace's socket paths must fit in
+// 107 bytes.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("", "nn")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	return dir
 }
 
 func (c cli) command(args ...string) *exec.Cmd {
