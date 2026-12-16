@@ -66,7 +66,8 @@ Internal ports are inside the namespace, external ports on the host. A new `to-i
 blocks the ranges that aren't on the internet: private (RFC 1918), link-local, such as the
 cloud's metadata server, and the other special-purpose ranges, which `get` lists in its
 `blocked_cidrs`. `--blocked-cidr` blocks more, such as a GKE cluster's service range, where the
-Kubernetes API answers, and `--remove` unblocks one. Blocks apply to commands `exec` runs; Docker
+Kubernetes API answers, and `--remove` unblocks one. In a file, `blocked_cidrs` is the whole
+list: `[]` blocks none. Blocks apply to commands `exec` runs; Docker
 containers' traffic doesn't pass through the namespace.
 
 ```sh
