@@ -248,7 +248,12 @@ func readSpec(path, name string) (api.NamespaceSpec, error) {
 	}
 
 	if namespace.Name != "" && namespace.Name != name {
-		return api.NamespaceSpec{}, fmt.Errorf("%s describes %s, not %s", path, namespace.Name, name)
+		return api.NamespaceSpec{}, fmt.Errorf(
+			"%s describes %s, not %s",
+			path,
+			namespace.Name,
+			name,
+		)
 	}
 
 	return namespace.WithoutDuplicates(), nil
