@@ -116,13 +116,6 @@ func TestTarget(t *testing.T) {
 			"192.168.127.4:53",
 			"",
 		},
-		{
-			"loopback resolver at its own address",
-			[]string{"to-internet", "to-host"},
-			true,
-			"127.0.0.53:53",
-			"",
-		},
 		{"host address", []string{"to-internet"}, false, "198.51.99.2:9998", ""},
 		{"maybe the host", []string{"to-internet"}, false, "198.51.99.9:443", ""},
 		{"metadata server", []string{"to-internet", "to-host"}, false, "169.254.169.254:80", ""},

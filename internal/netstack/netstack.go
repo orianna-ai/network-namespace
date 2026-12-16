@@ -42,8 +42,8 @@ const (
 	udpLifetime = 10 * time.Minute
 )
 
-// Config describes the namespace side of the link.
-type Config struct {
+// Options describe the namespace side of the link.
+type Options struct {
 	// Gateway is the address the namespace routes through, with its subnet.
 	Gateway netip.Prefix
 
@@ -65,7 +65,7 @@ type Config struct {
 // Stack carries a namespace's outbound connections.
 type Stack struct {
 	// config is how the stack was started.
-	config Config
+	options Options
 
 	// tap is the TAP device the stack serves, which goes away when it's closed.
 	tap *os.File
@@ -74,61 +74,68 @@ type Stack struct {
 	stack *stack.Stack
 }
 
+// linkAddress is the MAC address of the stack's end of the TAP device, a locally administered one.
+const linkAddress = tcpip.LinkAddress("\x02\x00\x00\x00\x00\x01")
+
 // Start serves the TAP device tap, whose other end is in the namespace. The device goes away when
 // tap is closed, so the stack keeps it. The stack accepts packets for every destination, and
 // answers from it, so it terminates every connection the namespace opens.
-func Start(tap *os.File, config Config) (*Stack, error) {
+func Start(tap *os.File, options Options) (*Stack, error) {
 	endpoint, err := fdbased.New(&fdbased.Options{
 		FDs:            []int{int(tap.Fd())},
-		MTU:            config.MTU,
+		MTU:            options.MTU,
 		EthernetHeader: true,
-		Address:        tcpip.LinkAddress("\x02\x00\x00\x00\x00\x01"),
+		Address:        linkAddress,
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	s := &Stack{
-		config: config,
-		tap:    tap,
+		options: options,
+		tap:     tap,
 		stack: stack.New(stack.Options{
 			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, arp.NewProtocol},
 			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
 		}),
 	}
 
+	if err := s.configure(endpoint); err != nil {
+		s.stack.Destroy()
+		return nil, err
+	}
+
+	return s, nil
+}
+
+// configure gives the stack its NIC on `endpoint`, with the gateway's addresses, accepting and
+// answering for every destination, and forwards the TCP connections and UDP flows it terminates.
+// The NIC's goroutine reads the TAP device from when it's created until the stack is destroyed,
+// so it's created disabled and enabled once the rest is set.
+func (s *Stack) configure(endpoint stack.LinkEndpoint) error {
 	sack := tcpip.TCPSACKEnabled(true)
 	if err := s.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil {
-		return nil, fmt.Errorf("enable SACK: %s", err)
+		return fmt.Errorf("enable SACK: %s", err)
 	}
 
-	if err := s.stack.CreateNIC(nicID, endpoint); err != nil {
-		return nil, fmt.Errorf("create NIC: %s", err)
+	err := s.stack.CreateNICWithOptions(nicID, endpoint, stack.NICOptions{Disabled: true})
+	if err != nil {
+		return fmt.Errorf("create NIC: %s", err)
 	}
 
-	addresses := append(
-		[]netip.Prefix{config.Gateway},
-		prefixes(config.Addresses, config.Gateway.Bits())...,
-	)
-	for _, address := range addresses {
-		if err := s.stack.AddProtocolAddress(nicID, tcpip.ProtocolAddress{
-			Protocol:          ipv4.ProtocolNumber,
-			AddressWithPrefix: address,
-		}, stack.AddressProperties{}); err != nil {
-			return nil, fmt.Errorf("add address %s: %s", address, err)
-		}
+	if err := s.addAddresses(); err != nil {
+		return err
 	}
 
 	if err := s.stack.SetPromiscuousMode(nicID, true); err != nil {
-		return nil, fmt.Errorf("set promiscuous mode: %s", err)
+		return fmt.Errorf("set promiscuous mode: %s", err)
 	}
 
 	if err := s.stack.SetSpoofing(nicID, true); err != nil {
-		return nil, fmt.Errorf("set spoofing: %s", err)
+		return fmt.Errorf("set spoofing: %s", err)
 	}
 
 	s.stack.SetRouteTable([]tcpip.Route{{Destination: header.IPv4EmptySubnet, NIC: nicID}})
-
 	s.stack.SetTransportProtocolHandler(
 		tcp.ProtocolNumber,
 		tcp.NewForwarder(s.stack, 0, 4096, s.forwardTCP).HandlePacket,
@@ -138,13 +145,35 @@ func Start(tap *os.File, config Config) (*Stack, error) {
 		udp.NewForwarder(s.stack, s.forwardUDP).HandlePacket,
 	)
 
-	return s, nil
+	if err := s.stack.EnableNIC(nicID); err != nil {
+		return fmt.Errorf("enable NIC: %s", err)
+	}
+
+	return nil
 }
 
-// Close stops the stack.
+// addAddresses gives the NIC the gateway's address and the other addresses on its side of the
+// link, all in the gateway's subnet.
+func (s *Stack) addAddresses() error {
+	addresses := append(
+		[]netip.Prefix{s.options.Gateway},
+		prefixes(s.options.Addresses, s.options.Gateway.Bits())...,
+	)
+	for _, address := range addresses {
+		if err := s.stack.AddProtocolAddress(nicID, tcpip.ProtocolAddress{
+			Protocol:          ipv4.ProtocolNumber,
+			AddressWithPrefix: address,
+		}, stack.AddressProperties{}); err != nil {
+			return fmt.Errorf("add address %s: %s", address, err)
+		}
+	}
+
+	return nil
+}
+
+// Close stops the stack and closes the TAP device.
 func (s *Stack) Close() {
-	s.stack.Close()
-	s.stack.Wait()
+	s.stack.Destroy()
 	s.tap.Close()
 }
 
@@ -164,7 +193,7 @@ func prefixes(addresses []netip.Addr, bits int) []netip.Prefix {
 func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 	id := request.ID()
 
-	upstream, err := s.config.Dial("tcp", id.Local)
+	upstream, err := s.options.Dial("tcp", id.Local)
 	if err != nil {
 		slog.Debug("dial", "destination", id.Local, "err", err)
 		request.Complete(true)
@@ -197,7 +226,7 @@ func (s *Stack) forwardTCP(request *tcp.ForwarderRequest) {
 func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 	id := request.ID()
 
-	upstream, err := s.config.Dial("udp", id.Local)
+	upstream, err := s.options.Dial("udp", id.Local)
 	if err != nil {
 		slog.Debug("dial", "destination", id.Local, "err", err)
 		return false
@@ -218,7 +247,7 @@ func (s *Stack) forwardUDP(request *udp.ForwarderRequest) bool {
 
 // carryUDP carries the datagrams of a flow to `destination` between `inside`, the namespace's
 // end, and `upstream`, until it's idle or old. It relays the namespace's datagrams itself, and
-// answers those Config.Answer answers in place of forwarding them.
+// answers those Options.Answer answers in place of forwarding them.
 func (s *Stack) carryUDP(inside, upstream net.Conn, destination netip.AddrPort) {
 	flow := newUDPFlow(inside, upstream, udpIdle)
 
@@ -226,8 +255,8 @@ func (s *Stack) carryUDP(inside, upstream net.Conn, destination netip.AddrPort) 
 	defer expired.Stop()
 
 	var answer func([]byte) []byte
-	if s.config.Answer != nil {
-		answer = func(datagram []byte) []byte { return s.config.Answer(destination, datagram) }
+	if s.options.Answer != nil {
+		answer = func(datagram []byte) []byte { return s.options.Answer(destination, datagram) }
 	}
 
 	go flow.relayDatagrams(inside, upstream, nil)
