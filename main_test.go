@@ -100,7 +100,7 @@ func TestStatusDir(t *testing.T) {
 		t.Errorf("status.dir = %q, want %q", namespace.Status.Dir, want)
 	}
 
-	if _, err := os.Stat(paths.Log(namespace.Status.Dir)); err != nil {
+	if _, err := os.Stat(filepath.Join(namespace.Status.Dir, "log")); err != nil {
 		t.Errorf("no log in status.dir: %v", err)
 	}
 }
@@ -508,7 +508,7 @@ func TestAPIRefusesBadSpecs(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("api", "to-internet")
 
-	socket := paths.APISocket(paths.Dir(c.dir(), "api"))
+	socket := paths.APISocket(c.dir(), "api")
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return unixsocket.Dial(ctx, "unix", socket)
@@ -581,12 +581,11 @@ func TestListBrokenNamespace(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("fine")
 
-	broken := paths.Dir(c.dir(), "broken")
-	if err := os.MkdirAll(broken, 0o700); err != nil {
+	if err := os.MkdirAll(paths.Dir(c.dir(), "broken"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	l, err := unixsocket.Listen("unix", paths.APISocket(broken))
+	l, err := unixsocket.Listen("unix", paths.APISocket(c.dir(), "broken"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +671,7 @@ func TestLogAppends(t *testing.T) {
 	c.run("delete", "logged")
 	c.namespace("logged")
 
-	log, err := os.ReadFile(paths.Log(paths.Dir(c.dir(), "logged")))
+	log, err := os.ReadFile(paths.Log(c.dir(), "logged"))
 	if err != nil {
 		t.Fatal(err)
 	}

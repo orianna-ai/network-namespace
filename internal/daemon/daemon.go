@@ -62,8 +62,9 @@ type Daemon struct {
 	// each proxy, and closes when the route to Docker is removed.
 	outbound *tcpproxy.Outbound
 
-	// dir holds the namespaces' state, and the locks on the addresses their containers publish on.
-	dir string
+	// root is the folder that holds every namespace, and the locks on the addresses their
+	// containers publish on.
+	root string
 
 	// closeOnce makes Close end the namespace once.
 	closeOnce sync.Once
@@ -100,8 +101,8 @@ type Daemon struct {
 	fallback bool
 }
 
-// Start starts the namespace `name` as `spec` describes, with the namespaces' state in `dir`.
-func Start(dir, name string, spec api.NamespaceSpec) (*Daemon, error) {
+// Start starts the namespace `name` in `root` as `spec` describes.
+func Start(root, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	spec = spec.WithDefaults()
 	if err := spec.Validate(); err != nil {
 		return nil, err
@@ -110,7 +111,7 @@ func Start(dir, name string, spec api.NamespaceSpec) (*Daemon, error) {
 	subnet := netip.MustParsePrefix(spec.Subnet).Masked()
 	d := &Daemon{
 		name:    name,
-		dir:     dir,
+		root:    root,
 		gateway: subnet.Addr().Next(),
 		spec:    api.NamespaceSpec{},
 		done:    make(chan struct{}),
@@ -182,7 +183,7 @@ func (d *Daemon) Get() api.Namespace {
 			Address:        d.address.String(),
 			Gateway:        d.gateway.String(),
 			Routes:         routes,
-			Dir:            paths.Dir(d.dir, d.name),
+			Dir:            paths.Dir(d.root, d.name),
 			ListeningPorts: d.listening(),
 		},
 	}
@@ -388,7 +389,7 @@ func (d *Daemon) lockExternalIP(route *api.ToDocker) (*flock.Flock, error) {
 		return nil, nil
 	}
 
-	path := paths.DockerIPLock(d.dir, route.ExternalIP)
+	path := paths.DockerIPLock(d.root, route.ExternalIP)
 	if d.ipLock != nil && d.ipLock.Path() == path {
 		return d.ipLock, nil
 	}

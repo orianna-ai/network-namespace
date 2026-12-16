@@ -11,7 +11,6 @@ import (
 
 	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/daemon"
-	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/server"
 )
 
@@ -78,7 +77,7 @@ func startDaemon(name string) (func(), *daemon.Daemon, error) {
 		return nil, nil, err
 	}
 
-	closeAPI, err := server.Serve(paths.Dir(namespacesDir, name), name, d)
+	closeAPI, err := server.Serve(namespacesDir, name, d)
 	if err != nil {
 		d.Close()
 		return nil, nil, err
