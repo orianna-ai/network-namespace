@@ -26,8 +26,8 @@ var daemonCmd = &cobra.Command{
 		slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 
 		// The spec comes on stdin, as it can be too long for an argument.
-		spec, err := api.DecodeSpec(os.Stdin)
-		if err != nil {
+		var spec api.Spec
+		if err := api.Decode(os.Stdin, &spec); err != nil {
 			return fmt.Errorf("read the spec: %w", err)
 		}
 

@@ -210,7 +210,9 @@ func TestDecode(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		spec, err := DecodeSpec(strings.NewReader(test.json))
+		var spec Spec
+
+		err := Decode(strings.NewReader(test.json), &spec)
 
 		switch {
 		case test.want == "" && err != nil:
@@ -222,14 +224,14 @@ func TestDecode(t *testing.T) {
 		}
 	}
 
-	if _, err := DecodeNamespace(strings.NewReader("")); !errors.Is(err, ErrEmpty) {
+	if err := Decode(strings.NewReader(""), &Namespace{}); !errors.Is(err, ErrEmpty) {
 		t.Errorf("decoding nothing: %v, want ErrEmpty", err)
 	}
 
 	errRead := errors.New("read failed")
 	r := io.MultiReader(strings.NewReader("{}  "), iotest.ErrReader(errRead))
 
-	if _, err := DecodeSpec(r); !errors.Is(err, errRead) {
+	if err := Decode(r, &Spec{}); !errors.Is(err, errRead) {
 		t.Errorf("a read error after the object: %v, want it wrapped", err)
 	}
 }

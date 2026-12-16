@@ -23,38 +23,6 @@ type Route struct {
 	ToDocker *ToDocker `json:"to_docker,omitempty"`
 }
 
-// FromHost listens on a host port and carries each connection to a port inside.
-type FromHost struct {
-	ExternalIP   string `json:"external_ip,omitempty"` // every address if empty
-	ExternalPort uint16 `json:"external_port"`         // a free port if 0, which status shows
-	InternalPort uint16 `json:"internal_port"`
-}
-
-// ToInternet lets commands inside reach public addresses, and the host's DNS resolvers.
-type ToInternet struct {
-	ExternalPort uint16 `json:"external_port,omitempty"` // every port if 0
-}
-
-// ToHost lets commands inside reach the host's localhost: at the gateway address, and at 127.0.0.1
-// on any port nothing inside listens on.
-type ToHost struct {
-	InternalPort uint16 `json:"internal_port,omitempty"` // every port if 0
-	ExternalPort uint16 `json:"external_port,omitempty"` // the same as internal_port if 0
-}
-
-// ToDocker serves a Docker daemon's API inside, at DOCKER_HOST. Containers publish their ports on
-// `external_ip` on the host, and those ports reach localhost inside.
-type ToDocker struct {
-	// InternalPort is where the API listens inside, 2375 if 0.
-	InternalPort uint16 `json:"internal_port,omitempty"`
-
-	// ExternalAddress is the Docker daemon on the host, 127.0.0.1:2375 if empty.
-	ExternalAddress string `json:"external_address,omitempty"`
-
-	// ExternalIP is where containers publish their ports on the host.
-	ExternalIP string `json:"external_ip"`
-}
-
 // The kinds of route, by their field's name.
 const (
 	KindFromHost   = "from_host"
@@ -120,6 +88,49 @@ func (r Route) String() string {
 	default:
 		return "an empty route"
 	}
+}
+
+func (r Route) validate() error {
+	switch {
+	case r.Kind() == "":
+		return fmt.Errorf(
+			"set exactly one of %s, %s, %s and %s",
+			KindFromHost,
+			KindToInternet,
+			KindToHost,
+			KindToDocker,
+		)
+
+	case r.FromHost != nil:
+		return r.FromHost.validate()
+
+	case r.ToHost != nil:
+		return r.ToHost.validate()
+
+	case r.ToDocker != nil:
+		return r.ToDocker.validate()
+
+	default:
+		return nil
+	}
+}
+
+// clash reports whether `a` and `b` can't both be routes: two inbound routes listening on the same
+// host port and address, or two routes to Docker.
+func clash(a, b Route) bool {
+	if a.ToDocker != nil && b.ToDocker != nil {
+		return true
+	}
+
+	if a.FromHost == nil || b.FromHost == nil || a.FromHost.ExternalPort == 0 ||
+		a.FromHost.ExternalPort != b.FromHost.ExternalPort {
+		return false
+	}
+
+	wildcard := func(ip string) bool { return ip == "" || ip == "0.0.0.0" || ip == "::" }
+
+	return a.FromHost.ExternalIP == b.FromHost.ExternalIP || wildcard(a.FromHost.ExternalIP) ||
+		wildcard(b.FromHost.ExternalIP)
 }
 
 func withPorts(name string, externalPort, internalPort uint16) string {

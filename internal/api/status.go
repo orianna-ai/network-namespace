@@ -5,8 +5,10 @@ type Status struct {
 	// Pid is the namespace's pid 1, in the host's pid namespace.
 	Pid int `json:"pid"`
 
-	// Address is the namespace's address, and Gateway the address that reaches the host.
+	// Address is the namespace's address on its link to the gateway.
 	Address string `json:"address"`
+
+	// Gateway is the address commands inside reach the host at.
 	Gateway string `json:"gateway"`
 
 	// Routes are the spec's routes as they are, with the host ports routes into the namespace
