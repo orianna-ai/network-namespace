@@ -9,10 +9,19 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
+
+// IsSame reports whether the file at `path` is still `socket`, as os.Stat gave it. A new socket
+// can reuse a removed one's inode, so its modification time must match too.
+func IsSame(path string, socket os.FileInfo) bool {
+	current, err := os.Stat(path)
+
+	return err == nil && os.SameFile(current, socket) && current.ModTime().Equal(socket.ModTime())
+}
 
 // Listen listens on a new socket at `path`. The listener leaves the socket on disk when it closes,
 // as its own path through /proc/self/fd is gone by then.

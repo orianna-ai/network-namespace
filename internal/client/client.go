@@ -99,7 +99,7 @@ func (c *Client) Delete(ctx context.Context) error {
 
 	deadline := time.Now().Add(deleteTimeout)
 	for time.Now().Before(deadline) {
-		if !sameSocket(path, socket) {
+		if !unixsocket.IsSame(path, socket) {
 			return removeDir(c.root, c.name)
 		}
 
@@ -128,14 +128,6 @@ func removeDir(root, name string) error {
 	}
 
 	return os.RemoveAll(paths.NamespaceDir(root, name))
-}
-
-// sameSocket reports whether the file at `path` is still `socket`. A new socket can reuse the old
-// one's inode once it's removed, so its modification time must match too.
-func sameSocket(path string, socket os.FileInfo) bool {
-	current, err := os.Stat(path)
-
-	return err == nil && os.SameFile(current, socket) && current.ModTime().Equal(socket.ModTime())
 }
 
 // call sends `body` as JSON with `method` to `path` on the namespace's API, and decodes the reply
