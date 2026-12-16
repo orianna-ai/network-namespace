@@ -86,5 +86,7 @@ CLI talks to the daemon over a Unix socket in `~/.network-namespace`.
 - `to-docker` gives commands full control of the host's Docker daemon, which amounts to root.
 - Container names set with `docker run --name`, `container_name:` or `compose -p` are shared by
   every namespace.
+- BuildKit builds aren't checked, so `docker build --network host` runs on the host's network. Set
+  `"builder": {"entitlements": {"network-host": false}}` in Docker's `daemon.json` to refuse it.
 - `--blocked-domain` works in DNS only. A command that uses an IP address or its own resolver gets
   past it.
