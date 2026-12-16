@@ -86,8 +86,8 @@ type Daemon struct {
 	// dockerRoute is the route docker serves.
 	dockerRoute api.ToDocker
 
-	// dockerLock locks dockerRoute's external IP, or is nil without a route to Docker.
-	dockerLock *dockerLock
+	// ipLock reserves dockerRoute's external IP, or is nil without a route to Docker.
+	ipLock *ipLock
 
 	// fallback is whether the localhost fallback is on.
 	fallback bool
@@ -285,13 +285,13 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 		return nil
 	}
 
-	var lock *dockerLock
+	var lock *ipLock
 
 	if route != nil {
 		ip := netip.MustParseAddr(route.ExternalIP)
-		if d.dockerLock == nil || d.dockerLock.ip != ip {
+		if d.ipLock == nil || d.ipLock.ip != ip {
 			var err error
-			if lock, err = lockDockerIP(d.dir, ip, d.name); err != nil {
+			if lock, err = lockIP(d.dir, ip, d.name); err != nil {
 				return err
 			}
 		}
@@ -304,7 +304,7 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	if route == nil {
 		d.outbound.Close()
-		d.setDockerLock(nil)
+		d.setIPLock(nil)
 
 		return nil
 	}
@@ -319,7 +319,7 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	}
 
 	if lock != nil {
-		d.setDockerLock(lock)
+		d.setIPLock(lock)
 	}
 
 	d.docker = &dockerproxy.Proxy{
@@ -334,13 +334,14 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	return nil
 }
 
-// setDockerLock replaces the lock on the Docker route's external IP with `lock`, which may be nil.
-func (d *Daemon) setDockerLock(lock *dockerLock) {
-	if d.dockerLock != nil {
-		d.dockerLock.unlock()
+// setIPLock replaces the reservation of the Docker route's external IP with `lock`, which may be
+// nil.
+func (d *Daemon) setIPLock(lock *ipLock) {
+	if d.ipLock != nil {
+		d.ipLock.unlock()
 	}
 
-	d.dockerLock = lock
+	d.ipLock = lock
 }
 
 // fixed reports a change to a field update can't change.
@@ -431,7 +432,7 @@ func (d *Daemon) Close() {
 			d.outbound.Close()
 		}
 
-		d.setDockerLock(nil)
+		d.setIPLock(nil)
 		d.mu.Unlock()
 
 		d.ns.Close()
