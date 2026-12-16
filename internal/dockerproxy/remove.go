@@ -102,7 +102,10 @@ func (p *Proxy) createVolume(name string) error {
 // call sends `body` with `method` to `path` on the Docker daemon, and decodes its answer into `v`
 // unless `v` is nil.
 func (p *Proxy) call(ctx context.Context, method, path string, body io.Reader, v any) error {
-	request, err := http.NewRequestWithContext(ctx, method, "http://"+p.Upstream+path, body)
+	ctx, cancel := context.WithTimeout(ctx, daemonTimeout)
+	defer cancel()
+
+	request, err := http.NewRequestWithContext(ctx, method, "http://"+daemonHost+path, body)
 	if err != nil {
 		return err
 	}
@@ -111,7 +114,7 @@ func (p *Proxy) call(ctx context.Context, method, path string, body io.Reader, v
 		request.Header.Set("Content-Type", "application/json")
 	}
 
-	response, err := upstreamClient.Do(request)
+	response, err := p.daemonTransport().RoundTrip(request)
 	if err != nil {
 		return err
 	}

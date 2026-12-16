@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -95,76 +96,65 @@ type ToDocker struct {
 	// InternalPort is where the API listens inside, 2375 if 0.
 	InternalPort uint16 `json:"internal_port,omitempty"`
 
-	// ExternalAddress is the Docker daemon on the host, 127.0.0.1:2375 if empty.
-	ExternalAddress string `json:"external_address,omitempty"`
+	// DockerHost is the Docker daemon requests pass through to, written as DOCKER_HOST is:
+	// unix:///var/run/docker.sock or tcp://127.0.0.1:2375. If empty, route and create use their own
+	// DOCKER_HOST, or DefaultDockerHost without one.
+	DockerHost string `json:"docker_host,omitempty"`
 
-	// ExternalIP is where containers publish their ports on the host.
-	ExternalIP string `json:"external_ip"`
+	// ExternalIP is the host loopback address containers publish their ports on. If empty, the
+	// namespace picks a free one, which status.routes shows.
+	ExternalIP string `json:"external_ip,omitempty"`
 }
 
 // validate reports what's wrong with the route, if anything.
 func (t ToDocker) validate() error {
-	ip, err := netip.ParseAddr(t.ExternalIP)
-	if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == Localhost {
-		return fmt.Errorf(
-			"docker external_ip %q isn't a loopback address other than 127.0.0.1, "+
-				"such as 127.0.0.2",
-			t.ExternalIP,
-		)
+	if t.ExternalIP != "" {
+		ip, err := netip.ParseAddr(t.ExternalIP)
+		if err != nil || !ip.Is4() || !ip.IsLoopback() || ip == Localhost {
+			return fmt.Errorf(
+				"docker external_ip %q isn't a loopback address other than 127.0.0.1, "+
+					"such as 127.0.0.2",
+				t.ExternalIP,
+			)
+		}
 	}
 
-	if t.ExternalAddress != "" && !validHostPort(t.ExternalAddress) {
-		return fmt.Errorf(
-			"docker external_address %q isn't HOST:PORT with a port from 1 to 65535, "+
-				"such as 127.0.0.1:2375",
-			t.ExternalAddress,
-		)
+	if t.DockerHost != "" {
+		if _, _, err := ParseDockerHost(t.DockerHost); err != nil {
+			return err
+		}
 	}
 
 	return nil
 }
 
-// validHostPort reports whether `address` is a host and a port from 1 to 65535, as HOST:PORT or
-// [IPv6]:PORT, with a host that's an IP address or a DNS name.
-func validHostPort(address string) bool {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil || host == "" {
-		return false
+// ParseDockerHost reads `dockerHost`, a Docker daemon as DOCKER_HOST names one, as the network and
+// address to dial it at: unix:///PATH or tcp://HOST:PORT, on port 2375 if it gives none.
+func ParseDockerHost(dockerHost string) (string, string, error) {
+	invalid := fmt.Errorf(
+		"docker_host %q isn't unix:///PATH or tcp://HOST:PORT, "+
+			"such as unix:///var/run/docker.sock or tcp://127.0.0.1:2375",
+		dockerHost,
+	)
+
+	u, err := url.Parse(dockerHost)
+	if err != nil {
+		return "", "", invalid
 	}
 
-	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
-		return false
-	}
-
-	if _, err := netip.ParseAddr(host); err == nil {
-		return true
-	}
-
-	return validDNSName(host)
-}
-
-// validDNSName reports whether `name` is a DNS name: dot-separated labels of 1 to 63 letters,
-// digits, hyphens and underscores, neither starting nor ending with a hyphen, 253 bytes at most.
-func validDNSName(name string) bool {
-	if len(name) > 253 {
-		return false
-	}
-
-	for label := range strings.SplitSeq(name, ".") {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
-			strings.ContainsFunc(label, notInDNSName) {
-			return false
+	switch {
+	case u.Scheme == "unix" && u.Host == "" && u.Path != "":
+		return "unix", u.Path, nil
+	case u.Scheme == "tcp" && u.Hostname() != "" && (u.Path == "" || u.Path == "/"):
+		port, err := strconv.ParseUint(cmp.Or(u.Port(), "2375"), 10, 16)
+		if err != nil || port == 0 {
+			return "", "", invalid
 		}
+
+		return "tcp", net.JoinHostPort(u.Hostname(), strconv.Itoa(int(port))), nil
+	default:
+		return "", "", invalid
 	}
-
-	return true
-}
-
-// notInDNSName reports whether `c` can't be in a DNS name's label: it isn't an ASCII letter, a
-// digit, a hyphen or an underscore, which Docker's and Compose's names may have.
-func notInDNSName(c rune) bool {
-	return (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' &&
-		c != '_'
 }
 
 // The kinds of route, by their field's name.
@@ -377,8 +367,8 @@ func (r Route) fields() []field {
 		}
 	case r.ToDocker != nil:
 		return []field{
+			stringField("docker-host", &r.ToDocker.DockerHost),
 			stringField("external-ip", &r.ToDocker.ExternalIP),
-			stringField("external-address", &r.ToDocker.ExternalAddress),
 			portField("internal-port", &r.ToDocker.InternalPort),
 		}
 	default:

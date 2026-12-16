@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"os"
 
 	"github.com/spf13/cobra"
 
@@ -23,7 +24,11 @@ var routeFields = []routeField{
 	{"external-ip", "the host `IP` from-host listens on, or Docker publishes on"},
 	{"external-port", "the host `PORT`"},
 	{"internal-port", "the `PORT` inside the namespace"},
-	{"external-address", "to-docker's Docker daemon, as `HOST:PORT` (default 127.0.0.1:2375)"},
+	{
+		"docker-host",
+		"to-docker's Docker daemon, as `DOCKER_HOST` names one: unix:///PATH or tcp://HOST:PORT " +
+			"(default $DOCKER_HOST, or unix:///var/run/docker.sock)",
+	},
 }
 
 var (
@@ -62,10 +67,12 @@ Kinds and their fields:
       inside reaches the host's --external-port (the same port by default), unless a command
       inside listens on it. TCP and UDP to status.gateway_ip reach the host too, as do other
       namespaces' from-host ports and Docker's published ports.
-  to-docker --external-ip IP [--external-address HOST:PORT] [--internal-port PORT]
-      Use the host's Docker daemon, at DOCKER_HOST inside, on --internal-port (2375 by default).
+  to-docker [--docker-host DOCKER_HOST] [--external-ip IP] [--internal-port PORT]
+      Use a Docker daemon, at DOCKER_HOST inside, on --internal-port (2375 by default).
+      --docker-host is the daemon, written as DOCKER_HOST is: unix:///var/run/docker.sock or
+      tcp://127.0.0.1:2375, route's own DOCKER_HOST by default, or unix:///var/run/docker.sock.
       Containers publish their ports on --external-ip, a loopback address other than 127.0.0.1,
-      and those ports reach localhost inside.
+      a free one by default, which status.routes shows. Those ports reach localhost inside.
 Private, link-local and special-purpose addresses, such as the cloud's metadata server, are
 never reachable.
 
@@ -82,9 +89,9 @@ Inbound routes that stay keep their host ports and connections, and removed ones
 Outbound changes apply to new connections; UDP flows last up to 10 minutes. Refused connections
 fail at once, and are logged to the namespace's log once a minute for each destination.
 
-The route to Docker passes requests to the host's daemon, except that: containers, volumes and
-networks created inside are labelled network-namespace.name=NAME, and delete removes them; TCP
-ports containers publish on a wildcard or loopback address, or with -P, are published on
+The route to Docker passes requests to the daemon at --docker-host, except that: containers,
+volumes and networks created inside are labelled network-namespace.name=NAME, and delete removes
+them; TCP ports containers publish on a wildcard or loopback address, or with -P, are published on
 --external-ip instead and reach localhost inside; publishing on another address, --network host,
 another container's network and swarm services are refused. A namespace has at most one route to
 Docker, and locks its --external-ip while it uses it. Ports of its running containers stay
@@ -93,7 +100,7 @@ forwarded across restarts of the containers and of the daemon.`,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web to-internet
   network-namespace route web to-host --internal-port 5432 --external-port 15432
-  network-namespace route web to-docker --external-ip 127.0.0.2
+  network-namespace route web to-docker
   network-namespace route web to-internet --remove
   network-namespace get web | jq 'del(.routes[] | select(.to_internet))' |
     network-namespace route web -f - --overwrite`,
@@ -156,7 +163,9 @@ func routeOne(cmd *cobra.Command, args []string) (api.Namespace, error) {
 		return c.RemoveRoutes(cmd.Context(), route)
 	}
 
-	return c.Add(cmd.Context(), api.NamespaceSpec{Routes: []api.Route{route}})
+	spec := api.NamespaceSpec{Routes: []api.Route{route}}
+
+	return c.Add(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
 }
 
 // routeFromFile adds -f's routes to the namespace, or replaces its routes with them.
@@ -169,6 +178,8 @@ func routeFromFile(cmd *cobra.Command, args []string) (api.Namespace, error) {
 	if err != nil {
 		return api.Namespace{}, err
 	}
+
+	spec = spec.WithDockerHost(os.Getenv("DOCKER_HOST"))
 
 	c := client.New(namespacesDir, args[0])
 	if routeOverwrite {

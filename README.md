@@ -59,18 +59,20 @@ describes each command in full, including the JSON, the exit codes and the files
 | `from-host --internal-port PORT [--external-port PORT]` | the host reach a port inside, on its `127.0.0.1` |
 | `to-internet [--external-port PORT]` | commands inside reach public addresses, and DNS |
 | `to-host [--internal-port PORT [--external-port PORT]]` | commands inside reach the host's `localhost` |
-| `to-docker` | commands inside use the host's Docker daemon |
+| `to-docker [--docker-host DOCKER_HOST] [--external-ip IP]` | commands inside use a Docker daemon |
 
 Internal ports are inside the namespace, external ports on the host. Private and link-local
 addresses, such as the cloud's metadata server, are never reachable. `route` changes a running
 namespace's routes without stopping the commands in it.
 
-With `to-docker`, `DOCKER_HOST` inside reaches a proxy of the host's daemon. Ports containers
-publish land on an address of the namespace's own and reach `localhost` inside, so two namespaces
-can each run a container on port 5432. `exec` sets `COMPOSE_PROJECT_NAME` to the namespace's name
-unless it's set, so two namespaces running Compose in same-named directories, or with the same
-`name:`, get containers of their own. `delete` removes the containers, volumes and networks the
-namespace created.
+With `to-docker`, `DOCKER_HOST` inside reaches a proxy of a Docker daemon: `--docker-host`, written
+as `DOCKER_HOST` is, by default the `DOCKER_HOST` of whoever runs `route`, or
+`unix:///var/run/docker.sock`. Ports containers publish land on a loopback address of the
+namespace's own, `--external-ip` or a free one it picks, and reach `localhost` inside, so two
+namespaces can each run a container on port 5432. `exec` sets `COMPOSE_PROJECT_NAME` to the
+namespace's name unless it's set, so two namespaces running Compose in same-named directories, or
+with the same `name:`, get containers of their own. `delete` removes the containers, volumes and
+networks the namespace created.
 
 ## Limits
 

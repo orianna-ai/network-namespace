@@ -72,7 +72,7 @@ func TestRemove(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(docker))
 			t.Cleanup(server.Close)
 
-			proxy := &Proxy{Name: "a", Upstream: server.Listener.Addr().String()}
+			proxy := &Proxy{Name: "a", DockerHost: "tcp://" + server.Listener.Addr().String()}
 			proxy.Remove()
 
 			if !slices.Equal(removed, test.want) {
