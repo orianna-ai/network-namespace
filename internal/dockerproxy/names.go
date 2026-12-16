@@ -4,6 +4,7 @@ package dockerproxy
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,22 +85,49 @@ func (n *names) unscope(name string) string {
 	return strings.TrimSuffix(name, "."+n.namespace)
 }
 
-// exists reports whether the daemon has an object of `kind` (containers, networks or volumes)
+// inspectPath is the path that inspects the object of `kind` (containers, networks or volumes)
 // called `name`.
-func (n *names) exists(kind, name string) bool {
+func inspectPath(kind, name string) string {
 	inspect := "/" + kind + "/" + url.PathEscape(name)
 	if kind == "containers" {
 		inspect += "/json"
 	}
 
-	return n.get(inspect, nil) == nil
+	return inspect
+}
+
+// exists reports whether the daemon has an object of `kind` called `name`.
+func (n *names) exists(kind, name string) bool {
+	return n.get(inspectPath(kind, name), nil) == nil
+}
+
+// owner is the name of the namespace that created the object of `kind` that `ref` names, or ""
+// if none did or the daemon has no such object.
+func (n *names) owner(kind, ref string) string {
+	var inspect struct {
+		Labels map[string]string
+		Config struct{ Labels map[string]string }
+	}
+
+	if n.get(inspectPath(kind, ref), &inspect) != nil {
+		return ""
+	}
+
+	return cmp.Or(inspect.Labels[Label], inspect.Config.Labels[Label])
 }
 
 // resolve is the daemon's name for `ref`, the name or ID of an object of `kind` that a command
 // gives: the namespace's own object of that name if there is one, else `ref` as it is. An ID or
-// a builtin network has no object of that name, so it passes as it is.
+// a builtin network has no object of that name, so it passes as it is. An object another
+// namespace created is the namespace's own name for `ref` instead, which names nothing, so the
+// command finds no such object, as if the other namespace's weren't there.
 func (n *names) resolve(kind, ref string) string {
-	if scoped := n.scope(ref); n.exists(kind, scoped) {
+	scoped := n.scope(ref)
+	if n.exists(kind, scoped) {
+		return scoped
+	}
+
+	if owner := n.owner(kind, ref); owner != "" && owner != n.namespace {
 		return scoped
 	}
 
