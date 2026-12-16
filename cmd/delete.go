@@ -14,8 +14,11 @@ var deleteCmd = &cobra.Command{
 	Use:   "delete NAME...",
 	Short: "Delete network namespaces, and end everything in them",
 	Long: `Delete each NAME: end every command running in it, close its routes, and wait
-until it has stopped. Fails for a name that isn't running, after deleting the others. A name
-given twice is deleted once.`,
+until it has stopped. A name that isn't running is an error, reported after the others are
+deleted. A name given twice is deleted once.`,
+	DisableFlagsInUseLine: true,
+	Example: `  network-namespace delete web
+  network-namespace delete web api`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		for _, name := range args {

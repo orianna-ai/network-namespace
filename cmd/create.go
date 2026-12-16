@@ -30,13 +30,12 @@ var (
 var createCmd = &cobra.Command{
 	Use:   "create NAME [-f FILE] [--subnet SUBNET] [--mtu MTU]",
 	Short: "Create a network namespace",
-	Long: `Create the namespace NAME, and print it as JSON. It's not an error if NAME is already
-running: create leaves it as it is, adding -f's routes to it. Add and remove routes with route.
-NAME can be any string that isn't empty and has no control characters; put -- before one that
-starts with -.
+	Long: `Create the namespace NAME and print it as JSON. A new namespace has no routes: add
+them with route, or give them here with -f. If NAME is already running, create isn't an error: it
+leaves the namespace running and adds -f's routes to it.
 
--f takes a namespace as JSON, as get prints it, ignoring status, and creates the namespace with its
-routes, subnet and MTU.
+-f FILE is a namespace as JSON, in the form get prints, or - for stdin. Its routes, subnet and mtu
+are used, and its name, if given, must be NAME. status is ignored.
 
 --subnet is a private IPv4 subnet, from /8 to /29, inside 10.0.0.0/8, 172.16.0.0/12,
 192.168.0.0/16 or 100.64.0.0/10. --mtu is from 68 to 65520. Neither can change on a running
@@ -44,6 +43,7 @@ namespace: delete it first.
 
 Concurrent creates of one name are safe: one creates the namespace, and the others add their
 routes to it.`,
+	DisableFlagsInUseLine: true,
 	Example: `  network-namespace create web
   network-namespace create web -f web.json
   network-namespace create web --subnet 10.8.0.0/24`,
@@ -231,12 +231,13 @@ func init() {
 	rootCmd.AddCommand(createCmd)
 
 	flags := createCmd.Flags()
-	flags.StringVarP(&createFile, "filename", "f", "", "a namespace as JSON, or - for stdin")
+	flags.StringVarP(&createFile, "filename", "f", "",
+		"a namespace as JSON in `FILE`, or - for stdin")
 	flags.StringVar(&createSubnet, "subnet", "",
-		"the private IPv4 subnet between the namespace and its gateway (default "+
+		"the private IPv4 `SUBNET` between the namespace and its gateway (default "+
 			api.DefaultSubnet+")")
 	flags.IntVar(&createMTU, "mtu", 0,
-		"the MTU between the namespace and its gateway, from "+strconv.Itoa(api.MinMTU)+" to "+
+		"the `MTU` between the namespace and its gateway, from "+strconv.Itoa(api.MinMTU)+" to "+
 			strconv.Itoa(api.MaxMTU)+" (default "+strconv.Itoa(api.DefaultMTU)+")")
 }
 
