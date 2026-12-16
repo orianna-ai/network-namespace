@@ -218,7 +218,9 @@ func (h *helper) end() {
 	slog.Error("processes inside outlived the namespace", "sweeps", endSweeps)
 }
 
-// serve answers the daemon's requests until the daemon goes away, and returns why it stopped.
+// serve answers the daemon's requests until the daemon goes away, and returns why it stopped. A
+// request that fails gets its error and no files, so a file that failed to open never reaches
+// sendmsg, whose EBADF would end the namespace.
 func (h *helper) serve() error {
 	for {
 		var r request
@@ -228,11 +230,10 @@ func (h *helper) serve() error {
 			return err
 		}
 
-		passed, result, err := h.handle(r, files)
-
-		reply := result
+		passed, reply, err := h.handle(r, files)
 		if err != nil {
-			reply = response{Error: err.Error()}
+			seqpacket.CloseFiles(passed)
+			passed, reply = nil, response{Error: err.Error()}
 			_ = errors.As(err, &reply.Errno)
 		}
 
@@ -295,8 +296,11 @@ func (h *helper) handle(r request, files []*os.File) ([]*os.File, response, erro
 		defer l.Close()
 
 		file, err := l.(*net.TCPListener).File()
+		if err != nil {
+			return nil, response{}, err
+		}
 
-		return []*os.File{file}, response{}, err
+		return []*os.File{file}, response{}, nil
 
 	case opListeners:
 		listeners, err := sockdiag.Listeners()
