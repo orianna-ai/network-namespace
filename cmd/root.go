@@ -33,9 +33,6 @@ func setNamespacesDir(*cobra.Command, []string) error {
 	return nil
 }
 
-// version is the version --version prints, which a release build sets.
-var version = "dev"
-
 // rootCmd is the network-namespace command, which the others are under.
 var rootCmd = &cobra.Command{
 	Use:   "network-namespace",
@@ -76,7 +73,7 @@ fails, as when the namespace isn't running, it exits 125. The other commands exi
 error.`,
 	SilenceErrors:     true,
 	SilenceUsage:      true,
-	Version:           version,
+	Version:           api.Version(),
 	PersistentPreRunE: setNamespacesDir,
 }
 

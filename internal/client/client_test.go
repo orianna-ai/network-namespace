@@ -6,9 +6,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/paths"
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
@@ -82,4 +84,48 @@ func listen(t *testing.T, path string) net.Listener {
 	t.Cleanup(func() { listener.Close() })
 
 	return listener
+}
+
+// TestCallNamesAnotherVersion checks that a call that fails against a daemon of another version
+// says so, and a daemon of this version gives its own error.
+func TestCallNamesAnotherVersion(t *testing.T) {
+	tests := []struct {
+		name    string
+		version string
+		want    string
+	}{
+		{"another version", "v0.0.1", "runs network-namespace v0.0.1, not dev; delete and"},
+		{"an older daemon", "", "runs network-namespace of another version"},
+		{"this version", "dev", "invalid character"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+
+			if err := os.MkdirAll(paths.NamespaceDir(root, "web"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.version != "" {
+					w.Header().Set(api.VersionHeader, test.version)
+				}
+
+				_, _ = w.Write([]byte("not JSON"))
+			})
+
+			listener := listen(t, paths.APISocket(root, "web"))
+			server := &http.Server{Handler: handler, ReadHeaderTimeout: time.Second}
+
+			go func() { _ = server.Serve(listener) }()
+
+			t.Cleanup(func() { server.Close() })
+
+			_, err := New(root, "web").Get(t.Context())
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("Get: %v, want an error with %q", err, test.want)
+			}
+		})
+	}
 }
