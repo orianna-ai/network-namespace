@@ -146,6 +146,56 @@ func TestChangeRoutesByName(t *testing.T) {
 	}
 }
 
+// TestAddRoutesChecksTheSpec checks that adding routes is refused, and changes nothing, when the
+// spec they'd make is invalid, as with a second route to Docker, though each route is valid alone.
+func TestAddRoutesChecksTheSpec(t *testing.T) {
+	docker := func(port uint16) api.Route {
+		return api.Route{
+			ToDocker: &api.ToDocker{InternalPort: port, DockerHost: "unix:///none.sock"},
+		}
+	}
+
+	tests := []struct {
+		name    string
+		routes  map[string]api.Route
+		wantErr bool
+		want    []string
+	}{
+		{
+			name:   "a route to Docker in place of its own",
+			routes: map[string]api.Route{"a": docker(2376)},
+			want:   []string{"a"},
+		},
+		{
+			name:    "a second route to Docker",
+			routes:  map[string]api.Route{"b": docker(2376)},
+			wantErr: true,
+			want:    []string{"a"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			spec := api.NamespaceSpec{Routes: map[string]api.Route{"a": docker(2375)}}
+
+			d, err := Start(paths.RootDir(t.TempDir()), "checked", spec)
+			if err != nil {
+				t.Skipf("can't start a namespace here: %v", err)
+			}
+			defer d.Close()
+
+			err = d.AddRoutes(api.NamespaceSpec{Routes: test.routes})
+			if (err != nil) != test.wantErr {
+				t.Errorf("AddRoutes: %v, want an error: %t", err, test.wantErr)
+			}
+
+			if got := d.Get().RouteNames(); !slices.Equal(got, test.want) {
+				t.Errorf("routes = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // TestListeningPorts checks which ports status.listening_ports shows: every port listening inside,
 // those forwarded to the namespace's containers too, but not the Docker API's.
 func TestListeningPorts(t *testing.T) {
@@ -477,6 +527,214 @@ func TestForwardsWriteFailure(t *testing.T) {
 	}
 }
 
+// TestFailedRestoreClosesHostPorts checks that when a change of the routes from the host fails and
+// going back fails too, no host port into the namespace listens that its forwards file doesn't
+// list, so no other namespace's route to the host reaches it; and that once the file can be
+// written, and the old host port is free, the namespace opens its routes' host ports again by
+// itself, even with the same ports listening inside.
+func TestFailedRestoreClosesHostPorts(t *testing.T) {
+	before, after := distinctHostPorts(t)
+	all := api.Route{FromHost: &api.FromHost{}}
+
+	tests := []struct {
+		name string
+
+		// routes are the namespace's routes from the host, given the port listening inside.
+		routes func(inside uint16) map[string]api.Route
+
+		// change are the routes the change that fails makes, given the port listening inside.
+		change func(inside uint16) map[string]api.Route
+
+		// takeOld is whether the host takes `before` when the write fails, so going back can't
+		// listen on it again.
+		takeOld bool
+	}{
+		{
+			name:    "a moved port, the old one taken",
+			routes:  func(inside uint16) map[string]api.Route { return webOn(before, inside) },
+			change:  func(inside uint16) map[string]api.Route { return webOn(after, inside) },
+			takeOld: true,
+		},
+		{
+			name:   "a moved port, every write failing",
+			routes: func(inside uint16) map[string]api.Route { return webOn(before, inside) },
+			change: func(inside uint16) map[string]api.Route { return webOn(after, inside) },
+		},
+		{
+			name:   "a route for every port, every write failing",
+			routes: func(uint16) map[string]api.Route { return map[string]api.Route{"all": all} },
+			change: func(inside uint16) map[string]api.Route {
+				routes := webOn(after, inside)
+				routes["all"] = all
+
+				return routes
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := paths.RootDir(t.TempDir())
+
+			d, err := Start(root, "restore", api.NamespaceSpec{})
+			if err != nil {
+				t.Skipf("can't start a namespace here: %v", err)
+			}
+			defer d.Close()
+
+			inside := answerInside(t, d)
+
+			spec := api.NamespaceSpec{Routes: test.routes(inside)}
+			if err := d.replace(spec); err != nil {
+				t.Fatal(err)
+			}
+
+			ports := append(hostPortsOf(d), after)
+
+			stop := failWrites(t, d, before, test.takeOld)
+
+			if err := d.replace(api.NamespaceSpec{Routes: test.change(inside)}); err == nil {
+				t.Fatal("the change succeeded without writing the forwards file")
+			}
+
+			checkListed(t, root.Namespace("restore").ForwardsFile(), ports)
+
+			stop()
+
+			reopened := func() bool {
+				open := hostPortsOf(d)
+				closed := func(p uint16) bool {
+					return read(fmt.Sprintf("127.0.0.1:%d", p)) != "inside"
+				}
+
+				return len(open) == len(spec.Routes) && !slices.ContainsFunc(open, closed)
+			}
+
+			if !eventually(reopened, 5*forwardInterval) {
+				t.Errorf("host ports %v after the writes worked again, want %d reaching inside",
+					hostPortsOf(d), len(spec.Routes))
+			}
+		})
+	}
+}
+
+// distinctHostPorts are two different TCP ports on the host's 127.0.0.1 that nothing listens on.
+func distinctHostPorts(t *testing.T) (uint16, uint16) {
+	t.Helper()
+
+	first := uint16(freeHostPort(t))
+
+	for {
+		if second := uint16(freeHostPort(t)); second != first {
+			return first, second
+		}
+	}
+}
+
+// answerInside answers every connection to a free port inside `d` with "inside", and returns the
+// port.
+func answerInside(t *testing.T, d *Daemon) uint16 {
+	t.Helper()
+
+	listener, err := d.ns.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	go answer(listener, "inside")
+
+	return uint16(listener.Addr().(*net.TCPAddr).Port)
+}
+
+// hostPortsOf are the host ports status.routes shows `d`'s routes from the host listening on.
+func hostPortsOf(d *Daemon) []uint16 {
+	var ports []uint16
+
+	for _, routes := range d.Get().Status.Routes {
+		for _, route := range routes {
+			if route.FromHost != nil {
+				ports = append(ports, route.FromHost.ExternalPort)
+			}
+		}
+	}
+
+	return ports
+}
+
+// checkListed fails the test if one of the host's `ports` reaches inside but the forwards file at
+// `path` doesn't list it.
+func checkListed(t *testing.T, path string, ports []uint16) {
+	t.Helper()
+
+	forwards, err := readForwards(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, port := range ports {
+		listed := slices.ContainsFunc(forwards, func(f api.FromHost) bool {
+			return f.ExternalPort == port
+		})
+
+		if got := read(fmt.Sprintf("127.0.0.1:%d", port)); got == "inside" && !listed {
+			t.Errorf("host port %d reaches inside, but the forwards file lists %v", port, forwards)
+		}
+	}
+}
+
+// webOn are routes with one from the host's `port` to `inside`.
+func webOn(port, inside uint16) map[string]api.Route {
+	return map[string]api.Route{
+		"web": {FromHost: &api.FromHost{ExternalPort: port, InternalPort: inside}},
+	}
+}
+
+// failWrites makes every forwards file write fail until the function it returns is called,
+// swapping writeFile while it holds `d`'s lock, under which `d` writes. With `take`, the first
+// failure also listens on the host's `port`, as another program could, until then too; it fails
+// the test if it can't.
+func failWrites(t *testing.T, d *Daemon, port uint16, take bool) func() {
+	t.Helper()
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	original := writeFile
+
+	var (
+		once  sync.Once
+		taken net.Listener
+	)
+
+	writeFile = func(string, []byte, os.FileMode) error {
+		if take {
+			once.Do(func() {
+				var err error
+				if taken, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err != nil {
+					t.Errorf("take the host's port %d: %v", port, err)
+				}
+			})
+		}
+
+		return errors.New("no space left on device")
+	}
+
+	stop := func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+
+		writeFile = original
+
+		if taken != nil {
+			_ = taken.Close()
+		}
+	}
+
+	t.Cleanup(stop)
+
+	return stop
+}
+
 // blockFile puts a folder that isn't empty at `path`, so no file can be written there.
 func blockFile(t *testing.T, path string) {
 	t.Helper()
@@ -571,6 +829,8 @@ func read(address string) string {
 		return ""
 	}
 	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
 
 	data, _ := io.ReadAll(conn)
 

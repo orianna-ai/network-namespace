@@ -330,6 +330,29 @@ func TestBlockedDomains(t *testing.T) {
 	}
 }
 
+// TestBlockedDomainsNormalized checks that BlockedDomains lists the names a route to the internet
+// blocks as names are compared, however the route was given them, so each still blocks its name.
+func TestBlockedDomainsNormalized(t *testing.T) {
+	tests := []struct {
+		name   string
+		domain string
+	}{
+		{name: "in upper case", domain: "Example.COM"},
+		{name: "with a trailing dot", domain: "example.com."},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			internet := &api.ToInternet{BlockedDomains: []string{test.domain}}
+			p := &Policy{Routes: []api.Route{{ToInternet: internet}}}
+
+			if got := p.BlockedDomains(); !slices.Equal(got, []string{"example.com"}) {
+				t.Errorf("BlockedDomains() = %q, want [example.com]", got)
+			}
+		})
+	}
+}
+
 // TestReadResolvers checks that ReadResolvers lists the nameservers in a resolv.conf, loopback
 // ones included and IPv4-mapped ones as IPv4, and skips lines it can't read.
 func TestReadResolvers(t *testing.T) {
