@@ -380,7 +380,10 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 
 // update runs `spec`'s routes with `ports` listening inside. If that fails partway, the namespace
 // goes back to its spec and the ports it saw as they were, which closes host ports it opened, so a
-// port that changed is tried again on the next look. The caller holds d.mu.
+// port that changed is tried again on the next look. apply writes the forwards file last, so a
+// failed update leaves it as it was, listing the host ports the namespace goes back to. If going
+// back fails too, the namespace closes every host port, as some may listen that the file doesn't
+// list. The caller holds d.mu.
 func (d *Daemon) update(spec api.NamespaceSpec, ports []uint16) error {
 	previous := d.insidePorts
 	d.insidePorts = ports
@@ -388,7 +391,10 @@ func (d *Daemon) update(spec api.NamespaceSpec, ports []uint16) error {
 	if err := d.apply(spec); err != nil {
 		d.insidePorts = previous
 		if restoreErr := d.apply(d.spec); restoreErr != nil {
-			slog.Error("restore the spec after a failed update", "err", restoreErr)
+			slog.Error("restore the spec after a failed update: closing every host port",
+				"err", restoreErr)
+
+			_, _ = d.inbound.Set(nil)
 		}
 
 		return err
@@ -436,10 +442,6 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	if err := writeForwards(d.dir().ForwardsFile(), listening); err != nil {
-		return fmt.Errorf("write the forwarded host ports: %w", err)
-	}
-
 	running := runningRoutes(spec, names, listening, d.dockerRoute)
 
 	if host := spec.HasRoute(api.KindToHost); host != d.localhostFallback {
@@ -448,6 +450,10 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		}
 
 		d.localhostFallback = host
+	}
+
+	if err := writeForwards(d.dir().ForwardsFile(), listening); err != nil {
+		return fmt.Errorf("write the forwarded host ports: %w", err)
 	}
 
 	d.policy.Store(&firewall.Policy{

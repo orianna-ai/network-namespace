@@ -476,6 +476,100 @@ func TestForwardsWriteFailure(t *testing.T) {
 	}
 }
 
+// TestFailedRestoreClosesHostPorts checks that when a change of a route's host port fails and
+// going back fails too, no host port into the namespace listens that its forwards file doesn't
+// list, so no other namespace's route to the host reaches it.
+func TestFailedRestoreClosesHostPorts(t *testing.T) {
+	tests := []struct {
+		name string
+
+		// takeOld is whether the host takes the old host port when the write fails, so going back
+		// can't listen on it again.
+		takeOld bool
+	}{
+		{name: "the old port taken", takeOld: true},
+		{name: "every write failing", takeOld: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			before, after := uint16(freeHostPort(t)), uint16(freeHostPort(t))
+			root := paths.RootDir(t.TempDir())
+
+			d, err := Start(root, "restore", api.NamespaceSpec{})
+			if err != nil {
+				t.Skipf("can't start a namespace here: %v", err)
+			}
+			defer d.Close()
+
+			listener, err := d.ns.Listen("127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			go answer(listener, "inside")
+
+			inside := uint16(listener.Addr().(*net.TCPAddr).Port)
+			if err := d.replace(webOn(before, inside)); err != nil {
+				t.Fatal(err)
+			}
+
+			failWrites(t, before, test.takeOld)
+
+			if err := d.replace(webOn(after, inside)); err == nil {
+				t.Fatal("the change succeeded without writing the forwards file")
+			}
+
+			forwards, err := readForwards(root.Namespace("restore").ForwardsFile())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, port := range []uint16{before, after} {
+				listed := slices.ContainsFunc(forwards, func(f api.FromHost) bool {
+					return f.ExternalPort == port
+				})
+
+				if got := read(fmt.Sprintf("127.0.0.1:%d", port)); got == "inside" && !listed {
+					t.Errorf("host port %d reaches inside, but the forwards file lists %v", port,
+						forwards)
+				}
+			}
+		})
+	}
+}
+
+// webOn is a spec with a route from the host's `port` to `inside`.
+func webOn(port, inside uint16) api.NamespaceSpec {
+	return api.NamespaceSpec{Routes: map[string]api.Route{
+		"web": {FromHost: &api.FromHost{ExternalPort: port, InternalPort: inside}},
+	}}
+}
+
+// failWrites makes every forwards file write fail until the test ends. With `take`, the first
+// failure also listens on the host's `port`, as another program could.
+func failWrites(t *testing.T, port uint16, take bool) {
+	t.Helper()
+
+	original := writeFile
+
+	t.Cleanup(func() { writeFile = original })
+
+	var once sync.Once
+
+	writeFile = func(string, []byte, os.FileMode) error {
+		if take {
+			once.Do(func() {
+				if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+					t.Cleanup(func() { _ = l.Close() })
+				}
+			})
+		}
+
+		return errors.New("no space left on device")
+	}
+}
+
 // blockFile puts a folder that isn't empty at `path`, so no file can be written there.
 func blockFile(t *testing.T, path string) {
 	t.Helper()
@@ -570,6 +664,8 @@ func read(address string) string {
 		return ""
 	}
 	defer conn.Close()
+
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
 
 	data, _ := io.ReadAll(conn)
 
