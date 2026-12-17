@@ -1,7 +1,6 @@
 package api
 
 import (
-	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -105,43 +104,35 @@ func TestDefaultName(t *testing.T) {
 	}
 }
 
-// TestBlockingDefaults checks that a route to the internet from route's flags blocks the defaults
-// and the ranges it names, once added, but for the ranges it allows, of which a blocked range keeps
-// only the part outside.
-func TestBlockingDefaults(t *testing.T) {
+// TestToInternetRealized checks that a running route to the internet blocks the defaults and the
+// ranges it names, with the allowed ranges cut out, and that realizing it again changes nothing.
+func TestToInternetRealized(t *testing.T) {
 	tests := []struct {
-		name    string
-		route   string
-		allowed []string
-		add     []string
-		remove  []string
+		name   string
+		route  string
+		add    []string
+		remove []string
 	}{
-		{name: "nothing allowed", route: "to-internet"},
+		{name: "nothing named", route: "to-internet"},
 		{
-			name:    "a whole default range",
-			route:   "to-internet",
-			allowed: []string{"10.0.0.0/8"},
-			remove:  []string{"10.0.0.0/8"},
+			name:   "a whole default range allowed",
+			route:  "to-internet --allowed-cidr 10.0.0.0/8",
+			remove: []string{"10.0.0.0/8"},
 		},
 		{
-			name:    "part of a default range",
-			route:   "to-internet",
-			allowed: []string{"10.1.0.0/16"},
+			name:  "part of a default range allowed",
+			route: "to-internet --allowed-cidr 10.1.0.0/16",
 			add: []string{
 				"10.0.0.0/16", "10.2.0.0/15", "10.4.0.0/14", "10.8.0.0/13", "10.16.0.0/12",
 				"10.32.0.0/11", "10.64.0.0/10", "10.128.0.0/9",
 			},
 			remove: []string{"10.0.0.0/8"},
 		},
+		{name: "an unblocked range allowed", route: "to-internet --allowed-cidr 8.8.8.0/24"},
 		{
-			name:    "a range that isn't blocked",
-			route:   "to-internet",
-			allowed: []string{"8.8.8.0/24"},
-		},
-		{
-			name:    "blocking and allowing together",
-			route:   "to-internet --blocked-cidr 34.118.224.0/20",
-			allowed: []string{"10.0.0.0/8", "34.118.230.0/24"},
+			name: "blocking and allowing together",
+			route: "to-internet --blocked-cidr 34.118.224.0/20 --allowed-cidr 10.0.0.0/8 " +
+				"--allowed-cidr 34.118.230.0/24",
 			add: []string{
 				"34.118.224.0/22", "34.118.228.0/23", "34.118.231.0/24", "34.118.232.0/21",
 			},
@@ -151,19 +142,80 @@ func TestBlockingDefaults(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			allowed := make([]netip.Prefix, 0, len(test.allowed))
-			for _, cidr := range test.allowed {
-				allowed = append(allowed, netip.MustParsePrefix(cidr))
-			}
-
 			want := union(test.add, slices.DeleteFunc(slices.Clone(DefaultBlockedCIDRs),
 				func(cidr string) bool { return slices.Contains(test.remove, cidr) }))
 
-			added := route(t, test.route).BlockingDefaults(allowed).withDefaultBlocks()
-
-			got := added.ToInternet.BlockedCIDRs
-			if !slices.Equal(got, want) {
+			realized := route(t, test.route).ToInternet.Realized()
+			if got := realized.BlockedCIDRs; !slices.Equal(got, want) {
 				t.Errorf("blocked_cidrs = %q, want %q", got, want)
+			}
+
+			if again := realized.Realized(); !slices.Equal(again.BlockedCIDRs, want) {
+				t.Errorf("realized again, blocked_cidrs = %q, want %q", again.BlockedCIDRs, want)
+			}
+		})
+	}
+}
+
+// TestToHostRealized checks that a running route to the host reaches its external port, or its
+// internal port if it gives none.
+func TestToHostRealized(t *testing.T) {
+	tests := []struct {
+		name  string
+		route string
+		want  string
+	}{
+		{name: "every port", route: "to-host", want: "to-host"},
+		{
+			name:  "one port",
+			route: "to-host --internal-port 5432",
+			want:  "to-host --internal-port 5432 --external-port 5432",
+		},
+		{
+			name:  "one port to another",
+			route: "to-host --internal-port 5432 --external-port 15432",
+			want:  "to-host --internal-port 5432 --external-port 15432",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			realized := route(t, test.route).ToHost.Realized()
+			if got := (Route{ToHost: &realized}).String(); got != test.want {
+				t.Errorf("Realized() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+// TestToDockerWithDefaults checks that a route to Docker gets the default Docker host and port
+// inside only if it gives none.
+func TestToDockerWithDefaults(t *testing.T) {
+	tests := []struct {
+		name  string
+		route ToDocker
+		want  ToDocker
+	}{
+		{
+			name:  "naming none",
+			route: ToDocker{ExternalIP: "127.0.0.2"},
+			want: ToDocker{
+				ExternalIP:   "127.0.0.2",
+				DockerHost:   DefaultDockerHost,
+				InternalPort: DefaultDockerInternalPort,
+			},
+		},
+		{
+			name:  "naming both",
+			route: ToDocker{DockerHost: "tcp://127.0.0.1:1", InternalPort: 2376},
+			want:  ToDocker{DockerHost: "tcp://127.0.0.1:1", InternalPort: 2376},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.route.WithDefaults(); got != test.want {
+				t.Errorf("WithDefaults() = %+v, want %+v", got, test.want)
 			}
 		})
 	}
@@ -200,8 +252,7 @@ func TestFromHostExternalIP(t *testing.T) {
 }
 
 // TestFromHostEveryPort checks that a from_host route with no internal_port forwards every port,
-// takes no external_port, as it picks one for each, and takes no forwarded_ports, which only get
-// fills in.
+// and takes no external_port, as it picks one for each.
 func TestFromHostEveryPort(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -214,13 +265,6 @@ func TestFromHostEveryPort(t *testing.T) {
 			name:  "every port from one host port",
 			route: FromHost{ExternalPort: 8080},
 			want:  "--external-port needs --internal-port",
-		},
-		{
-			name: "forwarded ports",
-			route: FromHost{
-				ForwardedPorts: []ForwardedPort{{InternalPort: 3000, ExternalPort: 8080}},
-			},
-			want: "forwarded_ports is what get shows",
 		},
 	}
 

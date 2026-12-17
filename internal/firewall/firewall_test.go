@@ -336,10 +336,20 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) *Policy {
 	}
 
 	for _, name := range spec.RouteNames() {
-		p.Routes = append(p.Routes, spec.Routes[name])
+		p.Routes = append(p.Routes, realized(spec.Routes[name]))
 	}
 
 	return p
+}
+
+// realized is `route` as the namespace runs it.
+func realized(route api.Route) api.Route {
+	if route.ToInternet != nil {
+		internet := route.ToInternet.Realized()
+		route.ToInternet = &internet
+	}
+
+	return route
 }
 
 // parseRoute parses `s`, a route as route takes it: its kind, then each field as --name VALUE. It
@@ -381,13 +391,7 @@ func TestDefaultBlockedCIDRs(t *testing.T) {
 		return api.Route{ToInternet: &api.ToInternet{BlockedCIDRs: append([]string{}, blocked...)}}
 	}
 
-	var spec api.NamespaceSpec
-
-	if err := spec.AddRoute("to-internet", api.Route{ToInternet: &api.ToInternet{}}); err != nil {
-		t.Fatal(err)
-	}
-
-	defaults := spec.Routes["to-internet"]
+	defaults := realized(api.Route{ToInternet: &api.ToInternet{}})
 	withoutTen := internet(slices.DeleteFunc(
 		slices.Clone(defaults.ToInternet.BlockedCIDRs),
 		func(cidr string) bool { return cidr == "10.0.0.0/8" },

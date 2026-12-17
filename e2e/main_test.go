@@ -484,28 +484,18 @@ func results(out string) map[string]string {
 	return got
 }
 
-// inboundPorts returns the host ports of the inbound routes in a namespace as get prints it,
+// inboundPorts returns the host ports of every running from-host route in `out`, get's output,
 // sorted.
 func inboundPorts(tb testing.TB, out string) []int {
 	tb.Helper()
 
-	var namespace struct {
-		Routes map[string]struct {
-			FromHost *struct {
-				ExternalPort int `json:"external_port"`
-			} `json:"from_host"`
-		} `json:"routes"`
-	}
-
-	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
-		tb.Fatalf("%v: %s", err, out)
-	}
-
 	var ports []int
 
-	for _, route := range namespace.Routes {
-		if route.FromHost != nil {
-			ports = append(ports, route.FromHost.ExternalPort)
+	for _, routes := range runningRoutes(tb, out) {
+		for _, route := range routes {
+			if route.FromHost != nil {
+				ports = append(ports, int(route.FromHost.ExternalPort))
+			}
 		}
 	}
 
@@ -514,27 +504,32 @@ func inboundPorts(tb testing.TB, out string) []int {
 	return ports
 }
 
-// forwardedPorts returns the host port of each port inside that the from-host route for every
-// port named `route` forwards, in a namespace as get prints it.
-func forwardedPorts(t *testing.T, out, route string) map[int]int {
-	t.Helper()
-
-	var namespace api.Namespace
-	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-
-	from := namespace.Routes[route].FromHost
-	if from == nil {
-		t.Fatalf("no from-host route %s: %s", route, out)
-	}
+// hostPorts maps each port inside that the route named `route` carries to its host port, as
+// status.routes in `out`, get's output, shows them.
+func hostPorts(tb testing.TB, out, route string) map[int]int {
+	tb.Helper()
 
 	ports := map[int]int{}
-	for _, forwarded := range from.ForwardedPorts {
-		ports[int(forwarded.InternalPort)] = int(forwarded.ExternalPort)
+
+	for _, running := range runningRoutes(tb, out)[route] {
+		if running.FromHost != nil {
+			ports[int(running.FromHost.InternalPort)] = int(running.FromHost.ExternalPort)
+		}
 	}
 
 	return ports
+}
+
+// runningRoutes returns status.routes from `out`, get's output.
+func runningRoutes(tb testing.TB, out string) map[string][]api.Route {
+	tb.Helper()
+
+	var namespace api.Namespace
+	if err := json.Unmarshal([]byte(out), &namespace); err != nil || namespace.Status == nil {
+		tb.Fatalf("%v: %s", err, out)
+	}
+
+	return namespace.Status.Routes
 }
 
 // listeningPorts returns the ports commands listen on in a namespace as get prints it.

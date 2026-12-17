@@ -91,9 +91,9 @@ type Daemon struct {
 	// spec is what the namespace should be.
 	spec api.NamespaceSpec
 
-	// routes are the spec's routes as they run, by name, with the host ports inbound routes listen
-	// on.
-	routes map[string]api.Route
+	// running are the routes the namespace runs for each of its routes, by name, as
+	// status.routes shows them.
+	running map[string][]api.Route
 
 	// docker serves the Docker API inside, or is nil without a route to Docker.
 	docker *dockerproxy.Proxy
@@ -246,14 +246,12 @@ func forwardsEveryPort(spec api.NamespaceSpec) bool {
 	return false
 }
 
-// Get describes the namespace: its routes as they run, with the host ports, external IP and Docker
-// daemon they picked filled in, and its status. The ports a route for every port forwards are
-// those its status lists as listening.
+// Get describes the namespace: its spec, with its routes as given, and its status, with the
+// routes it runs. It forwards the ports it lists as listening before it answers.
 func (d *Daemon) Get() api.Namespace {
 	d.mu.Lock()
 	listening := d.forward()
-	spec := d.spec
-	spec.Routes = d.routes
+	spec, running := d.spec, d.running
 	d.mu.Unlock()
 
 	return api.Namespace{
@@ -264,6 +262,7 @@ func (d *Daemon) Get() api.Namespace {
 			IP:             d.ip.String(),
 			GatewayIP:      d.gatewayIP.String(),
 			Dir:            string(d.root.Namespace(d.name)),
+			Routes:         running,
 			ListeningPorts: listening,
 		},
 	}
@@ -280,7 +279,7 @@ func (d *Daemon) replace(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	return d.change(spec.WithDefaultBlocks())
+	return d.change(spec)
 }
 
 // AddRoutes adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does, each in
@@ -375,29 +374,43 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	before := d.spec.ToDocker()
+	before := withDockerDefaults(d.spec.ToDocker())
 	d.spec = spec
 
-	d.removeDocker(before, spec.ToDocker())
+	d.removeDocker(before, withDockerDefaults(spec.ToDocker()))
 
 	return nil
 }
 
 // addRoute adds `route` as `name` to `spec`, a copy of the namespace's spec, as
-// [api.NamespaceSpec.AddRoute] does. It also refuses a host port a route of another name listens
-// on that the spec left to be picked.
+// [api.NamespaceSpec.AddRoute] does. It also refuses a host port that a running route of another
+// name listens on, such as one the namespace picked.
 func (d *Daemon) addRoute(spec *api.NamespaceSpec, name string, route api.Route) error {
-	if err := api.CheckClash(d.routes, name, route); err != nil {
-		return err
+	for _, other := range slices.Sorted(maps.Keys(d.running)) {
+		if other != name && slices.ContainsFunc(d.running[other], route.Clashes) {
+			return fmt.Errorf("host port %d is taken by route %s", route.FromHost.ExternalPort,
+				other)
+		}
 	}
 
 	return spec.AddRoute(name, route)
 }
 
+// withDockerDefaults is `route`, a route to Docker or nil, with its defaults filled in.
+func withDockerDefaults(route *api.ToDocker) *api.ToDocker {
+	if route == nil {
+		return nil
+	}
+
+	docker := route.WithDefaults()
+
+	return &docker
+}
+
 // apply makes the namespace's routes `spec`'s. The firewall and the status change only once
 // everything else has.
 func (d *Daemon) apply(spec api.NamespaceSpec) error {
-	if err := d.setDocker(spec.ToDocker()); err != nil {
+	if err := d.setDocker(withDockerDefaults(spec.ToDocker())); err != nil {
 		return err
 	}
 
@@ -408,7 +421,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	routes := runningRoutes(spec, names, listening, d.dockerRoute)
+	running := runningRoutes(spec, names, listening, d.dockerRoute)
 
 	if host := spec.HasRoute(api.KindToHost); host != d.localhostFallback {
 		if err := d.ns.SetLocalhostFallback(host); err != nil {
@@ -419,7 +432,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 	}
 
 	d.policy.Store(&firewall.Policy{
-		Routes:    spec.SortedRoutes(),
+		Routes:    routesOf(running),
 		Gateway:   d.gatewayIP,
 		Localhost: d.localhostIP,
 		DNS:       d.dnsIP,
@@ -427,9 +440,19 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		IsHost:    firewall.IsHost,
 	})
 
-	d.routes = routes
+	d.running = running
 
 	return nil
+}
+
+// routesOf are all the routes in `running`, sorted by name.
+func routesOf(running map[string][]api.Route) []api.Route {
+	var routes []api.Route
+	for _, name := range slices.Sorted(maps.Keys(running)) {
+		routes = append(routes, running[name]...)
+	}
+
+	return routes
 }
 
 // inboundRoutes are the host ports `spec`'s from_host routes listen on, as Inbound.Set takes them,
@@ -472,46 +495,54 @@ func inboundRoutes(spec api.NamespaceSpec, ports []uint16) ([]string, []api.From
 	return names, fromHost
 }
 
-// runningRoutes are `spec`'s routes as they run: each from_host route with the host port in
-// `listening`, as Inbound.Set returned it for the route of that name in `names`, a route for every
-// port with each of those as a forwarded port, and the route to Docker as `docker`.
+// runningRoutes are the routes the namespace runs for each of `spec`'s routes, by name.
+// `listening` are the host ports Inbound.Set returned, and `names` the route each is for.
+// `docker` is the running route to Docker.
 func runningRoutes(
 	spec api.NamespaceSpec,
 	names []string,
 	listening []api.FromHost,
 	docker api.ToDocker,
-) map[string]api.Route {
-	routes := make(map[string]api.Route, len(spec.Routes))
-
-	for name, route := range spec.Routes {
-		if route.FromHost != nil && route.FromHost.EveryPort() {
-			ip := cmp.Or(route.FromHost.ExternalIP, api.DefaultFromHostExternalIP)
-			route.FromHost = &api.FromHost{ExternalIP: ip}
-		}
-
-		if route.ToDocker != nil {
-			route.ToDocker = &docker
-		}
-
-		routes[name] = route
-	}
-
+) map[string][]api.Route {
+	hostPorts := map[string][]api.FromHost{}
 	for i, name := range names {
-		route := routes[name]
-
-		if route.FromHost.EveryPort() {
-			route.FromHost.ForwardedPorts = append(route.FromHost.ForwardedPorts, api.ForwardedPort{
-				InternalPort: listening[i].InternalPort,
-				ExternalPort: listening[i].ExternalPort,
-			})
-		} else {
-			route.FromHost = &listening[i]
-		}
-
-		routes[name] = route
+		hostPorts[name] = append(hostPorts[name], listening[i])
 	}
 
-	return routes
+	running := make(map[string][]api.Route, len(spec.Routes))
+	for name, route := range spec.Routes {
+		running[name] = realize(route, hostPorts[name], docker)
+	}
+
+	return running
+}
+
+// realize is the routes `route` runs. A from_host route runs one for each of `hostPorts`, sorted
+// by the port inside, and a route to Docker runs `docker`. Any other runs one.
+func realize(route api.Route, hostPorts []api.FromHost, docker api.ToDocker) []api.Route {
+	switch {
+	case route.FromHost != nil:
+		routes := make([]api.Route, 0, len(hostPorts))
+		for i := range hostPorts {
+			routes = append(routes, api.Route{FromHost: &hostPorts[i]})
+		}
+
+		slices.SortFunc(routes, func(a, b api.Route) int {
+			return cmp.Compare(a.FromHost.InternalPort, b.FromHost.InternalPort)
+		})
+
+		return routes
+	case route.ToInternet != nil:
+		internet := route.ToInternet.Realized()
+		return []api.Route{{ToInternet: &internet}}
+	case route.ToHost != nil:
+		host := route.ToHost.Realized()
+		return []api.Route{{ToHost: &host}}
+	case route.ToDocker != nil:
+		return []api.Route{{ToDocker: &docker}}
+	default:
+		return nil
+	}
 }
 
 // checkImmutable reports a change to a field that can't change while the namespace runs.

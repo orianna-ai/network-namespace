@@ -74,7 +74,11 @@ func TestFromHostDefaultIP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if ip := namespace.Routes["from-host-3000"].FromHost.ExternalIP; ip != "127.0.0.1" {
+	if namespace.Routes["from-host-3000"].FromHost.ExternalIP != "" {
+		t.Errorf("routes show an external_ip the route didn't give")
+	}
+
+	if ip := namespace.Status.Routes["from-host-3000"][0].FromHost.ExternalIP; ip != "127.0.0.1" {
 		t.Errorf("from-host listens on %q, want 127.0.0.1", ip)
 	}
 }
@@ -115,8 +119,8 @@ func TestRouteFromHost(t *testing.T) {
 }
 
 // TestFromHostEveryPort checks that a from-host route for every port forwards each port that
-// listens inside from the host port get shows, as soon as wait sees it, closes a port's host port
-// once it stops listening, and leaves a port a route for that port carries to that route.
+// listens inside, on the host port status.routes shows as soon as wait sees it; that a host port
+// closes once its port stops listening; and that a route for one port takes that port over.
 func TestFromHostEveryPort(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")
@@ -128,10 +132,10 @@ func TestFromHostEveryPort(t *testing.T) {
 	c.start("exec", "auto", "--", "python3", "-c", boot, "second", strconv.Itoa(second))
 	waitListening(t, c, "auto", first, second)
 
-	forwarded := forwardedPorts(t, c.get("auto"), "from-host")
+	forwarded := hostPorts(t, c.get("auto"), "from-host")
 	for port, reply := range map[int]string{first: "first", second: "second"} {
 		if forwarded[port] == 0 {
-			t.Fatalf("forwarded_ports = %v, want port %d", forwarded, port)
+			t.Fatalf("status.routes forward %v, want port %d", forwarded, port)
 		}
 
 		waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", forwarded[port]), reply)
@@ -148,8 +152,8 @@ func TestFromHostEveryPort(t *testing.T) {
 		t.Errorf("host port %d still answers after port %d stopped", forwarded[first], first)
 	}
 
-	if got := forwardedPorts(t, c.get("auto"), "from-host"); got[first] != 0 {
-		t.Errorf("forwarded_ports = %v after port %d stopped, want it gone", got, first)
+	if got := hostPorts(t, c.get("auto"), "from-host"); got[first] != 0 {
+		t.Errorf("status.routes forward %v after port %d stopped, want it gone", got, first)
 	}
 
 	if code := c.route("auto", fmt.Sprintf("from-host --internal-port %d", second)); code != 0 {
@@ -157,16 +161,11 @@ func TestFromHostEveryPort(t *testing.T) {
 	}
 
 	out := c.get("auto")
-	if got := forwardedPorts(t, out, "from-host"); len(got) != 0 {
-		t.Errorf("forwarded_ports = %v with a route for port %d, want none", got, second)
+	if got := hostPorts(t, out, "from-host"); len(got) != 0 {
+		t.Errorf("from-host forwards %v with a route for port %d, want none", got, second)
 	}
 
-	var namespace api.Namespace
-	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
-		t.Fatal(err)
-	}
-
-	own := namespace.Routes[fmt.Sprintf("from-host-%d", second)].FromHost.ExternalPort
+	own := hostPorts(t, out, fmt.Sprintf("from-host-%d", second))[second]
 	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", own), "second")
 }
 
@@ -479,7 +478,8 @@ func TestRouteOnPickedPort(t *testing.T) {
 }
 
 // TestRouteAllowedCIDR checks that --allowed-cidr takes a range out of a route to the internet's
-// blocks, the part of a blocked range it covers, and that only to-internet takes it.
+// blocks as it runs, the part of a blocked range it covers, that routes show the route as given,
+// and that only to-internet takes it.
 func TestRouteAllowedCIDR(t *testing.T) {
 	c := newCLI(t)
 	c.namespace("cluster")
@@ -495,7 +495,12 @@ func TestRouteAllowedCIDR(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	blocked := namespace.Routes["to-internet"].ToInternet.BlockedCIDRs
+	if given := namespace.Routes["to-internet"].String(); given != "to-internet "+
+		"--blocked-cidr 34.118.224.0/20 --allowed-cidr 10.0.0.0/8 --allowed-cidr 192.168.1.0/24" {
+		t.Errorf("routes show %q, want the route as given", given)
+	}
+
+	blocked := namespace.Status.Routes["to-internet"][0].ToInternet.BlockedCIDRs
 	for _, cidr := range []string{"10.0.0.0/8", "192.168.0.0/16", "192.168.1.0/24"} {
 		if slices.Contains(blocked, cidr) {
 			t.Errorf("blocked_cidrs %q has %s, which --allowed-cidr allows", blocked, cidr)
@@ -510,7 +515,7 @@ func TestRouteAllowedCIDR(t *testing.T) {
 
 	_, stderr, code := c.runWithStderr("route", "cluster", "to-host", "--allowed-cidr",
 		"10.0.0.0/8")
-	if code != 125 || !strings.Contains(stderr, "only to-internet takes --allowed-cidr") {
+	if code != 125 || !strings.Contains(stderr, "to-host has no --allowed-cidr") {
 		t.Errorf("to-host with --allowed-cidr exited %d: %q", code, stderr)
 	}
 }

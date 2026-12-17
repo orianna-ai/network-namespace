@@ -47,29 +47,14 @@ type FromHost struct {
 	// or :: listens on every address, which the network can reach.
 	ExternalIP string `json:"external_ip,omitempty"`
 
-	// ExternalPort is the host port it listens on. If 0, it takes a free port, which get shows. A
-	// route for every port has none: each port it forwards takes a free one.
+	// ExternalPort is the host port it listens on. If 0, it takes a free port. A route for every
+	// port has none, and takes a free port for each port it forwards.
 	ExternalPort uint16 `json:"external_port,omitempty"`
 
 	// InternalPort is the port inside that connections go to, or every port if 0: then each port
 	// listening inside, as status.listening_ports lists them, is forwarded from a free host port,
 	// but for the ports a route for a port carries, which comes before a route for every port.
 	InternalPort uint16 `json:"internal_port,omitempty"`
-
-	// ForwardedPorts are the ports a route for every port forwards as it runs, sorted by the port
-	// inside: get fills them in, and a route that's added has none. A port that stops listening
-	// inside drops out, and its host port closes.
-	ForwardedPorts []ForwardedPort `json:"forwarded_ports,omitempty"`
-}
-
-// ForwardedPort is a port inside that a from_host route for every port forwards, and the host
-// port it forwards it from.
-type ForwardedPort struct {
-	// InternalPort is the port listening inside.
-	InternalPort uint16 `json:"internal_port"`
-
-	// ExternalPort is the host port, on the route's ExternalIP, that reaches it.
-	ExternalPort uint16 `json:"external_port"`
 }
 
 // EveryPort reports whether the route forwards every port listening inside, as it has no
@@ -85,10 +70,6 @@ func (f FromHost) validate() error {
 			"from-host's --external-port needs --internal-port (internal_port): " +
 				"a route for every port takes a free host port for each",
 		)
-	}
-
-	if len(f.ForwardedPorts) > 0 {
-		return errors.New("forwarded_ports is what get shows of a running route: leave it out")
 	}
 
 	if f.ExternalIP != "" {
@@ -108,9 +89,13 @@ type ToInternet struct {
 	// ExternalPort is the only port they may reach, or every port if 0.
 	ExternalPort uint16 `json:"external_port,omitempty"`
 
-	// BlockedCIDRs are address ranges they may not reach, a bare IP being a range of one address:
-	// exactly these, or DefaultBlockedCIDRs if a new route names none. An empty list blocks none.
-	BlockedCIDRs []string `json:"blocked_cidrs"`
+	// BlockedCIDRs are address ranges they may not reach, on top of DefaultBlockedCIDRs. A bare
+	// IP is a range of one address. In a running route, it's every range blocked.
+	BlockedCIDRs []string `json:"blocked_cidrs,omitempty"`
+
+	// AllowedCIDRs are address ranges they may reach even inside a blocked range, such as a
+	// cluster's services on 10.0.0.0/8.
+	AllowedCIDRs []string `json:"allowed_cidrs,omitempty"`
 
 	// BlockedDomains are DNS names they may not resolve, each with every name under it: the
 	// namespace answers queries for them with NXDOMAIN.
@@ -121,7 +106,13 @@ type ToInternet struct {
 func (t ToInternet) validate() error {
 	for _, cidr := range t.BlockedCIDRs {
 		if _, err := ParseCIDR(cidr); err != nil {
-			return err
+			return fmt.Errorf("blocked_cidrs: %w", err)
+		}
+	}
+
+	for _, cidr := range t.AllowedCIDRs {
+		if _, err := ParseCIDR(cidr); err != nil {
+			return fmt.Errorf("allowed_cidrs: %w", err)
 		}
 	}
 
@@ -181,49 +172,28 @@ var DefaultBlockedCIDRs = []string{
 	"ff00::/8",        // multicast
 }
 
-// withDefaultBlocks is `r`, a route to the internet that's new to a namespace, blocking
-// DefaultBlockedCIDRs if it names no ranges. A route that names some, or an empty list, blocks
-// exactly those.
-func (r Route) withDefaultBlocks() Route {
-	if r.ToInternet == nil || r.ToInternet.BlockedCIDRs != nil {
-		return r
+// Realized is the route as it runs. Its BlockedCIDRs are every range it blocks, sorted:
+// DefaultBlockedCIDRs and BlockedCIDRs, with AllowedCIDRs cut out of them.
+func (t ToInternet) Realized() ToInternet {
+	allowed := make([]netip.Prefix, 0, len(t.AllowedCIDRs))
+	for _, cidr := range t.AllowedCIDRs {
+		if prefix, err := ParseCIDR(cidr); err == nil {
+			allowed = append(allowed, prefix)
+		}
 	}
 
-	to := *r.ToInternet
-	to.BlockedCIDRs = union(DefaultBlockedCIDRs, nil)
-	r.ToInternet = &to
+	var blocked []string
 
-	return r
-}
-
-// BlockingDefaults is `r`, if it's a route to the internet, blocking DefaultBlockedCIDRs and the
-// ranges it names, but for the ranges in `allowed`, as route's --blocked-cidr and --allowed-cidr
-// flags give them. A blocked range partly allowed is cut down to the part that isn't. A route that
-// names no ranges and allows none is left to block DefaultBlockedCIDRs when it's added. JSON's
-// blocked_cidrs is the whole list.
-func (r Route) BlockingDefaults(allowed []netip.Prefix) Route {
-	if r.ToInternet == nil || len(r.ToInternet.BlockedCIDRs) == 0 && len(allowed) == 0 {
-		return r
-	}
-
-	blocked := []string{}
-
-	for _, cidr := range union(DefaultBlockedCIDRs, r.ToInternet.BlockedCIDRs) {
+	for _, cidr := range union(DefaultBlockedCIDRs, t.BlockedCIDRs) {
 		for _, prefix := range without(cidr, allowed) {
 			blocked = append(blocked, prefix.String())
 		}
 	}
 
-	to := *r.ToInternet
-	to.BlockedCIDRs = union(blocked, nil)
+	t.BlockedCIDRs = union(blocked, nil)
+	t.AllowedCIDRs = union(t.AllowedCIDRs, nil)
 
-	if to.BlockedCIDRs == nil {
-		to.BlockedCIDRs = []string{}
-	}
-
-	r.ToInternet = &to
-
-	return r
+	return t
 }
 
 // without is the range `cidr`, which parses, as the fewest ranges that leave out those in
@@ -251,7 +221,7 @@ func ParseCIDR(cidr string) (netip.Prefix, error) {
 
 	prefix, err := netip.ParsePrefix(cidr)
 	if err != nil {
-		return netip.Prefix{}, fmt.Errorf("blocked_cidrs: %q isn't a CIDR or an IP", cidr)
+		return netip.Prefix{}, fmt.Errorf("%q isn't a CIDR or an IP", cidr)
 	}
 
 	return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()).Masked(), nil
@@ -265,6 +235,13 @@ type ToHost struct {
 
 	// ExternalPort is the host port InternalPort reaches, the same port if 0.
 	ExternalPort uint16 `json:"external_port,omitempty"`
+}
+
+// Realized is the route as it runs, with ExternalPort set to InternalPort if it's 0.
+func (t ToHost) Realized() ToHost {
+	t.ExternalPort = cmp.Or(t.ExternalPort, t.InternalPort)
+
+	return t
 }
 
 // validate reports what's wrong with the route, if anything.
@@ -300,8 +277,17 @@ type ToDocker struct {
 	DockerHost string `json:"docker_host,omitempty"`
 
 	// ExternalIP is the host loopback address containers publish their ports on. If empty, the
-	// namespace picks a free one, which get's routes show.
+	// namespace picks a free one, which status.routes shows.
 	ExternalIP string `json:"external_ip,omitempty"`
+}
+
+// WithDefaults is the route with DefaultDockerHost and DefaultDockerInternalPort filled in if it
+// gives none.
+func (t ToDocker) WithDefaults() ToDocker {
+	t.DockerHost = cmp.Or(t.DockerHost, DefaultDockerHost)
+	t.InternalPort = cmp.Or(t.InternalPort, DefaultDockerInternalPort)
+
+	return t
 }
 
 // validate reports what's wrong with the route, if anything.
@@ -535,6 +521,7 @@ func (r Route) fields() []field {
 		return []field{
 			portField("external-port", &r.ToInternet.ExternalPort),
 			cidrsField("blocked-cidr", &r.ToInternet.BlockedCIDRs),
+			cidrsField("allowed-cidr", &r.ToInternet.AllowedCIDRs),
 			domainsField("blocked-domain", &r.ToInternet.BlockedDomains),
 		}
 	case r.ToHost != nil:
