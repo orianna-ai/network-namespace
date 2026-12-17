@@ -282,8 +282,9 @@ func (d *Daemon) replace(spec api.NamespaceSpec) error {
 }
 
 // AddRoutes adds `spec`'s routes to the namespace's as [api.NamespaceSpec.AddRoute] does, each in
-// place of the route of its name. `spec`'s other fields must be empty or what they are. If the
-// change fails partway, the namespace goes back to its spec as it was.
+// place of the route of its name. `spec`'s other fields must be empty or what they are, and the
+// spec they make must be valid, as with at most one route to Docker. If the change fails partway,
+// the namespace goes back to its spec as it was.
 func (d *Daemon) AddRoutes(spec api.NamespaceSpec) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -300,6 +301,10 @@ func (d *Daemon) AddRoutes(spec api.NamespaceSpec) error {
 		if err := d.addRoute(&updated, name, spec.Routes[name]); err != nil {
 			return err
 		}
+	}
+
+	if err := updated.Validate(); err != nil {
+		return err
 	}
 
 	return d.change(updated)
