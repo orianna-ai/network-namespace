@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -940,6 +941,51 @@ func TestRemoveDocker(t *testing.T) {
 	}
 }
 
+// TestMovingExternalIPRemovesBeforeServing checks that moving the route to Docker to another
+// external IP on the same Docker daemon removes the namespace's objects before the new proxy
+// serves, so nothing a command inside creates through it meanwhile is removed.
+func TestMovingExternalIPRemovesBeforeServing(t *testing.T) {
+	docker := startRemoveDocker(t)
+	route := api.Route{ToDocker: &api.ToDocker{DockerHost: docker.host}}
+
+	d, err := Start(paths.RootDir(t.TempDir()), "moved", api.NamespaceSpec{
+		Routes: map[string]api.Route{"docker": route},
+	})
+	if err != nil {
+		t.Skipf("can't start a namespace here: %v", err)
+	}
+	defer d.Close()
+
+	var served atomic.Bool
+
+	docker.onDelete = func() {
+		listeners, _ := d.ns.Listeners()
+		if slices.ContainsFunc(listeners, listensOn(2376)) {
+			served.Store(true)
+		}
+	}
+
+	moved := &api.ToDocker{InternalPort: 2376, ExternalIP: "127.0.0.9", DockerHost: docker.host}
+
+	err = d.replace(api.NamespaceSpec{Routes: map[string]api.Route{"docker": {ToDocker: moved}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(docker.removed()) == 0 {
+		t.Error("removed nothing")
+	}
+
+	if served.Load() {
+		t.Error("the new proxy served while the namespace's objects were removed")
+	}
+}
+
+// listensOn reports whether a listener is on `port`.
+func listensOn(port uint16) func(sockdiag.Listener) bool {
+	return func(l sockdiag.Listener) bool { return l.Port == port }
+}
+
 // removeDocker is a fake Docker daemon with one container, volume and network, which records
 // what's removed.
 type removeDocker struct {
@@ -951,6 +997,9 @@ type removeDocker struct {
 
 	// deleted are the paths of the objects removed.
 	deleted []string
+
+	// onDelete, if set, is called as each object is removed.
+	onDelete func()
 }
 
 // startRemoveDocker serves a fake Docker daemon on a Unix socket until the test ends.
@@ -977,6 +1026,10 @@ func startRemoveDocker(t *testing.T) *removeDocker {
 func (f *removeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodDelete:
+		if f.onDelete != nil {
+			f.onDelete()
+		}
+
 		f.mu.Lock()
 		f.deleted = append(f.deleted, r.URL.Path)
 		f.mu.Unlock()

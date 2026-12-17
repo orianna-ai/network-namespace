@@ -366,15 +366,14 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 		}
 	}
 
-	before := d.runningDocker()
-
 	if err := d.update(spec, ports); err != nil {
 		return err
 	}
 
+	before := withDockerDefaults(d.spec.ToDocker())
 	d.spec = spec
 
-	d.removeDocker(before, d.runningDocker())
+	d.removeDocker(before, withDockerDefaults(spec.ToDocker()))
 
 	return nil
 }
@@ -755,7 +754,9 @@ func (d *Daemon) answer(destination netip.AddrPort, datagram []byte) []byte {
 // ports of running containers stay forwarded across a change, or a failed update's rollback. A
 // route's external IP is locked while the namespace uses it, so another namespace can't, and stays
 // locked once the route is removed, until removeDocker has removed its containers. A route that
-// names none keeps the one the namespace holds, or gets a free one.
+// names none keeps the one the namespace holds, or gets a free one. A route that moves to another
+// external IP on the same Docker daemon removes the namespace's objects first, as removeIfMoved
+// says.
 func (d *Daemon) setDocker(route *api.ToDocker) error {
 	if route != nil && d.docker != nil && sameDocker(*route, d.dockerRoute) {
 		return nil
@@ -779,7 +780,9 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 		return err
 	}
 
+	previous := d.dockerRoute
 	d.closeDocker()
+	removeIfMoved(proxy, previous, route.DockerHost, held.ip)
 
 	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.InternalPort))
 	if err != nil {
@@ -799,6 +802,24 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	return nil
 }
 
+// removeIfMoved removes the namespace's containers, volumes and networks through `proxy` if it
+// moves the route to Docker `previous` ran to another external IP, `ip`, on the same Docker daemon,
+// `dockerHost`, as they publish on the IP the namespace is about to release. It runs once the old
+// proxy has closed and before the new one serves, so nothing a command inside creates through
+// either is removed, and before the old IP is released, so no other namespace takes it while
+// they still publish on it. A route moved to another daemon has its objects removed by
+// removeDocker instead, as they're on the daemon it leaves.
+func removeIfMoved(
+	proxy *dockerproxy.Proxy,
+	previous api.ToDocker,
+	dockerHost string,
+	ip netip.Addr,
+) {
+	if previous.DockerHost == dockerHost && previous.ExternalIP != ip.String() {
+		proxy.Remove()
+	}
+}
+
 // releaseIfNew releases `held`, unless it's the IP the namespace holds.
 func (d *Daemon) releaseIfNew(held *heldIP) {
 	if held != d.heldIP {
@@ -806,26 +827,12 @@ func (d *Daemon) releaseIfNew(held *heldIP) {
 	}
 }
 
-// runningDocker is the route to Docker the namespace runs, with its external IP, or nil without
-// one.
-func (d *Daemon) runningDocker() *api.ToDocker {
-	if d.docker == nil {
-		return nil
-	}
-
-	route := d.dockerRoute
-
-	return &route
-}
-
 // removeDocker removes the namespace's containers, volumes and networks from the Docker daemon of
-// `before`, the route to Docker it ran, once a change has removed that route or moved it to
-// another daemon or external IP, as its containers publish on an IP the namespace may no longer
-// hold. Without a route to Docker, it then releases the external IP, which those containers
-// published on until now.
+// `before`, the route to Docker it had, once a change has removed that route or moved it to
+// another daemon. Without a route to Docker, it then releases the external IP, which those
+// containers published on until now.
 func (d *Daemon) removeDocker(before, after *api.ToDocker) {
-	if before == nil || (after != nil && after.DockerHost == before.DockerHost &&
-		after.ExternalIP == before.ExternalIP) {
+	if before == nil || (after != nil && after.DockerHost == before.DockerHost) {
 		return
 	}
 
