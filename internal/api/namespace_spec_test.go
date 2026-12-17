@@ -3,7 +3,6 @@ package api
 import (
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -100,55 +99,6 @@ func TestOneRouteToDocker(t *testing.T) {
 	}
 }
 
-// TestSortedRoutes checks that SortedRoutes lists the spec's routes in the order of their names.
-func TestSortedRoutes(t *testing.T) {
-	tests := []struct {
-		name   string
-		routes map[string]string
-		want   []string
-	}{
-		{name: "none", routes: nil, want: []string{}},
-		{
-			name:   "several",
-			routes: map[string]string{"web": "to-internet", "db": "to-host", "api": "from-host"},
-			want:   []string{"from-host", "to-host", "to-internet"},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			spec := NamespaceSpec{Routes: map[string]Route{}}
-			for name, kind := range test.routes {
-				spec.Routes[name] = route(t, kind)
-			}
-
-			routes := spec.SortedRoutes()
-
-			got := make([]string, 0, len(routes))
-			for _, r := range routes {
-				got = append(got, r.String())
-			}
-
-			if !slices.Equal(got, test.want) {
-				t.Errorf("SortedRoutes() = %q, want %q", got, test.want)
-			}
-		})
-	}
-}
-
-// TestDockerDefaults checks that WithDefaults gives a route to Docker the default Docker host and
-// port inside.
-func TestDockerDefaults(t *testing.T) {
-	docker := NamespaceSpec{
-		Routes: map[string]Route{"docker": route(t, "to-docker --external-ip 127.0.0.2")},
-	}.WithDefaults().
-		ToDocker()
-
-	if docker.DockerHost != DefaultDockerHost || docker.InternalPort != DefaultDockerInternalPort {
-		t.Errorf("Docker() = %+v, want the default Docker host and port", docker)
-	}
-}
-
 // TestWithDockerHost checks that routes to Docker that name no Docker daemon get the caller's
 // DOCKER_HOST, and that the others keep theirs.
 func TestWithDockerHost(t *testing.T) {
@@ -233,13 +183,11 @@ func TestAddRoute(t *testing.T) {
 			},
 		},
 		{
-			name:    "a new route to the internet blocks the defaults",
+			name:    "a new route to the internet as given",
 			routes:  map[string]string{},
 			addName: "to-internet",
 			add:     "to-internet --external-port 443",
-			want: map[string]string{
-				"to-internet": "to-internet --external-port 443" + defaultBlockFlags(),
-			},
+			want:    map[string]string{"to-internet": "to-internet --external-port 443"},
 		},
 	}
 
@@ -311,54 +259,39 @@ func TestValidateRoutes(t *testing.T) {
 	}
 }
 
-// TestDefaultBlocks checks where a route to the internet gets DefaultBlockedCIDRs: a new route that
-// names no ranges gets them, one that names some blocks exactly those, and an empty list blocks
-// none, whether the spec is created or the route added. BlockingDefaults, as route's flags use,
-// adds the ranges a route names to the defaults.
-func TestDefaultBlocks(t *testing.T) {
-	none := Route{ToInternet: &ToInternet{BlockedCIDRs: []string{}}}
-	some := route(t, "to-internet --blocked-cidr 1.1.1.1")
-	defaultsAndSome := "to-internet" + strings.Replace(defaultBlockFlags(),
-		" --blocked-cidr 10.0.0.0/8", " --blocked-cidr 1.1.1.1/32 --blocked-cidr 10.0.0.0/8", 1)
-
+// TestAddRouteAsGiven checks that a route added, or a spec created, keeps the route as it's given,
+// with nothing filled in: a route to the internet keeps the ranges it names, and no others.
+func TestAddRouteAsGiven(t *testing.T) {
 	tests := []struct {
 		name  string
-		route Route
-		want  string
+		route string
 	}{
-		{name: "naming no ranges", route: route(t, "to-internet"),
-			want: "to-internet" + defaultBlockFlags()},
-		{name: "naming some", route: some, want: "to-internet --blocked-cidr 1.1.1.1/32"},
-		{name: "with an empty list", route: none, want: "to-internet"},
-		{name: "naming some, from flags", route: some.BlockingDefaults(nil),
-			want: defaultsAndSome},
-		{name: "with an empty list, from flags", route: none.BlockingDefaults(nil),
-			want: "to-internet"},
+		{name: "naming no ranges", route: "to-internet"},
+		{name: "naming some", route: "to-internet --blocked-cidr 1.1.1.1/32"},
+		{
+			name:  "allowing some",
+			route: "to-internet --blocked-cidr 1.1.1.1/32 --allowed-cidr 10.0.0.0/8",
+		},
+		{name: "to Docker", route: "to-docker"},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			created := NamespaceSpec{Routes: map[string]Route{"r": test.route}}.WithDefaultBlocks()
+			created := NamespaceSpec{Routes: map[string]Route{"r": route(t, test.route)}}.
+				WithDefaults()
 
 			var added NamespaceSpec
-			if err := added.AddRoute("r", test.route); err != nil {
+			if err := added.AddRoute("r", route(t, test.route)); err != nil {
 				t.Fatal(err)
 			}
 
 			for _, spec := range []NamespaceSpec{created, added} {
-				if got := spec.Routes["r"].String(); got != test.want {
-					t.Errorf("route = %q, want %q", got, test.want)
+				if got := spec.Routes["r"].String(); got != test.route {
+					t.Errorf("route = %q, want %q", got, test.route)
 				}
 			}
 		})
 	}
-}
-
-// defaultBlockFlags are DefaultBlockedCIDRs as String writes a route's flags.
-func defaultBlockFlags() string {
-	cidrs := slices.Sorted(slices.Values(DefaultBlockedCIDRs))
-
-	return " --blocked-cidr " + strings.Join(cidrs, " --blocked-cidr ")
 }
 
 // spec is a spec of `routes`, by name, each as route takes it.

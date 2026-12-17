@@ -5,8 +5,6 @@ package cmd
 import (
 	"cmp"
 	"errors"
-	"fmt"
-	"net/netip"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -49,6 +47,10 @@ var routeListFields = []routeField{
 			"e.g. a cluster's service range",
 	},
 	{
+		"allowed-cidr",
+		"reach this range, a `CIDR` or an IP, though it's blocked, e.g. a cluster's pod range",
+	},
+	{
 		"blocked-domain",
 		"answer DNS queries for this `NAME`, and every name under it, with NXDOMAIN",
 	},
@@ -60,10 +62,6 @@ var (
 
 	// routeRemove is route's --remove: the names of the routes to remove.
 	routeRemove []string
-
-	// routeAllowed is route's --allowed-cidr: the ranges a route to the internet reaches, though
-	// they're blocked.
-	routeAllowed []string
 )
 
 // routeCmd is the route command.
@@ -71,8 +69,9 @@ var routeCmd = &cobra.Command{
 	Use:   "route NAMESPACE (KIND [--name ROUTE] [--FIELD VALUE]... | --remove ROUTE...)",
 	Short: "Add, replace or remove a running network namespace's named routes",
 	Long: `Change the routes of the running namespace NAMESPACE. route prints nothing on success:
-get prints the namespace as JSON, with the host ports and addresses its routes picked. Commands
-running in it keep running. Each route has a name, unique in its namespace.
+get prints the namespace as JSON: its routes as given, and in status.routes, each as it runs,
+with the host ports and addresses it picked. Commands running in it keep running. Each route
+has a name, unique in its namespace.
 
   route NAMESPACE KIND [--name ROUTE] [--FIELD VALUE]...
       Add a route of the kind KIND named ROUTE, in place of the route of that name if there is
@@ -92,24 +91,25 @@ Kinds and their fields:
   from-host [--internal-port PORT [--external-port PORT]] [--external-ip IP]
       Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
       every address), and carry each connection to --internal-port inside. Without
-      --external-port, it takes a free port, which get shows as the route's external_port.
+      --external-port, it takes a free port, which get's status.routes shows.
       Without --internal-port, forward every TCP port listening inside, each from a free host
       port on --external-ip: the ports get's status.listening_ports lists. A host port opens when
       a port starts listening inside and closes, with its connections, when it stops; a port
-      that listens again may get another host port. get shows each in the route's
-      forwarded_ports, as {"internal_port": P, "external_port": HOST_PORT}, sorted by P. get
-      forwards what it lists as listening before it answers, so once
-      wait --listening-tcp-port P returns, get has P's host port; the namespace also looks every
-      second on its own. A route for a port comes before a route for every port: P is then
-      carried by its own route, whose external_port get shows, and isn't in forwarded_ports.
-      --external-port needs --internal-port.
+      that listens again may get another host port. get's status.routes shows each forwarded
+      port as a from-host route of its own, {"route": ROUTE, "from_host": {"external_ip": IP,
+      "external_port": HOST_PORT, "internal_port": P}}. get forwards what it lists as listening
+      before it answers, so once wait --listening-tcp-port P returns, get has P's host port; the
+      namespace also looks every second on its own. A route for a port comes before a route for
+      every port: P is then carried by its own route alone. --external-port needs
+      --internal-port.
   to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--allowed-cidr CIDR]...
               [--blocked-domain NAME]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
       resolvers, but not the host's own addresses, nor the ranges that aren't on the internet
       (private, link-local, special-purpose), nor the --blocked-cidr ranges, which add to those.
       --allowed-cidr reaches a range all the same, even one inside a blocked range, such as a
-      cluster's services on 10.0.0.0/8. get shows the ranges blocked, as blocked_cidrs.
+      cluster's services on 10.0.0.0/8. get's status.routes shows every range blocked, as
+      blocked_cidrs.
       DNS queries over UDP for a --blocked-domain, or a name under it, get NXDOMAIN; a command
       that uses an IP, its own resolver, DNS over TCP or HTTPS gets past that, so pair it with
       --blocked-cidr where that matters.
@@ -126,9 +126,10 @@ Kinds and their fields:
       --docker-host is the daemon, written as DOCKER_HOST is: unix:///var/run/docker.sock or
       tcp://127.0.0.1:2375, route's own DOCKER_HOST by default, or unix:///var/run/docker.sock.
       Containers publish their ports on --external-ip, a loopback address other than 127.0.0.1,
-      a free one by default, which get shows. Those ports reach localhost inside. Removing the
-      route, or giving it another --docker-host, removes the containers, volumes and networks the
-      namespace created on its daemon. A namespace has at most one route to Docker.
+      a free one by default, which get's status.routes shows. Those ports reach localhost
+      inside. Removing the route, or giving it another --docker-host, removes the containers,
+      volumes and networks the namespace created on its daemon. A namespace has at most one
+      route to Docker.
 A GKE cluster's service range is public address space: block it with --blocked-cidr. The host's
 DNS resolvers stay reachable on port 53 whatever is blocked.
 
@@ -147,7 +148,7 @@ its --external-ip while it uses it. Ports of its running containers stay forward
 restarts of the containers and of the daemon.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
-  network-namespace route web from-host --internal-port 8080   # get shows the port it picked
+  network-namespace route web from-host --internal-port 8080   # status.routes shows its port
   network-namespace route web from-host   # every port inside, each on a free host port
   network-namespace route web to-internet --blocked-cidr 34.118.224.0/20
   network-namespace route web to-host --internal-port 5432 --external-port 15432
@@ -185,8 +186,6 @@ func init() {
 	flags.StringVar(&routeName, "name", "",
 		"the `ROUTE` name of the route to add (default its kind and port, as from-host-3000)")
 	flags.StringArrayVar(&routeRemove, "remove", nil, "remove the route named `ROUTE`")
-	flags.StringArrayVar(&routeAllowed, "allowed-cidr", nil,
-		"reach this range, a `CIDR` or an IP, though it's blocked, e.g. a cluster's pod range")
 }
 
 // addRoute adds the route KIND [--FIELD VALUE]... to the namespace, as --name or the name its kind
@@ -201,13 +200,8 @@ func addRoute(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	allowed, err := allowedCIDRs(route)
-	if err != nil {
-		return err
-	}
-
 	name := cmp.Or(routeName, route.DefaultName())
-	spec := api.NamespaceSpec{Routes: map[string]api.Route{name: route.BlockingDefaults(allowed)}}
+	spec := api.NamespaceSpec{Routes: map[string]api.Route{name: route}}
 
 	_, err = client.New(rootDir, args[0]).
 		AddRoutes(cmd.Context(), spec.WithDockerHost(os.Getenv("DOCKER_HOST")))
@@ -217,33 +211,13 @@ func addRoute(cmd *cobra.Command, args []string) error {
 
 // removeRoutes removes the routes --remove names from the namespace.
 func removeRoutes(cmd *cobra.Command, args []string) error {
-	if len(args) != 1 || routeName != "" || len(routeAllowed) > 0 || len(changedFields(cmd)) > 0 {
+	if len(args) != 1 || routeName != "" || len(changedFields(cmd)) > 0 {
 		return errors.New("give --remove ROUTE alone, without a KIND or fields")
 	}
 
 	_, err := client.New(rootDir, args[0]).RemoveRoutes(cmd.Context(), routeRemove)
 
 	return err
-}
-
-// allowedCIDRs are the ranges --allowed-cidr gives, which only a route to the internet takes.
-func allowedCIDRs(route api.Route) ([]netip.Prefix, error) {
-	if len(routeAllowed) > 0 && route.ToInternet == nil {
-		return nil, errors.New("only to-internet takes --allowed-cidr")
-	}
-
-	allowed := make([]netip.Prefix, 0, len(routeAllowed))
-
-	for _, cidr := range routeAllowed {
-		prefix, err := api.ParseCIDR(cidr)
-		if err != nil {
-			return nil, fmt.Errorf("--allowed-cidr %q isn't a CIDR or an IP", cidr)
-		}
-
-		allowed = append(allowed, prefix)
-	}
-
-	return allowed, nil
 }
 
 // parseRoute is the route of the kind `kind` that the field flags given on the command line

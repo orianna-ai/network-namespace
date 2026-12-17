@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -44,7 +43,8 @@ const (
 	MaxMTU = 65520
 )
 
-// WithDefaults fills in the spec's empty fields that have defaults.
+// WithDefaults fills in the spec's subnet and MTU if they're empty. Its routes stay as they're
+// given: what the namespace picks for them shows in status.routes.
 func (s NamespaceSpec) WithDefaults() NamespaceSpec {
 	if s.Subnet == "" {
 		s.Subnet = DefaultSubnet
@@ -57,16 +57,6 @@ func (s NamespaceSpec) WithDefaults() NamespaceSpec {
 	s.Routes = maps.Clone(s.Routes)
 	if s.Routes == nil {
 		s.Routes = map[string]Route{}
-	}
-
-	for name, route := range s.Routes {
-		if route.ToDocker != nil {
-			docker := *route.ToDocker
-			docker.DockerHost = cmp.Or(docker.DockerHost, DefaultDockerHost)
-			docker.InternalPort = cmp.Or(docker.InternalPort, DefaultDockerInternalPort)
-			route.ToDocker = &docker
-			s.Routes[name] = route
-		}
 	}
 
 	return s
@@ -181,16 +171,6 @@ func (s NamespaceSpec) RouteNames() []string {
 	return slices.Sorted(maps.Keys(s.Routes))
 }
 
-// SortedRoutes are the spec's routes, sorted by name.
-func (s NamespaceSpec) SortedRoutes() []Route {
-	routes := make([]Route, 0, len(s.Routes))
-	for _, name := range s.RouteNames() {
-		routes = append(routes, s.Routes[name])
-	}
-
-	return routes
-}
-
 // HasRoute reports whether the spec has a route of the kind `kind`.
 func (s NamespaceSpec) HasRoute(kind string) bool {
 	for _, route := range s.Routes {
@@ -204,8 +184,7 @@ func (s NamespaceSpec) HasRoute(kind string) bool {
 
 // AddRoute adds `route` as `name`, in place of the route of that name if there is one. It's an
 // error, which adds nothing, if it clashes with a route of another name: a from_host route on the
-// same host port and address. A route to the internet that names no blocked_cidrs blocks
-// DefaultBlockedCIDRs.
+// same host port and address.
 func (s *NamespaceSpec) AddRoute(name string, route Route) error {
 	if err := CheckClash(s.Routes, name, route); err != nil {
 		return err
@@ -215,20 +194,9 @@ func (s *NamespaceSpec) AddRoute(name string, route Route) error {
 		s.Routes = map[string]Route{}
 	}
 
-	s.Routes[name] = route.withDefaultBlocks()
+	s.Routes[name] = route
 
 	return nil
-}
-
-// WithDefaultBlocks gives each route to the internet that names no blocked_cidrs
-// DefaultBlockedCIDRs, and leaves the others as they are.
-func (s NamespaceSpec) WithDefaultBlocks() NamespaceSpec {
-	s.Routes = maps.Clone(s.Routes)
-	for name, route := range s.Routes {
-		s.Routes[name] = route.withDefaultBlocks()
-	}
-
-	return s
 }
 
 // ToDocker is the spec's route to Docker, if any.

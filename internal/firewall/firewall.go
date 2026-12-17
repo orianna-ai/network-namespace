@@ -25,8 +25,9 @@ import (
 // Policy is where a namespace's command may connect. The namespace has only IPv4, so every
 // destination is an IPv4 address.
 type Policy struct {
-	// Routes are the namespace's routes; those to the internet and the host decide where commands
-	// may connect.
+	// Routes are the namespace's routes as they run, with every value filled in, such as every
+	// range a route to the internet blocks; those to the internet and the host decide where
+	// commands may connect.
 	Routes []api.Route
 
 	// Gateway is the namespace's gateway address. It reaches the host's localhost.

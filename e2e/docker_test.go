@@ -71,7 +71,7 @@ func dockerRoute(t *testing.T, c cli, name string) api.ToDocker {
 		t.Fatalf("get %s: %q", name, out)
 	}
 
-	for _, route := range namespace.Routes {
+	for _, route := range namespace.Status.Routes {
 		if route.ToDocker != nil {
 			return *route.ToDocker
 		}
