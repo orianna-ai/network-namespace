@@ -3,7 +3,6 @@
 package cmd
 
 import (
-	"errors"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -37,7 +36,8 @@ NAME is already running, create isn't an error: it leaves the namespace running 
 65520. Neither can change on a running namespace: delete it first.
 
 Concurrent creates of one name are safe: one creates the namespace, and the others find it
-running. With --replace, each concurrent create replaces the namespace the others created.`,
+running. Concurrent creates with --replace take turns, each replacing the namespace the one before
+created.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace create web
   network-namespace create web --subnet 10.8.0.0/24
@@ -55,14 +55,12 @@ running. With --replace, each concurrent create replaces the namespace the other
 			return err
 		}
 
+		create := client.Create
 		if createReplace {
-			err := client.New(rootDir, name).Delete(cmd.Context())
-			if err != nil && !errors.Is(err, client.ErrNotRunning) {
-				return err
-			}
+			create = client.Replace
 		}
 
-		_, err := client.Create(cmd.Context(), rootDir, name, spec)
+		_, err := create(cmd.Context(), rootDir, name, spec)
 
 		return err
 	},

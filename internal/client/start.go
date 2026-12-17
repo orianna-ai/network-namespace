@@ -60,6 +60,28 @@ func Create(
 	return start(ctx, root, name, spec)
 }
 
+// Replace ends the namespace `name` in `root` if it's running, and starts it afresh with `spec`. It
+// holds the namespace's lock from the end to the start, so concurrent replacements each replace the
+// namespace the one before started.
+func Replace(
+	ctx context.Context,
+	root paths.RootDir,
+	name string,
+	spec api.NamespaceSpec,
+) (api.Namespace, error) {
+	unlock, err := lock(root.Namespace(name))
+	if err != nil {
+		return api.Namespace{}, err
+	}
+	defer unlock()
+
+	if err := New(root, name).end(ctx); err != nil && !errors.Is(err, ErrNotRunning) {
+		return api.Namespace{}, err
+	}
+
+	return start(ctx, root, name, spec)
+}
+
 // start starts the namespace's daemon in the background, waits until it serves its API or says why
 // it can't, and returns the namespace. If the daemon ends without saying why, the error is what it
 // logged.
