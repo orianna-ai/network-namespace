@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/paths"
 )
 
@@ -509,6 +510,29 @@ func inboundPorts(tb testing.TB, out string) []int {
 	}
 
 	slices.Sort(ports)
+
+	return ports
+}
+
+// forwardedPorts returns the host port of each port inside that the from-host route for every
+// port named `route` forwards, in a namespace as get prints it.
+func forwardedPorts(t *testing.T, out, route string) map[int]int {
+	t.Helper()
+
+	var namespace api.Namespace
+	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+
+	from := namespace.Routes[route].FromHost
+	if from == nil {
+		t.Fatalf("no from-host route %s: %s", route, out)
+	}
+
+	ports := map[int]int{}
+	for _, forwarded := range from.ForwardedPorts {
+		ports[int(forwarded.InternalPort)] = int(forwarded.ExternalPort)
+	}
 
 	return ports
 }

@@ -82,13 +82,30 @@ as a terminal does. If `exec` ends first, even killed with `SIGKILL`, the group 
 | `to-docker` | commands inside use a Docker daemon |
 
 Every route has a name. Without `--name`, it's named after its kind and port, such as
-`from-host-3000` or `to-internet`. Adding a route with a name that's taken replaces that route.
+`from-host-3000`, or `from-host` and `to-internet` for every port. Adding a route with a name
+that's taken replaces that route.
 
 ```sh
 network-namespace route web to-host --internal-port 5432              # the host's Postgres
 network-namespace route web to-internet --blocked-domain example.com  # all but example.com
 network-namespace route web --remove to-host-5432
 ```
+
+A `from-host` route without `--internal-port` forwards every TCP port listening inside, each from
+a free host port, as Docker's `-P` does. It's for ports nobody knows in advance, such as Chromium's
+`--remote-debugging-port=0`. `get` shows them in the route's `forwarded_ports`:
+
+```sh
+network-namespace route web from-host        # named from-host
+network-namespace exec web -- chromium --headless --remote-debugging-port=0 &
+network-namespace wait web --listening-tcp-port "$PORT"   # the port inside, however you learn it
+network-namespace get web | jq --argjson p "$PORT" \
+  '.routes["from-host"].from_host.forwarded_ports[] | select(.internal_port == $p).external_port'
+```
+
+A host port opens when a port starts listening inside and closes when it stops; a port that
+listens again may get another host port. Once `wait` sees a port, `get` has its host port. A
+`from-host` route for a port comes before the route for every port.
 
 A few things worth knowing:
 

@@ -107,7 +107,18 @@ type Daemon struct {
 
 	// localhostFallback is whether the localhost fallback is on.
 	localhostFallback bool
+
+	// insidePorts are the TCP ports listening inside when the namespace last looked, which its
+	// from_host routes for every port forward.
+	insidePorts []uint16
 }
+
+// forwardInterval is how often the namespace looks for ports that start or stop listening inside,
+// to open and close their host ports on from_host routes for every port. Get looks too, so a port
+// get or wait sees listening is forwarded in that same answer; the interval only bounds how long a
+// port nobody asked about waits for its host port, and how long a stopped one's stays open. A
+// second keeps both short for a person, and costs one socket dump per namespace a second.
+const forwardInterval = time.Second
 
 // Start starts the namespace `name` in `root` as `spec` describes.
 func Start(root paths.RootDir, name string, spec api.NamespaceSpec) (*Daemon, error) {
@@ -178,13 +189,69 @@ func Start(root paths.RootDir, name string, spec api.NamespaceSpec) (*Daemon, er
 		d.Close()
 	}()
 
+	go d.watch()
+
 	return d, nil
 }
 
+// watch forwards the ports listening inside on the routes for every port, every forwardInterval,
+// until the namespace ends.
+func (d *Daemon) watch() {
+	ticker := time.NewTicker(forwardInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-d.done:
+			return
+		case <-ticker.C:
+			d.mu.Lock()
+			if forwardsEveryPort(d.spec) {
+				d.forward()
+			}
+			d.mu.Unlock()
+		}
+	}
+}
+
+// forward looks at the ports listening inside and, if they changed and a route forwards every
+// port, opens and closes host ports to match. It returns the ports, or none if it can't list
+// them. The caller holds d.mu.
+func (d *Daemon) forward() []uint16 {
+	ports, err := d.listening()
+	if err != nil {
+		return []uint16{}
+	}
+
+	if d.closed || !forwardsEveryPort(d.spec) || slices.Equal(ports, d.insidePorts) {
+		return ports
+	}
+
+	d.insidePorts = ports
+	if err := d.apply(d.spec); err != nil {
+		slog.Error("forward the ports listening inside", "ports", ports, "err", err)
+	}
+
+	return ports
+}
+
+// forwardsEveryPort reports whether `spec` has a from_host route for every port.
+func forwardsEveryPort(spec api.NamespaceSpec) bool {
+	for _, route := range spec.Routes {
+		if route.FromHost != nil && route.FromHost.EveryPort() {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Get describes the namespace: its routes as they run, with the host ports, external IP and Docker
-// daemon they picked filled in, and its status.
+// daemon they picked filled in, and its status. The ports a route for every port forwards are
+// those its status lists as listening.
 func (d *Daemon) Get() api.Namespace {
 	d.mu.Lock()
+	listening := d.forward()
 	spec := d.spec
 	spec.Routes = d.routes
 	d.mu.Unlock()
@@ -197,7 +264,7 @@ func (d *Daemon) Get() api.Namespace {
 			IP:             d.ip.String(),
 			GatewayIP:      d.gatewayIP.String(),
 			Dir:            string(d.root.Namespace(d.name)),
-			ListeningPorts: d.listening(),
+			ListeningPorts: listening,
 		},
 	}
 }
@@ -294,6 +361,12 @@ func (d *Daemon) RemoveRoutes(names []string) error {
 // change makes `spec` the namespace's spec. If that fails partway, the namespace goes back to
 // its spec as it was. The caller holds d.mu.
 func (d *Daemon) change(spec api.NamespaceSpec) error {
+	if forwardsEveryPort(spec) {
+		if ports, err := d.listening(); err == nil {
+			d.insidePorts = ports
+		}
+	}
+
 	if err := d.apply(spec); err != nil {
 		if restoreErr := d.apply(d.spec); restoreErr != nil {
 			slog.Error("restore the spec after a failed update", "err", restoreErr)
@@ -328,39 +401,14 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		return err
 	}
 
-	names := spec.RouteNames()
-
-	var fromHost []api.FromHost
-
-	for _, name := range names {
-		if route := spec.Routes[name]; route.FromHost != nil {
-			fromHost = append(fromHost, *route.FromHost)
-		}
-	}
+	names, fromHost := inboundRoutes(spec, d.insidePorts)
 
 	listening, err := d.inbound.Set(fromHost)
 	if err != nil {
 		return err
 	}
 
-	routes := make(map[string]api.Route, len(names))
-	policyRoutes := make([]api.Route, 0, len(names))
-
-	for _, name := range names {
-		route := spec.Routes[name]
-		policyRoutes = append(policyRoutes, route)
-
-		if route.FromHost != nil {
-			route.FromHost, listening = &listening[0], listening[1:]
-		}
-
-		if route.ToDocker != nil {
-			running := d.dockerRoute
-			route.ToDocker = &running
-		}
-
-		routes[name] = route
-	}
+	routes := runningRoutes(spec, names, listening, d.dockerRoute)
 
 	if host := spec.HasRoute(api.KindToHost); host != d.localhostFallback {
 		if err := d.ns.SetLocalhostFallback(host); err != nil {
@@ -371,7 +419,7 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 	}
 
 	d.policy.Store(&firewall.Policy{
-		Routes:    policyRoutes,
+		Routes:    spec.SortedRoutes(),
 		Gateway:   d.gatewayIP,
 		Localhost: d.localhostIP,
 		DNS:       d.dnsIP,
@@ -382,6 +430,88 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 	d.routes = routes
 
 	return nil
+}
+
+// inboundRoutes are the host ports `spec`'s from_host routes listen on, as Inbound.Set takes them,
+// with `ports` listening inside, and the names of the routes they're for, in the same order: each
+// route for a port, then, for each route for every port, one for each of `ports` that no route for
+// a port carries.
+func inboundRoutes(spec api.NamespaceSpec, ports []uint16) ([]string, []api.FromHost) {
+	var (
+		names    []string
+		fromHost []api.FromHost
+	)
+
+	carried := map[uint16]bool{}
+
+	for _, name := range spec.RouteNames() {
+		if route := spec.Routes[name].FromHost; route != nil && !route.EveryPort() {
+			names = append(names, name)
+			fromHost = append(fromHost, *route)
+			carried[route.InternalPort] = true
+		}
+	}
+
+	for _, name := range spec.RouteNames() {
+		route := spec.Routes[name].FromHost
+		if route == nil || !route.EveryPort() {
+			continue
+		}
+
+		for _, port := range ports {
+			if !carried[port] {
+				names = append(names, name)
+				fromHost = append(fromHost, api.FromHost{
+					ExternalIP:   route.ExternalIP,
+					InternalPort: port,
+				})
+			}
+		}
+	}
+
+	return names, fromHost
+}
+
+// runningRoutes are `spec`'s routes as they run: each from_host route with the host port in
+// `listening`, as Inbound.Set returned it for the route of that name in `names`, a route for every
+// port with each of those as a forwarded port, and the route to Docker as `docker`.
+func runningRoutes(
+	spec api.NamespaceSpec,
+	names []string,
+	listening []api.FromHost,
+	docker api.ToDocker,
+) map[string]api.Route {
+	routes := make(map[string]api.Route, len(spec.Routes))
+
+	for name, route := range spec.Routes {
+		if route.FromHost != nil && route.FromHost.EveryPort() {
+			ip := cmp.Or(route.FromHost.ExternalIP, api.DefaultFromHostExternalIP)
+			route.FromHost = &api.FromHost{ExternalIP: ip}
+		}
+
+		if route.ToDocker != nil {
+			route.ToDocker = &docker
+		}
+
+		routes[name] = route
+	}
+
+	for i, name := range names {
+		route := routes[name]
+
+		if route.FromHost.EveryPort() {
+			route.FromHost.ForwardedPorts = append(route.FromHost.ForwardedPorts, api.ForwardedPort{
+				InternalPort: listening[i].InternalPort,
+				ExternalPort: listening[i].ExternalPort,
+			})
+		} else {
+			route.FromHost = &listening[i]
+		}
+
+		routes[name] = route
+	}
+
+	return routes
 }
 
 // checkImmutable reports a change to a field that can't change while the namespace runs.
@@ -446,18 +576,14 @@ func (d *Daemon) Done() <-chan struct{} {
 
 // listening lists the ports commands inside listen on, which include the ports the namespace's
 // containers publish, as they're forwarded to localhost inside. The Docker API's own port isn't
-// one.
-func (d *Daemon) listening() []uint16 {
+// one. The caller holds d.mu.
+func (d *Daemon) listening() ([]uint16, error) {
 	listeners, err := d.ns.Listeners()
 	if err != nil {
-		return []uint16{}
+		return nil, err
 	}
 
-	d.mu.Lock()
-	dockerPort := d.dockerRoute.InternalPort
-	d.mu.Unlock()
-
-	return listeningPorts(listeners, dockerPort)
+	return listeningPorts(listeners, d.dockerRoute.InternalPort), nil
 }
 
 // listeningPorts are the ports of `listeners`, but for `dockerPort`, the Docker API's.

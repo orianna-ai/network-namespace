@@ -100,6 +100,42 @@ func TestOneRouteToDocker(t *testing.T) {
 	}
 }
 
+// TestSortedRoutes checks that SortedRoutes lists the spec's routes in the order of their names.
+func TestSortedRoutes(t *testing.T) {
+	tests := []struct {
+		name   string
+		routes map[string]string
+		want   []string
+	}{
+		{name: "none", routes: nil, want: []string{}},
+		{
+			name:   "several",
+			routes: map[string]string{"web": "to-internet", "db": "to-host", "api": "from-host"},
+			want:   []string{"from-host", "to-host", "to-internet"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			spec := NamespaceSpec{Routes: map[string]Route{}}
+			for name, kind := range test.routes {
+				spec.Routes[name] = route(t, kind)
+			}
+
+			routes := spec.SortedRoutes()
+
+			got := make([]string, 0, len(routes))
+			for _, r := range routes {
+				got = append(got, r.String())
+			}
+
+			if !slices.Equal(got, test.want) {
+				t.Errorf("SortedRoutes() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // TestDockerDefaults checks that WithDefaults gives a route to Docker the default Docker host and
 // port inside.
 func TestDockerDefaults(t *testing.T) {

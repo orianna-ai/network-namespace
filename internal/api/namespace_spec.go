@@ -181,6 +181,16 @@ func (s NamespaceSpec) RouteNames() []string {
 	return slices.Sorted(maps.Keys(s.Routes))
 }
 
+// SortedRoutes are the spec's routes, sorted by name.
+func (s NamespaceSpec) SortedRoutes() []Route {
+	routes := make([]Route, 0, len(s.Routes))
+	for _, name := range s.RouteNames() {
+		routes = append(routes, s.Routes[name])
+	}
+
+	return routes
+}
+
 // HasRoute reports whether the spec has a route of the kind `kind`.
 func (s NamespaceSpec) HasRoute(kind string) bool {
 	for _, route := range s.Routes {

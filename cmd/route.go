@@ -78,8 +78,9 @@ running in it keep running. Each route has a name, unique in its namespace.
       Add a route of the kind KIND named ROUTE, in place of the route of that name if there is
       one: the new route replaces it whole. A route on a host port a route of another name
       listens on is an error that names that route. Without --name, the route is named after its
-      kind and the port it's for: from-host-INTERNAL_PORT, to-host-INTERNAL_PORT, or to-host for
-      every port, to-internet-EXTERNAL_PORT, or to-internet for every port, and to-docker.
+      kind and the port it's for: from-host-INTERNAL_PORT, or from-host for every port,
+      to-host-INTERNAL_PORT, or to-host for every port, to-internet-EXTERNAL_PORT, or to-internet
+      for every port, and to-docker.
   route NAMESPACE --remove ROUTE [--remove ROUTE]...
       Remove the routes named ROUTE. A name the namespace has no route of is an error, and
       removes nothing.
@@ -88,10 +89,20 @@ route doesn't create a namespace: create does. A ROUTE name is up to 63 letters,
 digits, '.', '_' and '-', starting with a letter or digit.
 
 Kinds and their fields:
-  from-host --internal-port PORT [--external-port PORT] [--external-ip IP]
+  from-host [--internal-port PORT [--external-port PORT]] [--external-ip IP]
       Listen on the host's --external-port, on --external-ip (127.0.0.1 by default; 0.0.0.0 for
       every address), and carry each connection to --internal-port inside. Without
-      --external-port, it takes a free port, which get shows.
+      --external-port, it takes a free port, which get shows as the route's external_port.
+      Without --internal-port, forward every TCP port listening inside, each from a free host
+      port on --external-ip: the ports get's status.listening_ports lists. A host port opens when
+      a port starts listening inside and closes, with its connections, when it stops; a port
+      that listens again may get another host port. get shows each in the route's
+      forwarded_ports, as {"internal_port": P, "external_port": HOST_PORT}, sorted by P. get
+      forwards what it lists as listening before it answers, so once
+      wait --listening-tcp-port P returns, get has P's host port; the namespace also looks every
+      second on its own. A route for a port comes before a route for every port: P is then
+      carried by its own route, whose external_port get shows, and isn't in forwarded_ports.
+      --external-port needs --internal-port.
   to-internet [--external-port PORT] [--blocked-cidr CIDR]... [--allowed-cidr CIDR]...
               [--blocked-domain NAME]...
       Reach public addresses, on every port or only --external-port, and the host's DNS
@@ -137,6 +148,7 @@ restarts of the containers and of the daemon.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace route web from-host --internal-port 3000 --external-port 32001
   network-namespace route web from-host --internal-port 8080   # get shows the port it picked
+  network-namespace route web from-host   # every port inside, each on a free host port
   network-namespace route web to-internet --blocked-cidr 34.118.224.0/20
   network-namespace route web to-host --internal-port 5432 --external-port 15432
   network-namespace route web to-docker

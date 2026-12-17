@@ -43,6 +43,8 @@ Conditions:
       Holds while a TCP socket listens on PORT inside the namespace, on any address, as get's
       status.listening_ports shows: a command's, or a port a container of the namespace
       publishes. A UDP socket on PORT doesn't count, nor does a to-docker route's Docker API.
+      A from-host route for every port forwards PORT by the time wait sees it, so get shows its
+      host port in that route's forwarded_ports as soon as wait returns.
 
 wait asks the namespace every 100ms, and prints nothing on success. --timeout is a duration such
 as 30s, 2m or 1m30s, and must be positive; it's 60s by default, long enough for a dev server to

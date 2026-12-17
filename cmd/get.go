@@ -50,7 +50,11 @@ var getCmd = &cobra.Command{
 
 routes are the namespace's routes as they run, by name, with the values they picked filled in:
 the host port and external_ip of a from-host route given none, the default blocked_cidrs of a
-to-internet route, and the internal_port, external_ip and docker_host of a to-docker route.
+to-internet route, and the internal_port, external_ip and docker_host of a to-docker route. A
+from-host route for every port, one with no internal_port, shows the ports it forwards as
+forwarded_ports, a list of {"internal_port": P, "external_port": HOST_PORT} sorted by P, with
+none while nothing listens; each port in listening_ports is in it unless a from-host route for
+that port carries it.
 status is what's running: its helper's pid, which every command inside descends from, its ip,
 the gateway_ip that reaches the host, dir, the folder with its sockets, lock and log, and
 listening_ports, the TCP ports listening inside on any address, sorted: commands' and those the
@@ -58,7 +62,9 @@ namespace's containers publish, but not the port of a to-docker route's Docker A
 a UDP socket is never listed. wait waits for ports to show in it.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace get web
-  network-namespace get web | jq '.routes["from-host-3000"].from_host.external_port'`,
+  network-namespace get web | jq '.routes["from-host-3000"].from_host.external_port'
+  network-namespace get web | jq '.routes["from-host"].from_host.forwarded_ports[]
+    | select(.internal_port == 9222).external_port'`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := api.ValidateName(args[0]); err != nil {
