@@ -1078,26 +1078,62 @@ func TestRewriteRequestLimitsTheBody(t *testing.T) {
 	}
 }
 
-// TestSilentConnectionEnds checks that the proxy closes a connection that sends no request
-// within requestTimeout, so a command inside can't hold connections open forever.
+// TestSilentConnectionEnds checks that the proxy closes a connection that sends no request within
+// requestTimeout, whether it never sent one or has sent one already, so a command inside can't
+// hold connections open forever.
 func TestSilentConnectionEnds(t *testing.T) {
 	defer func(timeout time.Duration) { requestTimeout = timeout }(requestTimeout)
 
 	requestTimeout = 100 * time.Millisecond
 
-	proxy, _, _ := newProxy(t)
-	address := startProxy(t, proxy)
+	tests := []struct {
+		name string
 
-	conn, err := net.Dial("tcp", address)
+		// requests are sent before the connection falls silent.
+		requests int
+	}{
+		{name: "before a request", requests: 0},
+		{name: "after a request", requests: 1},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			proxy, _, _ := newProxy(t)
+			address := startProxy(t, proxy)
+
+			conn, err := net.Dial("tcp", address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+			reader := bufio.NewReader(conn)
+			for range test.requests {
+				readResponse(t, conn, reader)
+			}
+
+			_, err = io.Copy(io.Discard, reader)
+			if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+				t.Errorf("the connection didn't end: %v", err)
+			}
+		})
+	}
+}
+
+// readResponse sends a request the proxy passes to Docker on `conn`, and reads its response from
+// `reader`.
+func readResponse(t *testing.T, conn net.Conn, reader *bufio.Reader) {
+	t.Helper()
+
+	_, _ = io.WriteString(conn, "GET /containers/json HTTP/1.1\r\nHost: docker\r\n\r\n")
+
+	response, err := http.ReadResponse(reader, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
 
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-
-	_, err = io.Copy(io.Discard, conn)
-	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
-		t.Errorf("the connection didn't end: %v", err)
-	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	response.Body.Close()
 }

@@ -179,6 +179,7 @@ func (p *Proxy) Start(listener net.Listener) {
 		BaseContext:       func(net.Listener) context.Context { return p.ctx },
 		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelError),
 		ReadHeaderTimeout: requestTimeout,
+		IdleTimeout:       requestTimeout,
 	}
 
 	p.watching.Go(p.watchEvents)
@@ -270,8 +271,9 @@ func (p *Proxy) Close() {
 // ignores.
 const daemonHost = "docker"
 
-// requestTimeout is how long a command inside has to send a request's header once it connects, or
-// once its last request has ended, so one that sends nothing doesn't hold its connection forever.
+// requestTimeout is how long a command inside has to send a request's header once it connects,
+// and how long a connection may sit idle between requests, so one that sends nothing doesn't hold
+// its connection forever.
 var requestTimeout = 10 * time.Second
 
 // daemonTimeout bounds the proxy's own calls to the Docker daemon, so one that hangs can't hold up
