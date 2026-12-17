@@ -377,6 +377,131 @@ func TestForwardEveryPort(t *testing.T) {
 	}
 }
 
+// TestForwardsWriteFailure checks that a change whose forwards file can't be written fails and
+// closes the host ports it opened, so no other namespace's route to the host reaches a port the
+// file doesn't list, and that the change goes through once the file can be written: for a route
+// for a port when it's added again, and for a route for every port on the next look.
+func TestForwardsWriteFailure(t *testing.T) {
+	external := uint16(freeHostPort(t))
+	all := api.NamespaceSpec{Routes: map[string]api.Route{"all": {FromHost: &api.FromHost{}}}}
+	web := api.NamespaceSpec{Routes: map[string]api.Route{
+		"web": {FromHost: &api.FromHost{ExternalPort: external, InternalPort: 80}},
+	}}
+
+	tests := []struct {
+		name string
+
+		// spec is the namespace's spec when it starts.
+		spec api.NamespaceSpec
+
+		// fail makes the change that fails, and returns the port inside it forwards.
+		fail func(t *testing.T, d *Daemon) uint16
+
+		// retry makes the change again, or is nil if the namespace tries again by itself.
+		retry func(d *Daemon) error
+	}{
+		{
+			name: "a route for a port",
+			fail: func(t *testing.T, d *Daemon) uint16 {
+				t.Helper()
+
+				if err := d.AddRoutes(web); err == nil {
+					t.Error("AddRoutes succeeded without writing the forwards file")
+				}
+
+				if got := read(fmt.Sprintf("127.0.0.1:%d", external)); got != "" {
+					t.Errorf("host port %d answered %q after the change failed", external, got)
+				}
+
+				return 80
+			},
+			retry: func(d *Daemon) error { return d.AddRoutes(web) },
+		},
+		{
+			name: "a route for every port",
+			spec: all,
+			fail: func(t *testing.T, d *Daemon) uint16 {
+				t.Helper()
+
+				listener, err := d.ns.Listen("127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				t.Cleanup(func() { _ = listener.Close() })
+
+				if running := d.Get().Status.Routes["all"]; len(running) != 0 {
+					t.Errorf("status.routes.all = %q after the change failed, want none", running)
+				}
+
+				return uint16(listener.Addr().(*net.TCPAddr).Port)
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := paths.RootDir(t.TempDir())
+
+			d, err := Start(root, "unwritable", test.spec)
+			if err != nil {
+				t.Skipf("can't start a namespace here: %v", err)
+			}
+			defer d.Close()
+
+			path := root.Namespace("unwritable").ForwardsFile()
+			blockFile(t, path)
+
+			internal := test.fail(t, d)
+
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+
+			if test.retry != nil {
+				if err := test.retry(d); err != nil {
+					t.Fatalf("the change failed again once the file could be written: %v", err)
+				}
+			}
+
+			written := func() bool {
+				forwards, err := readForwards(path)
+				return err == nil && len(forwards) == 1 && forwards[0].InternalPort == internal
+			}
+
+			if !eventually(written, 3*forwardInterval) {
+				t.Errorf("the forwards file never listed port %d", internal)
+			}
+		})
+	}
+}
+
+// blockFile puts a folder that isn't empty at `path`, so no file can be written there.
+func blockFile(t *testing.T, path string) {
+	t.Helper()
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(path, "blocker"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// freeHostPort is a TCP port on the host's 127.0.0.1 that nothing listens on.
+func freeHostPort(t *testing.T) int {
+	t.Helper()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	return l.Addr().(*net.TCPAddr).Port
+}
+
 // TestAddRouteOnForwardedPort checks that adding a route on a forwarded port's host port is
 // refused, naming the route that holds it, unless the new route has that route's name.
 func TestAddRouteOnForwardedPort(t *testing.T) {

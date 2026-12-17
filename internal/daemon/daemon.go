@@ -227,8 +227,7 @@ func (d *Daemon) forward() []uint16 {
 		return ports
 	}
 
-	d.insidePorts = ports
-	if err := d.apply(d.spec); err != nil {
+	if err := d.update(d.spec, ports); err != nil {
 		slog.Error("forward the ports listening inside", "ports", ports, "err", err)
 	}
 
@@ -360,17 +359,14 @@ func (d *Daemon) RemoveRoutes(names []string) error {
 // change makes `spec` the namespace's spec. If that fails partway, the namespace goes back to
 // its spec as it was. The caller holds d.mu.
 func (d *Daemon) change(spec api.NamespaceSpec) error {
+	ports := d.insidePorts
 	if forwardsEveryPort(spec) {
-		if ports, err := d.listening(); err == nil {
-			d.insidePorts = ports
+		if listening, err := d.listening(); err == nil {
+			ports = listening
 		}
 	}
 
-	if err := d.apply(spec); err != nil {
-		if restoreErr := d.apply(d.spec); restoreErr != nil {
-			slog.Error("restore the spec after a failed update", "err", restoreErr)
-		}
-
+	if err := d.update(spec, ports); err != nil {
 		return err
 	}
 
@@ -378,6 +374,25 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 	d.spec = spec
 
 	d.removeDocker(before, withDockerDefaults(spec.ToDocker()))
+
+	return nil
+}
+
+// update runs `spec`'s routes with `ports` listening inside. If that fails partway, the namespace
+// goes back to its spec and the ports it saw as they were, which closes host ports it opened, so a
+// port that changed is tried again on the next look. The caller holds d.mu.
+func (d *Daemon) update(spec api.NamespaceSpec, ports []uint16) error {
+	previous := d.insidePorts
+	d.insidePorts = ports
+
+	if err := d.apply(spec); err != nil {
+		d.insidePorts = previous
+		if restoreErr := d.apply(d.spec); restoreErr != nil {
+			slog.Error("restore the spec after a failed update", "err", restoreErr)
+		}
+
+		return err
+	}
 
 	return nil
 }
@@ -678,7 +693,7 @@ func (d *Daemon) dial(network string, destination netip.AddrPort) (net.Conn, err
 		return d.ns.Dial(destination.Port())
 	}
 
-	target, err := d.policy.Load().Target(destination)
+	target, err := d.policy.Load().Target(network, destination)
 	if err != nil {
 		d.logRefused(destination, err)
 		return nil, err

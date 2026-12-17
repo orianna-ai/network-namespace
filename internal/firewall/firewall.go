@@ -78,21 +78,22 @@ type internetRoute struct {
 	blocked []netip.Prefix
 }
 
-// Target is where a connection a command inside opens to `destination` goes, or why it may not.
+// Target is where a connection a command inside opens over `network`, "tcp" or "udp", to
+// `destination` goes, or why it may not.
 //
 // A route to the host reaches the host's localhost through the gateway address, and through the
-// Localhost address the localhost fallback sends connections to, but for the ports other
+// Localhost address the localhost fallback sends connections to, but for the TCP ports other
 // namespaces forward from it. A route to the internet reaches
 // any address but the host's own and those in its blocked_cidrs, which by default are every range
 // that isn't on the internet. Any route to the internet reaches the host's DNS resolvers, and the
 // DNS address that stands for a loopback one, on port 53 whatever its --external-port, whichever
 // ranges it blocks, and even if a resolver is the host's own address, so names resolve.
-func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
+func (p *Policy) Target(network string, destination netip.AddrPort) (netip.AddrPort, error) {
 	address := destination.Addr()
 
 	switch {
 	case address == p.Gateway || address == p.Localhost:
-		return p.host(destination)
+		return p.host(network, destination)
 
 	case address == p.DNS || p.isResolver(destination):
 		return p.resolver(destination)
@@ -113,9 +114,10 @@ func (p *Policy) Target(destination netip.AddrPort) (netip.AddrPort, error) {
 	}
 }
 
-// host is where a connection to `destination`, the gateway or Localhost address, goes: to the
-// host port a route to the host carries its port to, unless another namespace forwards it.
-func (p *Policy) host(destination netip.AddrPort) (netip.AddrPort, error) {
+// host is where a connection over `network` to `destination`, the gateway or Localhost address,
+// goes: to the host port a route to the host carries its port to, unless it's TCP and another
+// namespace forwards that port, as from_host routes forward TCP only.
+func (p *Policy) host(network string, destination netip.AddrPort) (netip.AddrPort, error) {
 	port, ok := p.externalPort(destination.Port())
 	if !ok {
 		return netip.AddrPort{}, fmt.Errorf(
@@ -124,7 +126,7 @@ func (p *Policy) host(destination netip.AddrPort) (netip.AddrPort, error) {
 		)
 	}
 
-	if err := p.checkNotForwarded(port); err != nil {
+	if err := p.checkNotForwarded(network, port); err != nil {
 		return netip.AddrPort{}, fmt.Errorf("%s is the host's port %d, which %w", destination, port,
 			err)
 	}
@@ -132,10 +134,10 @@ func (p *Policy) host(destination netip.AddrPort) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(api.Localhost, port), nil
 }
 
-// checkNotForwarded refuses the host's `port` if another namespace forwards it, or if IsForwarded
-// can't tell.
-func (p *Policy) checkNotForwarded(port uint16) error {
-	if p.IsForwarded == nil {
+// checkNotForwarded refuses the host's TCP `port` if another namespace forwards it, or if
+// IsForwarded can't tell. Any other network's port is no namespace's.
+func (p *Policy) checkNotForwarded(network string, port uint16) error {
+	if network != "tcp" || p.IsForwarded == nil {
 		return nil
 	}
 
