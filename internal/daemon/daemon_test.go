@@ -145,6 +145,56 @@ func TestChangeRoutesByName(t *testing.T) {
 	}
 }
 
+// TestAddRoutesChecksTheSpec checks that adding routes is refused, and changes nothing, when the
+// spec they'd make is invalid, as with a second route to Docker, though each route is valid alone.
+func TestAddRoutesChecksTheSpec(t *testing.T) {
+	docker := func(port uint16) api.Route {
+		return api.Route{
+			ToDocker: &api.ToDocker{InternalPort: port, DockerHost: "unix:///none.sock"},
+		}
+	}
+
+	tests := []struct {
+		name    string
+		routes  map[string]api.Route
+		wantErr bool
+		want    []string
+	}{
+		{
+			name:   "a route to Docker in place of its own",
+			routes: map[string]api.Route{"a": docker(2376)},
+			want:   []string{"a"},
+		},
+		{
+			name:    "a second route to Docker",
+			routes:  map[string]api.Route{"b": docker(2376)},
+			wantErr: true,
+			want:    []string{"a"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			spec := api.NamespaceSpec{Routes: map[string]api.Route{"a": docker(2375)}}
+
+			d, err := Start(paths.RootDir(t.TempDir()), "checked", spec)
+			if err != nil {
+				t.Skipf("can't start a namespace here: %v", err)
+			}
+			defer d.Close()
+
+			err = d.AddRoutes(api.NamespaceSpec{Routes: test.routes})
+			if (err != nil) != test.wantErr {
+				t.Errorf("AddRoutes: %v, want an error: %t", err, test.wantErr)
+			}
+
+			if got := d.Get().RouteNames(); !slices.Equal(got, test.want) {
+				t.Errorf("routes = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // TestListeningPorts checks which ports status.listening_ports shows: every port listening inside,
 // those forwarded to the namespace's containers too, but not the Docker API's.
 func TestListeningPorts(t *testing.T) {

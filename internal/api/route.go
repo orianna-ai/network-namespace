@@ -214,6 +214,7 @@ func without(cidr string, allowed []netip.Prefix) []netip.Prefix {
 }
 
 // ParseCIDR parses `cidr`, an address range as 10.0.0.0/8, or a bare IP as a range of one address.
+// An IPv4-mapped IPv6 range is the IPv4 range it maps.
 func ParseCIDR(cidr string) (netip.Prefix, error) {
 	if ip, err := netip.ParseAddr(cidr); err == nil {
 		return netip.PrefixFrom(ip.Unmap(), ip.Unmap().BitLen()), nil
@@ -224,7 +225,24 @@ func ParseCIDR(cidr string) (netip.Prefix, error) {
 		return netip.Prefix{}, fmt.Errorf("%q isn't a CIDR or an IP", cidr)
 	}
 
-	return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()).Masked(), nil
+	if prefix.Addr().Is4In6() {
+		return unmapPrefix(prefix)
+	}
+
+	return prefix.Masked(), nil
+}
+
+// unmapPrefix is `prefix`, an IPv4-mapped IPv6 range, as the IPv4 range it maps. It's an error if
+// `prefix` is wider than ::ffff:0:0/96, as it then holds addresses that map none.
+func unmapPrefix(prefix netip.Prefix) (netip.Prefix, error) {
+	const mappedBits = 96
+
+	if prefix.Bits() < mappedBits {
+		return netip.Prefix{}, fmt.Errorf(
+			"%s is wider than the IPv4-mapped range ::ffff:0:0/96", prefix)
+	}
+
+	return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-mappedBits).Masked(), nil
 }
 
 // ToHost lets commands inside reach the host's localhost: at the gateway address, and at 127.0.0.1

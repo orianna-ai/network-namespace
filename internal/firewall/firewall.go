@@ -242,8 +242,9 @@ func (r internetRoute) blocks(address netip.Addr) bool {
 	return slices.ContainsFunc(r.blocked, func(p netip.Prefix) bool { return p.Contains(address) })
 }
 
-// parse parses the routes to the internet into internet and blockedDomains. A range that doesn't
-// parse was refused when the route was added, so it's left out.
+// parse parses the routes to the internet into internet and blockedDomains, the domains
+// normalized as dnsfilter compares names. A range that doesn't parse was refused when the route
+// was added, so it's left out.
 func (p *Policy) parse() {
 	for _, route := range p.Routes {
 		if route.ToInternet == nil {
@@ -259,7 +260,10 @@ func (p *Policy) parse() {
 		}
 
 		p.internet = append(p.internet, parsed)
-		p.blockedDomains = append(p.blockedDomains, route.ToInternet.BlockedDomains...)
+
+		for _, domain := range route.ToInternet.BlockedDomains {
+			p.blockedDomains = append(p.blockedDomains, dnsfilter.Normalize(domain))
+		}
 	}
 }
 

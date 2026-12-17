@@ -478,3 +478,41 @@ func routeStrings(routes map[string]Route) map[string]string {
 
 	return s
 }
+
+// TestParseCIDR checks that ParseCIDR reads ranges and bare IPs, IPv4-mapped ones as the IPv4
+// ranges they map, and refuses what isn't one.
+func TestParseCIDR(t *testing.T) {
+	tests := []struct {
+		name string
+		cidr string
+
+		// want is the range, or "" if it's refused.
+		want string
+	}{
+		{name: "an IPv4 range", cidr: "10.1.2.3/8", want: "10.0.0.0/8"},
+		{name: "an IPv6 range", cidr: "fc00::1/7", want: "fc00::/7"},
+		{name: "a bare IP", cidr: "192.0.2.1", want: "192.0.2.1/32"},
+		{name: "an IPv4-mapped IP", cidr: "::ffff:192.0.2.1", want: "192.0.2.1/32"},
+		{name: "an IPv4-mapped range", cidr: "::ffff:192.0.2.0/120", want: "192.0.2.0/24"},
+		{name: "every IPv4-mapped address", cidr: "::ffff:0:0/96", want: "0.0.0.0/0"},
+		{name: "a range wider than the IPv4-mapped ones", cidr: "::ffff:0:0/95"},
+		{name: "not a range", cidr: "example.com"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			prefix, err := ParseCIDR(test.cidr)
+			if test.want == "" {
+				if err == nil {
+					t.Errorf("ParseCIDR(%q) = %s, want an error", test.cidr, prefix)
+				}
+
+				return
+			}
+
+			if err != nil || prefix.String() != test.want {
+				t.Errorf("ParseCIDR(%q) = %s, %v, want %s", test.cidr, prefix, err, test.want)
+			}
+		})
+	}
+}
