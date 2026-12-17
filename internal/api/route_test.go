@@ -104,9 +104,8 @@ func TestDefaultName(t *testing.T) {
 	}
 }
 
-// TestToInternetRealized checks that a route to the internet runs blocking the defaults and the
-// ranges it names, but for the ranges it allows, of which a blocked range keeps only the part
-// outside, and that it runs the same read again.
+// TestToInternetRealized checks that a running route to the internet blocks the defaults and the
+// ranges it names, with the allowed ranges cut out, and that realizing it again changes nothing.
 func TestToInternetRealized(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -158,8 +157,8 @@ func TestToInternetRealized(t *testing.T) {
 	}
 }
 
-// TestToHostRealized checks that a route to the host runs reaching the port it names outside, or
-// the same port it names inside.
+// TestToHostRealized checks that a running route to the host reaches its external port, or its
+// internal port if it gives none.
 func TestToHostRealized(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -189,8 +188,8 @@ func TestToHostRealized(t *testing.T) {
 	}
 }
 
-// TestToDockerWithDefaults checks that a route to Docker runs on the default Docker host and port
-// inside, if it names none, and on those it names otherwise.
+// TestToDockerWithDefaults checks that a route to Docker gets the default Docker host and port
+// inside only if it gives none.
 func TestToDockerWithDefaults(t *testing.T) {
 	tests := []struct {
 		name  string

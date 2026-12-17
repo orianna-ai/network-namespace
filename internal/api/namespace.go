@@ -12,8 +12,8 @@ type Namespace struct {
 	// Name names the namespace on this host.
 	Name string `json:"name"`
 
-	// NamespaceSpec is what the namespace should be: its routes as they were given, with nothing
-	// the namespace picked for them, which Status.Routes shows. Its fields are the namespace's in
+	// NamespaceSpec is what the namespace should be, with its routes exactly as they were given.
+	// Status.Routes shows what the namespace picked for them. Its fields are the namespace's in
 	// JSON.
 	NamespaceSpec
 

@@ -484,8 +484,8 @@ func results(out string) map[string]string {
 	return got
 }
 
-// inboundPorts returns the host ports of the from-host routes running in a namespace as get prints
-// it, sorted.
+// inboundPorts returns the host ports of every running from-host route in `out`, get's output,
+// sorted.
 func inboundPorts(tb testing.TB, out string) []int {
 	tb.Helper()
 
@@ -504,8 +504,8 @@ func inboundPorts(tb testing.TB, out string) []int {
 	return ports
 }
 
-// hostPorts returns the host port of each port inside that the from-host route named `route`
-// carries, as status.routes shows them in a namespace as get prints it.
+// hostPorts maps each port inside that the route named `route` carries to its host port, as
+// status.routes in `out`, get's output, shows them.
 func hostPorts(tb testing.TB, out, route string) map[int]int {
 	tb.Helper()
 
@@ -520,8 +520,7 @@ func hostPorts(tb testing.TB, out, route string) map[int]int {
 	return ports
 }
 
-// runningRoutes returns status.routes, the routes each route runs by its name, of a namespace as
-// get prints it.
+// runningRoutes returns status.routes from `out`, get's output.
 func runningRoutes(tb testing.TB, out string) map[string][]api.Route {
 	tb.Helper()
 

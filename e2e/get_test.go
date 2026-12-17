@@ -31,9 +31,8 @@ func TestStatusDir(t *testing.T) {
 	}
 }
 
-// TestGetRoutes checks that routes show each route exactly as it was given, with nothing the
-// namespace picked, and that status.routes show, under each route's name, the route it runs, with
-// every value filled in.
+// TestGetRoutes checks that routes shows each route exactly as given, and that status.routes
+// shows the route each one runs, by name, with every value filled in.
 func TestGetRoutes(t *testing.T) {
 	c := newCLI(t)
 	c.env = append(slices.Clone(c.env), "DOCKER_HOST=tcp://127.0.0.1:1")

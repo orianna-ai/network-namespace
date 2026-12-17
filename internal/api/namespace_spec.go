@@ -43,8 +43,8 @@ const (
 	MaxMTU = 65520
 )
 
-// WithDefaults fills in the spec's subnet and MTU if they're empty. Its routes stay as they're
-// given: what the namespace picks for them shows in status.routes.
+// WithDefaults fills in the spec's subnet and MTU if they're empty. It leaves the routes as they
+// were given.
 func (s NamespaceSpec) WithDefaults() NamespaceSpec {
 	if s.Subnet == "" {
 		s.Subnet = DefaultSubnet

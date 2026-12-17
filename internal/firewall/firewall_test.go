@@ -342,7 +342,7 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) *Policy {
 	return p
 }
 
-// realized is `route` as the namespace runs it: a route to the internet with every range it blocks.
+// realized is `route` as the namespace runs it.
 func realized(route api.Route) api.Route {
 	if route.ToInternet != nil {
 		internet := route.ToInternet.Realized()

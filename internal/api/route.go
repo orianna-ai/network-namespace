@@ -41,17 +41,14 @@ const DefaultFromHostExternalIP = "127.0.0.1"
 var Localhost = netip.MustParseAddr("127.0.0.1")
 
 // FromHost listens on a host port and carries each connection to a port inside, or, with no
-// InternalPort, forwards every TCP port listening inside, each from a host port of its own. As
-// status.routes shows it running, every field is set: a route for every port runs as one route
-// for each port it forwards.
+// InternalPort, forwards every TCP port listening inside, each from a host port of its own.
 type FromHost struct {
 	// ExternalIP is the host address it listens on, DefaultFromHostExternalIP if empty. 0.0.0.0
 	// or :: listens on every address, which the network can reach.
 	ExternalIP string `json:"external_ip,omitempty"`
 
-	// ExternalPort is the host port it listens on. If 0, it takes a free port, which
-	// status.routes shows. A route for every port has none: each port it forwards takes a free
-	// one.
+	// ExternalPort is the host port it listens on. If 0, it takes a free port. A route for every
+	// port has none, and takes a free port for each port it forwards.
 	ExternalPort uint16 `json:"external_port,omitempty"`
 
 	// InternalPort is the port inside that connections go to, or every port if 0: then each port
@@ -92,14 +89,12 @@ type ToInternet struct {
 	// ExternalPort is the only port they may reach, or every port if 0.
 	ExternalPort uint16 `json:"external_port,omitempty"`
 
-	// BlockedCIDRs are address ranges they may not reach, a bare IP being a range of one address,
-	// on top of DefaultBlockedCIDRs. As status.routes shows it running, it's every range blocked:
-	// the defaults and these, but for AllowedCIDRs.
+	// BlockedCIDRs are address ranges they may not reach, on top of DefaultBlockedCIDRs. A bare
+	// IP is a range of one address. In a running route, it's every range blocked.
 	BlockedCIDRs []string `json:"blocked_cidrs,omitempty"`
 
-	// AllowedCIDRs are address ranges they may reach though a blocked range covers them, such as
-	// a cluster's services on 10.0.0.0/8. A blocked range they cover in part is blocked but for
-	// that part.
+	// AllowedCIDRs are address ranges they may reach even inside a blocked range, such as a
+	// cluster's services on 10.0.0.0/8.
 	AllowedCIDRs []string `json:"allowed_cidrs,omitempty"`
 
 	// BlockedDomains are DNS names they may not resolve, each with every name under it: the
@@ -177,9 +172,8 @@ var DefaultBlockedCIDRs = []string{
 	"ff00::/8",        // multicast
 }
 
-// Realized is the route as it runs: blocking DefaultBlockedCIDRs and BlockedCIDRs, but for
-// AllowedCIDRs, as BlockedCIDRs, sorted. A blocked range partly allowed is cut down to the parts
-// that aren't. Read as a route again, it runs the same.
+// Realized is the route as it runs. Its BlockedCIDRs are every range it blocks, sorted:
+// DefaultBlockedCIDRs and BlockedCIDRs, with AllowedCIDRs cut out of them.
 func (t ToInternet) Realized() ToInternet {
 	allowed := make([]netip.Prefix, 0, len(t.AllowedCIDRs))
 	for _, cidr := range t.AllowedCIDRs {
@@ -243,7 +237,7 @@ type ToHost struct {
 	ExternalPort uint16 `json:"external_port,omitempty"`
 }
 
-// Realized is the route as it runs: reaching ExternalPort, InternalPort if it gives none.
+// Realized is the route as it runs, with ExternalPort set to InternalPort if it's 0.
 func (t ToHost) Realized() ToHost {
 	t.ExternalPort = cmp.Or(t.ExternalPort, t.InternalPort)
 
@@ -287,8 +281,8 @@ type ToDocker struct {
 	ExternalIP string `json:"external_ip,omitempty"`
 }
 
-// WithDefaults is the route with the Docker daemon and the port inside it gets if it names none:
-// DefaultDockerHost and DefaultDockerInternalPort.
+// WithDefaults is the route with DefaultDockerHost and DefaultDockerInternalPort filled in if it
+// gives none.
 func (t ToDocker) WithDefaults() ToDocker {
 	t.DockerHost = cmp.Or(t.DockerHost, DefaultDockerHost)
 	t.InternalPort = cmp.Or(t.InternalPort, DefaultDockerInternalPort)

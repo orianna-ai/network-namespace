@@ -241,10 +241,9 @@ func sameFromHost(a, b api.FromHost) bool {
 		a.InternalPort == b.InternalPort
 }
 
-// TestRunningRoutes checks the routes each route runs, by its name: a route for a port on the host
-// port Inbound.Set picked for it, a route for every port as one route for each port it forwards,
-// sorted by the port inside, and none while nothing listens, a route to Docker as it runs, and the
-// others realized.
+// TestRunningRoutes checks the routes each route runs: a route for one port runs one on its host
+// port; a route for every port runs one per forwarded port, sorted, or none; and the other kinds
+// run one each, realized.
 func TestRunningRoutes(t *testing.T) {
 	docker := api.ToDocker{
 		DockerHost:   "unix:///var/run/docker.sock",
@@ -378,9 +377,8 @@ func TestForwardEveryPort(t *testing.T) {
 	}
 }
 
-// TestAddRouteOnForwardedPort checks that a route of another name on the host port a route for
-// every port forwards a port from is refused, naming that route, and that one of the same name
-// replaces it.
+// TestAddRouteOnForwardedPort checks that adding a route on a forwarded port's host port is
+// refused, naming the route that holds it, unless the new route has that route's name.
 func TestAddRouteOnForwardedPort(t *testing.T) {
 	tests := []struct {
 		name    string

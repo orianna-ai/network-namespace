@@ -80,13 +80,13 @@ picked appears there. status is what's running: its helper's pid, which every co
 descends from, its ip, the gateway_ip that reaches the host, dir, the folder with its sockets,
 lock and log, routes and listening_ports.
 
-status.routes has a key for each name in routes, and lists the routes that route runs, each as
-a route with every value filled in: a from-host route's external_ip and the host port it picked,
-a to-docker route's docker_host, internal_port and external_ip, a to-internet route's every
-blocked range in blocked_cidrs, and a to-host route's external_port. Each route runs one route,
-but a from-host route for every port, which runs one from-host route for each port it forwards,
-sorted by internal_port, and none while nothing listens; a port that a from-host route for that
-port carries is that route's alone. So the host port that reaches port P inside is
+status.routes has the same keys as routes. Each value lists the routes the namespace runs for
+that route, with every value filled in, including those it picked: a from-host route's
+external_ip and external_port, a to-docker route's docker_host, internal_port and external_ip, a
+to-internet route's full blocked_cidrs, and a to-host route's external_port. Each route runs one,
+except a from-host route for every port, which runs one per port listening inside, sorted by that
+port, and [] while none listen. A port that has a from-host route of its own is carried only by
+that route. So the host port that reaches port P inside is
 
   .status.routes[][] | select(.from_host.internal_port == P) | .from_host.external_port
 

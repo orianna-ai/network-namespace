@@ -119,9 +119,8 @@ func TestRouteFromHost(t *testing.T) {
 }
 
 // TestFromHostEveryPort checks that a from-host route for every port forwards each port that
-// listens inside from the host port get's status.routes shows, as soon as wait sees it, closes a
-// port's host port once it stops listening, and leaves a port a route for that port carries to
-// that route.
+// listens inside, on the host port status.routes shows as soon as wait sees it; that a host port
+// closes once its port stops listening; and that a route for one port takes that port over.
 func TestFromHostEveryPort(t *testing.T) {
 	c := newCLI(t)
 	needs(t, "python3", "curl")

@@ -14,12 +14,9 @@ type NamespaceStatus struct {
 	// Dir is the namespace's folder on the host, which holds its sockets, its lock and its log.
 	Dir string `json:"dir"`
 
-	// Routes are the routes each of the spec's routes runs, by its name, each with every value
-	// filled in, including those the namespace picked: a from_host route's host address and port, a
-	// to_docker route's Docker daemon, port and external IP, a to_internet route's every blocked
-	// range, a to_host route's host port. Each route runs one route, but a from_host route for
-	// every port, which runs one from_host route for each port it forwards, sorted by the port
-	// inside, and none while nothing listens. Read as a route, each runs the same.
+	// Routes are the routes the namespace runs for each of its routes, by name, with every value
+	// filled in, including those it picked. Each route runs one, except a from_host route for
+	// every port, which runs one per port listening inside, sorted by that port.
 	Routes map[string][]Route `json:"routes"`
 
 	// ListeningPorts are the TCP ports listening inside, on any address, sorted: those commands

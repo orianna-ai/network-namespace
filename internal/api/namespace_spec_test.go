@@ -259,8 +259,8 @@ func TestValidateRoutes(t *testing.T) {
 	}
 }
 
-// TestAddRouteAsGiven checks that a route added, or a spec created, keeps the route as it's given,
-// with nothing filled in: a route to the internet keeps the ranges it names, and no others.
+// TestAddRouteAsGiven checks that adding a route, or creating a spec, keeps the route exactly as
+// given, with nothing filled in.
 func TestAddRouteAsGiven(t *testing.T) {
 	tests := []struct {
 		name  string
