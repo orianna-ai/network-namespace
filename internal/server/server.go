@@ -29,7 +29,8 @@ import (
 const maxBody = 16 << 20
 
 // requestTimeout is how long a caller has to send its request once it connects: an HTTP request's
-// header, or an exec's request. One that sends nothing doesn't hold its connection forever.
+// header, or an exec's request. It also bounds how long an HTTP connection may sit idle between
+// requests. One that sends nothing doesn't hold its connection forever.
 var requestTimeout = 10 * time.Second
 
 // Serve serves `d`'s API for the namespace `name` in `root` until the returned function is called.
@@ -59,7 +60,11 @@ func Serve(root paths.RootDir, name string, d *daemon.Daemon) (func(), error) {
 		return nil, err
 	}
 
-	server := &http.Server{Handler: handler(d), ReadHeaderTimeout: requestTimeout}
+	server := &http.Server{
+		Handler:           handler(d),
+		ReadHeaderTimeout: requestTimeout,
+		IdleTimeout:       requestTimeout,
+	}
 	go func() { _ = server.Serve(listener) }()
 
 	go serveExecs(execListener, d)
