@@ -51,7 +51,7 @@ network-namespace delete a b
 
 | Command | Does |
 |---|---|
-| `create NAME` | Starts a namespace in the background |
+| `create NAME [--replace]` | Starts a namespace in the background; `--replace` starts it afresh |
 | `route NAME KIND [--name ROUTE] [flags]` | Adds a route, or replaces the route of that name |
 | `route NAME --remove ROUTE...` | Removes routes by name |
 | `exec NAME -- COMMAND...` | Runs a command inside |

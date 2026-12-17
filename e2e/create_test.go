@@ -226,3 +226,42 @@ func TestCreatePrintsNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestCreateReplace checks that create keeps a running namespace as it is, and that --replace
+// creates it afresh, whether or not it's running.
+func TestCreateReplace(t *testing.T) {
+	c := newCLI(t)
+
+	tests := []struct {
+		name    string
+		running bool
+		args    []string
+		routes  int
+	}{
+		{"a running namespace", true, nil, 1},
+		{"a running namespace with --replace", true, []string{"--replace"}, 0},
+		{"a missing namespace with --replace", false, []string{"--replace"}, 0},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c := c.with(t)
+
+			if test.running {
+				c.namespace("replaced", "to-host")
+			}
+
+			t.Cleanup(func() { _ = c.command("delete", "replaced").Run() })
+
+			args := append([]string{"create", "replaced"}, test.args...)
+
+			if out, code := c.run(args...); code != 0 || out != "" {
+				t.Fatalf("create %q exited %d with %q, want 0 and nothing", test.args, code, out)
+			}
+
+			if routes := runningRoutes(t, c.get("replaced")); len(routes) != test.routes {
+				t.Errorf("create %q left routes %v, want %d", test.args, routes, test.routes)
+			}
+		})
+	}
+}
