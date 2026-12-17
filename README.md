@@ -79,7 +79,7 @@ as a terminal does. If `exec` ends first, even killed with `SIGKILL`, the group 
 |---|---|
 | `from-host` | the host reach a port inside |
 | `to-internet` | commands inside reach the internet |
-| `to-host` | commands inside reach the host's `localhost` |
+| `to-host` | commands inside reach the host's `localhost`, but never ports other namespaces forward with `from-host` |
 | `to-docker` | commands inside use a Docker daemon |
 
 Every route has a name. Without `--name`, it's named after its kind and port, such as
