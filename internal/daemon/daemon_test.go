@@ -859,9 +859,9 @@ func TestDockerRollback(t *testing.T) {
 	}
 }
 
-// TestRemoveDocker checks that removing the route to Docker, or moving it to another Docker daemon,
-// removes the namespace's containers, volumes and networks from the daemon it used, and that a
-// change that keeps the daemon removes nothing.
+// TestRemoveDocker checks that removing the route to Docker, or moving it to another Docker daemon
+// or external IP, removes the namespace's containers, volumes and networks from the daemon it
+// used, and that a change that keeps both removes nothing.
 func TestRemoveDocker(t *testing.T) {
 	tests := []struct {
 		name string
@@ -884,6 +884,18 @@ func TestRemoveDocker(t *testing.T) {
 			change: func(d *Daemon, dockerHost string) error {
 				return d.replace(api.NamespaceSpec{Routes: map[string]api.Route{
 					"docker": {ToDocker: &api.ToDocker{DockerHost: dockerHost + "-other"}},
+				}})
+			},
+			removes: true,
+		},
+		{
+			name: "another external_ip",
+			change: func(d *Daemon, dockerHost string) error {
+				return d.replace(api.NamespaceSpec{Routes: map[string]api.Route{
+					"docker": {ToDocker: &api.ToDocker{
+						ExternalIP: "127.0.0.9",
+						DockerHost: dockerHost,
+					}},
 				}})
 			},
 			removes: true,

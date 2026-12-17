@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,8 +11,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/orianna-ai/network-namespace/internal/api"
 )
 
 // TestDeleteEndsEverything checks that nothing started inside outlives the namespace, whether it
@@ -71,28 +68,11 @@ func TestDeleteEndsEverything(t *testing.T) {
 	}
 }
 
-// killDaemon kills the daemon of the namespace `name` with SIGKILL: the parent of its helper.
+// killDaemon kills the daemon of the namespace `name` with SIGKILL.
 func killDaemon(t *testing.T, c cli, name string) {
 	t.Helper()
 
-	var namespace api.Namespace
-	if out, _ := c.run("get", name); json.Unmarshal([]byte(out), &namespace) != nil {
-		t.Fatalf("get %s: %q", name, out)
-	}
-
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", namespace.Status.PID))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
-
-	var daemon int
-	if _, err := fmt.Sscan(fields[1], &daemon); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := syscall.Kill(daemon, syscall.SIGKILL); err != nil {
+	if err := syscall.Kill(daemonPID(t, c, name), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 }

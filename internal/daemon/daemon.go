@@ -366,14 +366,15 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 		}
 	}
 
+	before := d.runningDocker()
+
 	if err := d.update(spec, ports); err != nil {
 		return err
 	}
 
-	before := withDockerDefaults(d.spec.ToDocker())
 	d.spec = spec
 
-	d.removeDocker(before, withDockerDefaults(spec.ToDocker()))
+	d.removeDocker(before, d.runningDocker())
 
 	return nil
 }
@@ -805,12 +806,26 @@ func (d *Daemon) releaseIfNew(held *heldIP) {
 	}
 }
 
+// runningDocker is the route to Docker the namespace runs, with its external IP, or nil without
+// one.
+func (d *Daemon) runningDocker() *api.ToDocker {
+	if d.docker == nil {
+		return nil
+	}
+
+	route := d.dockerRoute
+
+	return &route
+}
+
 // removeDocker removes the namespace's containers, volumes and networks from the Docker daemon of
-// `before`, the route to Docker it had, once a change has removed that route or moved it to
-// another daemon. Without a route to Docker, it then releases the external IP, which those
-// containers published on until now.
+// `before`, the route to Docker it ran, once a change has removed that route or moved it to
+// another daemon or external IP, as its containers publish on an IP the namespace may no longer
+// hold. Without a route to Docker, it then releases the external IP, which those containers
+// published on until now.
 func (d *Daemon) removeDocker(before, after *api.ToDocker) {
-	if before == nil || (after != nil && after.DockerHost == before.DockerHost) {
+	if before == nil || (after != nil && after.DockerHost == before.DockerHost &&
+		after.ExternalIP == before.ExternalIP) {
 		return
 	}
 
