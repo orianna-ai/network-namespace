@@ -40,23 +40,55 @@ const DefaultFromHostExternalIP = "127.0.0.1"
 // Localhost is 127.0.0.1, the address of the host's localhost and of the namespace's own.
 var Localhost = netip.MustParseAddr("127.0.0.1")
 
-// FromHost listens on a host port and carries each connection to a port inside.
+// FromHost listens on a host port and carries each connection to a port inside, or, with no
+// InternalPort, forwards every TCP port listening inside, each from a host port of its own.
 type FromHost struct {
 	// ExternalIP is the host address it listens on, DefaultFromHostExternalIP if empty. 0.0.0.0
 	// or :: listens on every address, which the network can reach.
 	ExternalIP string `json:"external_ip,omitempty"`
 
-	// ExternalPort is the host port it listens on. If 0, it takes a free port, which get shows.
-	ExternalPort uint16 `json:"external_port"`
+	// ExternalPort is the host port it listens on. If 0, it takes a free port, which get shows. A
+	// route for every port has none: each port it forwards takes a free one.
+	ExternalPort uint16 `json:"external_port,omitempty"`
 
-	// InternalPort is the port inside that connections go to.
+	// InternalPort is the port inside that connections go to, or every port if 0: then each port
+	// listening inside, as status.listening_ports lists them, is forwarded from a free host port,
+	// but for the ports a route for a port carries, which comes before a route for every port.
+	InternalPort uint16 `json:"internal_port,omitempty"`
+
+	// ForwardedPorts are the ports a route for every port forwards as it runs, sorted by the port
+	// inside: get fills them in, and a route that's added has none. A port that stops listening
+	// inside drops out, and its host port closes.
+	ForwardedPorts []ForwardedPort `json:"forwarded_ports,omitempty"`
+}
+
+// ForwardedPort is a port inside that a from_host route for every port forwards, and the host
+// port it forwards it from.
+type ForwardedPort struct {
+	// InternalPort is the port listening inside.
 	InternalPort uint16 `json:"internal_port"`
+
+	// ExternalPort is the host port, on the route's ExternalIP, that reaches it.
+	ExternalPort uint16 `json:"external_port"`
+}
+
+// EveryPort reports whether the route forwards every port listening inside, as it has no
+// InternalPort.
+func (f FromHost) EveryPort() bool {
+	return f.InternalPort == 0
 }
 
 // validate reports what's wrong with the route, if anything.
 func (f FromHost) validate() error {
-	if f.InternalPort == 0 {
-		return errors.New("from-host needs --internal-port (internal_port)")
+	if f.EveryPort() && f.ExternalPort != 0 {
+		return errors.New(
+			"from-host's --external-port needs --internal-port (internal_port): " +
+				"a route for every port takes a free host port for each",
+		)
+	}
+
+	if len(f.ForwardedPorts) > 0 {
+		return errors.New("forwarded_ports is what get shows of a running route: leave it out")
 	}
 
 	if f.ExternalIP != "" {
@@ -418,9 +450,9 @@ func (r Route) validate() error {
 }
 
 // DefaultName is the name a route added without one gets: its kind, and the port it's for if it
-// has one. That's from-host-3000 for the port inside, to-host-5432 for the port inside, or to-host
-// for every port, to-internet-443 for the port outside, or to-internet for every port, and
-// to-docker, as a namespace has one.
+// has one. That's from-host-3000 for the port inside, or from-host for every port, to-host-5432
+// for the port inside, or to-host for every port, to-internet-443 for the port outside, or
+// to-internet for every port, and to-docker, as a namespace has one.
 func (r Route) DefaultName() string {
 	var port uint16
 

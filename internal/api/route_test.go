@@ -79,6 +79,7 @@ func TestDefaultName(t *testing.T) {
 		want  string
 	}{
 		{name: "from the host", route: "from-host --internal-port 3000", want: "from-host-3000"},
+		{name: "from the host on every port", route: "from-host", want: "from-host"},
 		{
 			name:  "from a host port",
 			route: "from-host --external-port 8080 --internal-port 3000",
@@ -193,6 +194,51 @@ func TestFromHostExternalIP(t *testing.T) {
 
 			if (got == "") != (test.want == "") || !strings.Contains(got, test.want) {
 				t.Errorf("external_ip %q: %q, want an error with %q", test.ip, got, test.want)
+			}
+		})
+	}
+}
+
+// TestFromHostEveryPort checks that a from_host route with no internal_port forwards every port,
+// takes no external_port, as it picks one for each, and takes no forwarded_ports, which only get
+// fills in.
+func TestFromHostEveryPort(t *testing.T) {
+	tests := []struct {
+		name  string
+		route FromHost
+		want  string
+	}{
+		{name: "every port", route: FromHost{}},
+		{name: "every port on an address", route: FromHost{ExternalIP: "0.0.0.0"}},
+		{
+			name:  "every port from one host port",
+			route: FromHost{ExternalPort: 8080},
+			want:  "--external-port needs --internal-port",
+		},
+		{
+			name: "forwarded ports",
+			route: FromHost{
+				ForwardedPorts: []ForwardedPort{{InternalPort: 3000, ExternalPort: 8080}},
+			},
+			want: "forwarded_ports is what get shows",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			route := Route{FromHost: &test.route}
+
+			got := ""
+			if err := (NamespaceSpec{Routes: map[string]Route{"r": route}}).Validate(); err != nil {
+				got = err.Error()
+			}
+
+			if (got == "") != (test.want == "") || !strings.Contains(got, test.want) {
+				t.Errorf("%s: %q, want an error with %q", route, got, test.want)
+			}
+
+			if !route.FromHost.EveryPort() {
+				t.Errorf("EveryPort() = false, want true")
 			}
 		})
 	}

@@ -11,7 +11,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -169,6 +171,218 @@ func TestListeningPorts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestInboundRoutes checks which host ports the from_host routes listen on: each route for a port,
+// then one for each port listening inside on each route for every port, but for the ports a route
+// for a port carries.
+func TestInboundRoutes(t *testing.T) {
+	everyPort := api.Route{FromHost: &api.FromHost{}}
+	public := api.Route{FromHost: &api.FromHost{ExternalIP: "0.0.0.0"}}
+	web := api.Route{FromHost: &api.FromHost{ExternalPort: 8080, InternalPort: 3000}}
+
+	tests := []struct {
+		name      string
+		routes    map[string]api.Route
+		ports     []uint16
+		wantNames []string
+		want      []api.FromHost
+	}{
+		{
+			name:      "a route for a port",
+			routes:    map[string]api.Route{"web": web},
+			ports:     []uint16{3000, 9222},
+			wantNames: []string{"web"},
+			want:      []api.FromHost{*web.FromHost},
+		},
+		{
+			name:   "a route for every port, with nothing listening",
+			routes: map[string]api.Route{"all": everyPort},
+		},
+		{
+			name:      "a route for every port",
+			routes:    map[string]api.Route{"all": public},
+			ports:     []uint16{3000, 9222},
+			wantNames: []string{"all", "all"},
+			want: []api.FromHost{
+				{ExternalIP: "0.0.0.0", InternalPort: 3000},
+				{ExternalIP: "0.0.0.0", InternalPort: 9222},
+			},
+		},
+		{
+			name:      "a route for a port before a route for every port",
+			routes:    map[string]api.Route{"all": everyPort, "web": web},
+			ports:     []uint16{3000, 9222},
+			wantNames: []string{"web", "all"},
+			want:      []api.FromHost{*web.FromHost, {InternalPort: 9222}},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			names, got := inboundRoutes(api.NamespaceSpec{Routes: test.routes}, test.ports)
+
+			if !slices.Equal(names, test.wantNames) {
+				t.Errorf("names = %q, want %q", names, test.wantNames)
+			}
+
+			if !slices.EqualFunc(got, test.want, sameFromHost) {
+				t.Errorf("routes = %+v, want %+v", got, test.want)
+			}
+		})
+	}
+}
+
+// sameFromHost reports whether `a` and `b` are the same route from the host, forwarded ports
+// aside.
+func sameFromHost(a, b api.FromHost) bool {
+	return a.ExternalIP == b.ExternalIP && a.ExternalPort == b.ExternalPort &&
+		a.InternalPort == b.InternalPort
+}
+
+// TestRunningRoutes checks that the routes as they run get the host ports Inbound.Set picked: a
+// route for a port its own, and a route for every port each as a forwarded port, on the default
+// address if it names none.
+func TestRunningRoutes(t *testing.T) {
+	spec := api.NamespaceSpec{Routes: map[string]api.Route{
+		"all":    {FromHost: &api.FromHost{}},
+		"idle":   {FromHost: &api.FromHost{ExternalIP: "0.0.0.0"}},
+		"web":    {FromHost: &api.FromHost{InternalPort: 3000}},
+		"docker": {ToDocker: &api.ToDocker{}},
+	}}
+	names := []string{"web", "all", "all"}
+	listening := []api.FromHost{
+		{ExternalIP: "127.0.0.1", ExternalPort: 41000, InternalPort: 3000},
+		{ExternalIP: "127.0.0.1", ExternalPort: 41001, InternalPort: 5432},
+		{ExternalIP: "127.0.0.1", ExternalPort: 41002, InternalPort: 9222},
+	}
+	docker := api.ToDocker{ExternalIP: "127.0.0.2", InternalPort: 2375}
+
+	routes := runningRoutes(spec, names, listening, docker)
+
+	tests := []struct {
+		name string
+		got  any
+		want any
+	}{
+		{name: "route for a port", got: *routes["web"].FromHost, want: listening[0]},
+		{
+			name: "route for every port",
+			got:  *routes["all"].FromHost,
+			want: api.FromHost{ExternalIP: "127.0.0.1", ForwardedPorts: []api.ForwardedPort{
+				{InternalPort: 5432, ExternalPort: 41001},
+				{InternalPort: 9222, ExternalPort: 41002},
+			}},
+		},
+		{
+			name: "route for every port with nothing listening",
+			got:  *routes["idle"].FromHost,
+			want: api.FromHost{ExternalIP: "0.0.0.0"},
+		},
+		{name: "route to Docker", got: *routes["docker"].ToDocker, want: docker},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if !reflect.DeepEqual(test.got, test.want) {
+				t.Errorf("route = %+v, want %+v", test.got, test.want)
+			}
+		})
+	}
+
+	if spec.Routes["all"].FromHost.ForwardedPorts != nil {
+		t.Error("runningRoutes changed the spec's route")
+	}
+}
+
+// TestForwardEveryPort checks that a route for every port forwards a port that starts listening
+// inside from a host port get shows, and closes that host port once the port stops listening,
+// without get asking.
+func TestForwardEveryPort(t *testing.T) {
+	spec := api.NamespaceSpec{Routes: map[string]api.Route{"all": {FromHost: &api.FromHost{}}}}
+
+	d, err := Start(paths.RootDir(t.TempDir()), "forward", spec)
+	if err != nil {
+		t.Skipf("can't start a namespace here: %v", err)
+	}
+	defer d.Close()
+
+	listener, err := d.ns.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	go answer(listener, "inside")
+
+	internal := uint16(listener.Addr().(*net.TCPAddr).Port)
+
+	forwarded := d.Get().Routes["all"].FromHost.ForwardedPorts
+	if len(forwarded) != 1 || forwarded[0].InternalPort != internal {
+		t.Fatalf("forwarded_ports = %+v, want port %d", forwarded, internal)
+	}
+
+	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(forwarded[0].ExternalPort)))
+	if got := read(address); got != "inside" {
+		t.Errorf("host port %s answered %q, want %q", address, got, "inside")
+	}
+
+	_ = listener.Close()
+
+	closed := func() bool {
+		conn, err := net.Dial("tcp", address)
+		if err == nil {
+			_ = conn.Close()
+		}
+
+		return err != nil
+	}
+
+	if !eventually(closed, 3*forwardInterval) {
+		t.Errorf("host port %s still listens after the port inside stopped", address)
+	}
+
+	if forwarded := d.Get().Routes["all"].FromHost.ForwardedPorts; len(forwarded) != 0 {
+		t.Errorf("forwarded_ports = %+v after the port stopped, want none", forwarded)
+	}
+}
+
+// answer writes `reply` to each connection `listener` accepts, and closes it, until it closes.
+func answer(listener net.Listener, reply string) {
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+
+		_, _ = conn.Write([]byte(reply))
+		_ = conn.Close()
+	}
+}
+
+// read is what the TCP `address` sends before it closes, or "" if it can't be reached.
+func read(address string) string {
+	conn, err := net.DialTimeout("tcp", address, time.Second)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+
+	data, _ := io.ReadAll(conn)
+
+	return string(data)
+}
+
+// eventually reports whether `done` returns true within `timeout`.
+func eventually(done func() bool, timeout time.Duration) bool {
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); {
+		if done() {
+			return true
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	return false
 }
 
 // TestLogRefusedForgets checks that logRefused remembers each destination it logged, and forgets

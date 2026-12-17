@@ -114,6 +114,75 @@ func TestRouteFromHost(t *testing.T) {
 	}
 }
 
+// TestFromHostEveryPort checks that a from-host route for every port forwards each port that
+// listens inside from the host port get shows, as soon as wait sees it, closes a port's host port
+// once it stops listening, and leaves a port a route for that port carries to that route.
+func TestFromHostEveryPort(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3", "curl")
+
+	c.namespace("auto", "from-host")
+
+	first, second := freePort(t), freePort(t)
+	stopped := c.start("exec", "auto", "--", "python3", "-c", boot, "first", strconv.Itoa(first))
+	c.start("exec", "auto", "--", "python3", "-c", boot, "second", strconv.Itoa(second))
+	waitListening(t, c, "auto", first, second)
+
+	forwarded := forwardedPorts(t, c.get("auto"), "from-host")
+	for port, reply := range map[int]string{first: "first", second: "second"} {
+		if forwarded[port] == 0 {
+			t.Fatalf("forwarded_ports = %v, want port %d", forwarded, port)
+		}
+
+		waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", forwarded[port]), reply)
+	}
+
+	_ = stopped.Process.Kill()
+
+	closed := func() bool {
+		_, err := get(fmt.Sprintf("http://127.0.0.1:%d", forwarded[first]))
+		return err != nil
+	}
+
+	if !eventually(closed, 10*time.Second) {
+		t.Errorf("host port %d still answers after port %d stopped", forwarded[first], first)
+	}
+
+	if got := forwardedPorts(t, c.get("auto"), "from-host"); got[first] != 0 {
+		t.Errorf("forwarded_ports = %v after port %d stopped, want it gone", got, first)
+	}
+
+	if code := c.route("auto", fmt.Sprintf("from-host --internal-port %d", second)); code != 0 {
+		t.Fatalf("route for port %d exited %d", second, code)
+	}
+
+	out := c.get("auto")
+	if got := forwardedPorts(t, out, "from-host"); len(got) != 0 {
+		t.Errorf("forwarded_ports = %v with a route for port %d, want none", got, second)
+	}
+
+	var namespace api.Namespace
+	if err := json.Unmarshal([]byte(out), &namespace); err != nil {
+		t.Fatal(err)
+	}
+
+	own := namespace.Routes[fmt.Sprintf("from-host-%d", second)].FromHost.ExternalPort
+	waitFor(t, fmt.Sprintf("http://127.0.0.1:%d", own), "second")
+}
+
+// TestFromHostEveryPortFromOneHostPort checks that a from-host route for every port refuses
+// --external-port, as it takes a host port for each.
+func TestFromHostEveryPortFromOneHostPort(t *testing.T) {
+	c := newCLI(t)
+	c.namespace("one")
+
+	_, stderr, code := c.runWithStderr("route", "one", "from-host", "--external-port", "8080")
+	if want := "--external-port needs --internal-port"; code != 125 ||
+		!strings.Contains(stderr, want) {
+		t.Errorf("from-host --external-port alone exited %d: %q, want %q", code, stderr, want)
+	}
+}
+
 // TestStuckListenerLeavesTheNamespaceAnswering checks that a command that listens but never accepts
 // holds up only the connections to it, not the namespace's other calls: with its accept queue full
 // and more connections waiting, get still answers.
