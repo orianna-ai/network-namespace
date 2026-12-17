@@ -820,7 +820,9 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.InternalPort))
 	if err != nil {
+		proxy.Discard()
 		d.releaseIfNew(held)
+
 		return fmt.Errorf("listen for Docker inside: %w", err)
 	}
 
@@ -893,6 +895,7 @@ func (d *Daemon) removeDocker(before, after *api.ToDocker) {
 		slog.Error("remove the namespace's Docker objects", "err", err)
 	} else {
 		proxy.Remove()
+		proxy.Discard()
 	}
 
 	if after == nil {

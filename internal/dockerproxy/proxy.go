@@ -267,6 +267,12 @@ func (p *Proxy) Close() {
 	p.watching.Wait()
 }
 
+// Discard drops a proxy that was never started, closing the idle connections to the Docker daemon
+// its own calls left open, as nothing else would.
+func (p *Proxy) Discard() {
+	p.transport.CloseIdleConnections()
+}
+
 // daemonHost is the host in the URLs of requests to the Docker daemon, which its transport
 // ignores.
 const daemonHost = "docker"
