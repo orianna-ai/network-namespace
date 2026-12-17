@@ -108,6 +108,11 @@ type Daemon struct {
 	// localhostFallback is whether the localhost fallback is on.
 	localhostFallback bool
 
+	// moved are the Docker objects a change that moved the route to Docker to another external IP
+	// on the same Docker daemon left on the IP it moved off, for the change to remove once it has
+	// succeeded, or nil.
+	moved *movedObjects
+
 	// insidePorts are the TCP ports listening inside when the namespace last looked, which its
 	// from_host routes for every port forward.
 	insidePorts []uint16
@@ -368,7 +373,8 @@ func (d *Daemon) RemoveRoutes(names []string) error {
 }
 
 // change makes `spec` the namespace's spec. If that fails partway, the namespace goes back to
-// its spec as it was. The caller holds d.mu.
+// its spec as it was. Once it has succeeded, it removes the Docker objects the route to Docker
+// left on the external IP or Docker daemon it moved off. The caller holds d.mu.
 func (d *Daemon) change(spec api.NamespaceSpec) error {
 	ports := d.insidePorts
 	if forwardsEveryPort(spec) {
@@ -378,12 +384,14 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 	}
 
 	if err := d.update(spec, ports); err != nil {
+		d.moved = nil
 		return err
 	}
 
 	before := withDockerDefaults(d.spec.ToDocker())
 	d.spec = spec
 
+	d.removeMoved()
 	d.removeDocker(before, withDockerDefaults(spec.ToDocker()))
 
 	return nil
@@ -781,8 +789,8 @@ func (d *Daemon) answer(destination netip.AddrPort, datagram []byte) []byte {
 // route's external IP is locked while the namespace uses it, so another namespace can't, and stays
 // locked once the route is removed, until removeDocker has removed its containers. A route that
 // names none keeps the one the namespace holds, or gets a free one. A route that moves to another
-// external IP on the same Docker daemon removes the namespace's objects first, as removeIfMoved
-// says.
+// external IP on the same Docker daemon notes the namespace's objects for change to remove, as
+// listIfMoved says.
 func (d *Daemon) setDocker(route *api.ToDocker) error {
 	if route != nil && d.docker != nil && sameDocker(*route, d.dockerRoute) {
 		return nil
@@ -808,7 +816,7 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 
 	previous := d.dockerRoute
 	d.closeDocker()
-	removeIfMoved(proxy, previous, route.DockerHost, held.ip)
+	d.listIfMoved(proxy, previous, route.DockerHost, held.ip)
 
 	listener, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", route.InternalPort))
 	if err != nil {
@@ -828,22 +836,40 @@ func (d *Daemon) setDocker(route *api.ToDocker) error {
 	return nil
 }
 
-// removeIfMoved removes the namespace's containers, volumes and networks through `proxy` if it
-// moves the route to Docker `previous` ran to another external IP, `ip`, on the same Docker daemon,
-// `dockerHost`, as they publish on the IP the namespace is about to release. It runs once the old
-// proxy has closed and before the new one serves, so nothing a command inside creates through
-// either is removed, and before the old IP is released, so no other namespace takes it while
-// they still publish on it. A route moved to another daemon has its objects removed by
-// removeDocker instead, as they're on the daemon it leaves.
-func removeIfMoved(
+// listIfMoved notes the namespace's Docker objects, listed through `proxy`, if it moves the route
+// to Docker `previous` ran to another external IP, `ip`, on the same Docker daemon, `dockerHost`,
+// as they publish on the IP the namespace leaves. change removes them once the change has
+// succeeded, as a change that fails goes back to that IP. It runs once the old proxy has closed
+// and before the new one serves, so it notes only objects created through the old one. A route
+// moved to another daemon has its objects removed by removeDocker instead, as they're on the
+// daemon it leaves.
+func (d *Daemon) listIfMoved(
 	proxy *dockerproxy.Proxy,
 	previous api.ToDocker,
 	dockerHost string,
 	ip netip.Addr,
 ) {
 	if previous.DockerHost == dockerHost && previous.ExternalIP != ip.String() {
-		proxy.Remove()
+		d.moved = &movedObjects{proxy: proxy, objects: proxy.Objects()}
 	}
+}
+
+// removeMoved removes the Docker objects listIfMoved noted, if it noted any.
+func (d *Daemon) removeMoved() {
+	if d.moved != nil {
+		d.moved.proxy.RemoveObjects(d.moved.objects)
+		d.moved = nil
+	}
+}
+
+// movedObjects are the Docker objects a route to Docker had on the external IP it moved off, with
+// a proxy to the Docker daemon that has them.
+type movedObjects struct {
+	// proxy reaches the Docker daemon.
+	proxy *dockerproxy.Proxy
+
+	// objects are the objects.
+	objects dockerproxy.Objects
 }
 
 // releaseIfNew releases `held`, unless it's the IP the namespace holds.
