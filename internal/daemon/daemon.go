@@ -111,6 +111,10 @@ type Daemon struct {
 	// insidePorts are the TCP ports listening inside when the namespace last looked, which its
 	// from_host routes for every port forward.
 	insidePorts []uint16
+
+	// reopen is whether the namespace closed every host port after a failed restore, so the next
+	// look opens its from_host routes' host ports again.
+	reopen bool
 }
 
 // forwardInterval is how often the namespace looks for ports that start or stop listening inside,
@@ -206,7 +210,7 @@ func (d *Daemon) watch() {
 			return
 		case <-ticker.C:
 			d.mu.Lock()
-			if forwardsEveryPort(d.spec) {
+			if forwardsEveryPort(d.spec) || d.reopen {
 				d.forward()
 			}
 			d.mu.Unlock()
@@ -215,15 +219,17 @@ func (d *Daemon) watch() {
 }
 
 // forward looks at the ports listening inside and, if they changed and a route forwards every
-// port, opens and closes host ports to match. It returns the ports, or none if it can't list
-// them. The caller holds d.mu.
+// port, opens and closes host ports to match. After a failed restore closed every host port, it
+// opens them again whatever the ports. It returns the ports, or none if it can't list them. The
+// caller holds d.mu.
 func (d *Daemon) forward() []uint16 {
 	ports, err := d.listening()
 	if err != nil {
 		return []uint16{}
 	}
 
-	if d.closed || !forwardsEveryPort(d.spec) || slices.Equal(ports, d.insidePorts) {
+	if d.closed ||
+		(!d.reopen && (!forwardsEveryPort(d.spec) || slices.Equal(ports, d.insidePorts))) {
 		return ports
 	}
 
@@ -383,7 +389,7 @@ func (d *Daemon) change(spec api.NamespaceSpec) error {
 // port that changed is tried again on the next look. apply writes the forwards file last, so a
 // failed update leaves it as it was, listing the host ports the namespace goes back to. If going
 // back fails too, the namespace closes every host port, as some may listen that the file doesn't
-// list. The caller holds d.mu.
+// list, until the next look opens them again. The caller holds d.mu.
 func (d *Daemon) update(spec api.NamespaceSpec, ports []uint16) error {
 	previous := d.insidePorts
 	d.insidePorts = ports
@@ -393,14 +399,23 @@ func (d *Daemon) update(spec api.NamespaceSpec, ports []uint16) error {
 		if restoreErr := d.apply(d.spec); restoreErr != nil {
 			slog.Error("restore the spec after a failed update: closing every host port",
 				"err", restoreErr)
-
-			_, _ = d.inbound.Set(nil)
+			d.closeHostPorts()
 		}
 
 		return err
 	}
 
+	d.reopen = false
+
 	return nil
+}
+
+// closeHostPorts closes every host port into the namespace, shows its from_host routes with none
+// in status.routes, and marks them for the next look to open again. The caller holds d.mu.
+func (d *Daemon) closeHostPorts() {
+	_, _ = d.inbound.Set(nil)
+	d.running = runningRoutes(d.spec, nil, nil, d.dockerRoute)
+	d.reopen = true
 }
 
 // addRoute adds `route` as `name` to `spec`, a copy of the namespace's spec, as
