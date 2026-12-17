@@ -155,10 +155,19 @@ func (c *Client) RemoveRoutes(ctx context.Context, names []string) (api.Namespac
 	return namespace, c.call(ctx, http.MethodDelete, "/v1/namespace/routes", request, &namespace)
 }
 
-// Delete ends the namespace, and waits until it has: until the API socket it called is gone.
-// A create of the same name can start a new namespace meanwhile, with a new socket at the same
-// path, which doesn't count.
+// Delete ends the namespace and removes its folder, unless a create has started it again meanwhile.
 func (c *Client) Delete(ctx context.Context) error {
+	if err := c.end(ctx); err != nil {
+		return err
+	}
+
+	return removeDir(c.dir)
+}
+
+// end ends the namespace, and waits until it has: until the API socket it called is gone. A create
+// of the same name can start a new namespace meanwhile, with a new socket at the same path, which
+// doesn't count. It leaves the namespace's folder.
+func (c *Client) end(ctx context.Context) error {
 	path := c.dir.APISocket()
 
 	socket, err := os.Stat(path)
@@ -173,7 +182,7 @@ func (c *Client) Delete(ctx context.Context) error {
 	deadline := time.Now().Add(deleteTimeout)
 	for time.Now().Before(deadline) {
 		if !unixsocket.IsSame(path, socket) {
-			return removeDir(c.dir)
+			return nil
 		}
 
 		select {

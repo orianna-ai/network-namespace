@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/orianna-ai/network-namespace/internal/api"
 	"github.com/orianna-ai/network-namespace/internal/unixsocket"
 )
 
@@ -228,7 +229,7 @@ func TestCreatePrintsNothing(t *testing.T) {
 }
 
 // TestCreateReplace checks that create keeps a running namespace as it is, and that --replace
-// creates it afresh, whether or not it's running.
+// creates it afresh, with a new helper and no routes, whether or not it's running.
 func TestCreateReplace(t *testing.T) {
 	c := newCLI(t)
 
@@ -237,18 +238,20 @@ func TestCreateReplace(t *testing.T) {
 		running bool
 		args    []string
 		routes  int
+		samePID bool
 	}{
-		{"a running namespace", true, nil, 1},
-		{"a running namespace with --replace", true, []string{"--replace"}, 0},
-		{"a missing namespace with --replace", false, []string{"--replace"}, 0},
+		{"a running namespace", true, nil, 1, true},
+		{"a running namespace with --replace", true, []string{"--replace"}, 0, false},
+		{"a missing namespace with --replace", false, []string{"--replace"}, 0, false},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			c := c.with(t)
 
+			before := 0
 			if test.running {
-				c.namespace("replaced", "to-host")
+				before = helperPID(t, c.namespace("replaced", "to-host"))
 			}
 
 			t.Cleanup(func() { _ = c.command("delete", "replaced").Run() })
@@ -259,9 +262,52 @@ func TestCreateReplace(t *testing.T) {
 				t.Fatalf("create %q exited %d with %q, want 0 and nothing", test.args, code, out)
 			}
 
-			if routes := runningRoutes(t, c.get("replaced")); len(routes) != test.routes {
+			out := c.get("replaced")
+
+			if routes := runningRoutes(t, out); len(routes) != test.routes {
 				t.Errorf("create %q left routes %v, want %d", test.args, routes, test.routes)
+			}
+
+			if after := helperPID(t, out); (after == before) != test.samePID {
+				t.Errorf("create %q left the helper's pid %d, was %d", test.args, after, before)
 			}
 		})
 	}
+}
+
+// TestConcurrentReplace checks that creates of one name with --replace at once, with different
+// MTUs, all succeed, each replacing the namespace the one before created.
+func TestConcurrentReplace(t *testing.T) {
+	c := newCLI(t)
+	t.Cleanup(func() { _ = c.command("delete", "replaced").Run() })
+
+	var wg sync.WaitGroup
+
+	for i := range 5 {
+		wg.Go(func() {
+			mtu := strconv.Itoa(1400 + i)
+
+			if out, code := c.run("create", "replaced", "--replace", "--mtu", mtu); code != 0 {
+				t.Errorf("create --replace --mtu %s exited %d with %q", mtu, code, out)
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if pid := helperPID(t, c.get("replaced")); pid == 0 {
+		t.Error("no namespace is running after the replacements")
+	}
+}
+
+// helperPID is the pid of the helper of the namespace that get printed as `out`.
+func helperPID(tb testing.TB, out string) int {
+	tb.Helper()
+
+	var namespace api.Namespace
+	if err := json.Unmarshal([]byte(out), &namespace); err != nil || namespace.Status == nil {
+		tb.Fatalf("get printed %q", out)
+	}
+
+	return namespace.Status.PID
 }
