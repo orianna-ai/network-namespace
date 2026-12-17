@@ -32,7 +32,8 @@ func TestStatusDir(t *testing.T) {
 }
 
 // TestGetRoutes checks that routes show each route exactly as it was given, with nothing the
-// namespace picked, and that status.routes show each as it runs, with every value filled in.
+// namespace picked, and that status.routes show, under each route's name, the route it runs, with
+// every value filled in.
 func TestGetRoutes(t *testing.T) {
 	c := newCLI(t)
 	c.env = append(slices.Clone(c.env), "DOCKER_HOST=tcp://127.0.0.1:1")
@@ -56,9 +57,20 @@ func TestGetRoutes(t *testing.T) {
 		}
 	}
 
+	if names := slices.Sorted(maps.Keys(namespace.Status.Routes)); !slices.Equal(names,
+		namespace.RouteNames()) {
+		t.Errorf("status.routes are for %q, want the routes' names %q", names,
+			namespace.RouteNames())
+	}
+
 	running := map[string]api.Route{}
-	for _, route := range namespace.Status.Routes {
-		running[route.RouteName] = route.Route
+
+	for name, routes := range namespace.Status.Routes {
+		if len(routes) != 1 {
+			t.Fatalf("status.routes[%s] = %q, want one route", name, routes)
+		}
+
+		running[name] = routes[0]
 	}
 
 	tests := []struct {

@@ -491,9 +491,11 @@ func inboundPorts(tb testing.TB, out string) []int {
 
 	var ports []int
 
-	for _, route := range runningRoutes(tb, out) {
-		if route.FromHost != nil {
-			ports = append(ports, int(route.FromHost.ExternalPort))
+	for _, routes := range runningRoutes(tb, out) {
+		for _, route := range routes {
+			if route.FromHost != nil {
+				ports = append(ports, int(route.FromHost.ExternalPort))
+			}
 		}
 	}
 
@@ -509,8 +511,8 @@ func hostPorts(tb testing.TB, out, route string) map[int]int {
 
 	ports := map[int]int{}
 
-	for _, running := range runningRoutes(tb, out) {
-		if running.RouteName == route && running.FromHost != nil {
+	for _, running := range runningRoutes(tb, out)[route] {
+		if running.FromHost != nil {
 			ports[int(running.FromHost.InternalPort)] = int(running.FromHost.ExternalPort)
 		}
 	}
@@ -518,8 +520,9 @@ func hostPorts(tb testing.TB, out, route string) map[int]int {
 	return ports
 }
 
-// runningRoutes returns status.routes, the routes as they run, of a namespace as get prints it.
-func runningRoutes(tb testing.TB, out string) []api.RunningRoute {
+// runningRoutes returns status.routes, the routes each route runs by its name, of a namespace as
+// get prints it.
+func runningRoutes(tb testing.TB, out string) map[string][]api.Route {
 	tb.Helper()
 
 	var namespace api.Namespace

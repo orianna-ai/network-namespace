@@ -37,34 +37,37 @@ var getCmd = &cobra.Command{
       "ip": "192.168.127.2",
       "gateway_ip": "192.168.127.1",
       "dir": "/home/me/.network-namespace/namespace/web",
-      "routes": [
-        {
-          "route": "from-host",
-          "from_host": {
-            "external_ip": "127.0.0.1",
-            "external_port": 41733,
-            "internal_port": 9222
+      "routes": {
+        "from-host": [
+          {
+            "from_host": {
+              "external_ip": "127.0.0.1",
+              "external_port": 41733,
+              "internal_port": 9222
+            }
           }
-        },
-        {
-          "route": "from-host-3000",
-          "from_host": {
-            "external_ip": "127.0.0.1",
-            "external_port": 32001,
-            "internal_port": 3000
+        ],
+        "from-host-3000": [
+          {
+            "from_host": {
+              "external_ip": "127.0.0.1",
+              "external_port": 32001,
+              "internal_port": 3000
+            }
           }
-        },
-        {
-          "route": "to-internet",
-          "to_internet": {
-            "blocked_cidrs": [
-              "0.0.0.0/8",
-              "10.0.0.0/8",
-              ...
-            ]
+        ],
+        "to-internet": [
+          {
+            "to_internet": {
+              "blocked_cidrs": [
+                "0.0.0.0/8",
+                "10.0.0.0/8",
+                ...
+              ]
+            }
           }
-        }
-      ],
+        ]
+      },
       "listening_ports": [
         3000,
         9222
@@ -77,15 +80,15 @@ picked appears there. status is what's running: its helper's pid, which every co
 descends from, its ip, the gateway_ip that reaches the host, dir, the folder with its sockets,
 lock and log, routes and listening_ports.
 
-status.routes are the routes as they run, sorted by route name, each with every value filled in
-and "route" naming the route it runs for: a from-host route's external_ip and the host port it
-picked, a to-docker route's docker_host, internal_port and external_ip, a to-internet route's
-every blocked range in blocked_cidrs, and a to-host route's external_port. A from-host route for
-every port runs as one from-host entry for each port it forwards, sorted by internal_port, and
-none while nothing listens; a port that a from-host route for it carries is that route's alone.
-So the host port that reaches port P inside is
+status.routes has a key for each name in routes, and lists the routes that route runs, each as
+a route with every value filled in: a from-host route's external_ip and the host port it picked,
+a to-docker route's docker_host, internal_port and external_ip, a to-internet route's every
+blocked range in blocked_cidrs, and a to-host route's external_port. Each route runs one route,
+but a from-host route for every port, which runs one from-host route for each port it forwards,
+sorted by internal_port, and none while nothing listens; a port that a from-host route for that
+port carries is that route's alone. So the host port that reaches port P inside is
 
-  .status.routes[] | select(.from_host.internal_port == P) | .from_host.external_port
+  .status.routes[][] | select(.from_host.internal_port == P) | .from_host.external_port
 
 whichever route carries it.
 
@@ -97,7 +100,7 @@ status.routes for each.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace get web
   network-namespace get web |
-    jq '.status.routes[] | select(.from_host.internal_port == 3000) | .from_host.external_port'`,
+    jq '.status.routes[][] | select(.from_host.internal_port == 3000) | .from_host.external_port'`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := api.ValidateName(args[0]); err != nil {

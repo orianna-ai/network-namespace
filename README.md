@@ -101,17 +101,18 @@ network-namespace route web from-host        # named from-host
 network-namespace exec web -- chromium --headless --remote-debugging-port=0 &
 network-namespace wait web --listening-tcp-port "$PORT"   # the port inside, however you learn it
 network-namespace get web | jq --argjson p "$PORT" \
-  '.status.routes[] | select(.from_host.internal_port == $p) | .from_host.external_port'
+  '.status.routes[][] | select(.from_host.internal_port == $p) | .from_host.external_port'
 ```
 
 A host port opens when a port starts listening inside and closes when it stops; a port that
 listens again may get another host port. Once `wait` sees a port, `get` has its host port. A
 `from-host` route for a port comes before the route for every port.
 
-`get` shows two sets of routes. `routes` are exactly what was asked for. `status.routes` are what
-runs, with everything the namespace picked filled in: host ports, addresses, and every range a
-`to-internet` route blocks. A `from-host` route for every port appears there once for each port
-it forwards. The query above finds the host port for a port inside, whichever route carries it.
+`get` shows two sets of routes. `routes` are exactly what was asked for. `status.routes` lists,
+under each route's name, what it runs, with everything the namespace picked filled in: host
+ports, addresses, and every range a `to-internet` route blocks. A `from-host` route for every
+port lists one route for each port it forwards. The query above finds the host port for a port
+inside, whichever route carries it.
 
 A few things worth knowing:
 

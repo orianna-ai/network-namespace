@@ -95,9 +95,9 @@ Kinds and their fields:
       Without --internal-port, forward every TCP port listening inside, each from a free host
       port on --external-ip: the ports get's status.listening_ports lists. A host port opens when
       a port starts listening inside and closes, with its connections, when it stops; a port
-      that listens again may get another host port. get's status.routes shows each forwarded
-      port as a from-host route of its own, {"route": ROUTE, "from_host": {"external_ip": IP,
-      "external_port": HOST_PORT, "internal_port": P}}. get forwards what it lists as listening
+      that listens again may get another host port. get's status.routes lists, under the route's
+      name, each forwarded port as a from-host route of its own: {"from_host": {"external_ip":
+      IP, "external_port": HOST_PORT, "internal_port": P}}. get forwards what it lists as listening
       before it answers, so once wait --listening-tcp-port P returns, get has P's host port; the
       namespace also looks every second on its own. A route for a port comes before a route for
       every port: P is then carried by its own route alone. --external-port needs

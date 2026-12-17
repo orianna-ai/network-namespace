@@ -241,9 +241,10 @@ func sameFromHost(a, b api.FromHost) bool {
 		a.InternalPort == b.InternalPort
 }
 
-// TestRunningRoutes checks the routes as they run: a route for a port on the host port Inbound.Set
-// picked for it, a route for every port as one route for each port it forwards, sorted by the port
-// inside, and none while nothing listens, a route to Docker as it runs, and the others realized.
+// TestRunningRoutes checks the routes each route runs, by its name: a route for a port on the host
+// port Inbound.Set picked for it, a route for every port as one route for each port it forwards,
+// sorted by the port inside, and none while nothing listens, a route to Docker as it runs, and the
+// others realized.
 func TestRunningRoutes(t *testing.T) {
 	docker := api.ToDocker{
 		DockerHost:   "unix:///var/run/docker.sock",
@@ -256,7 +257,7 @@ func TestRunningRoutes(t *testing.T) {
 		routes    map[string]api.Route
 		names     []string
 		listening []api.FromHost
-		want      []string
+		want      map[string][]string
 	}{
 		{
 			name: "a route for a port and a route for every port",
@@ -270,16 +271,20 @@ func TestRunningRoutes(t *testing.T) {
 				{ExternalIP: "127.0.0.1", ExternalPort: 41002, InternalPort: 9222},
 				{ExternalIP: "127.0.0.1", ExternalPort: 41001, InternalPort: 5432},
 			},
-			want: []string{
-				"all: from-host --external-ip 127.0.0.1 --external-port 41001 --internal-port 5432",
-				"all: from-host --external-ip 127.0.0.1 --external-port 41002 --internal-port 9222",
-				"web: from-host --external-ip 127.0.0.1 --external-port 41000 --internal-port 3000",
+			want: map[string][]string{
+				"all": {
+					"from-host --external-ip 127.0.0.1 --external-port 41001 --internal-port 5432",
+					"from-host --external-ip 127.0.0.1 --external-port 41002 --internal-port 9222",
+				},
+				"web": {
+					"from-host --external-ip 127.0.0.1 --external-port 41000 --internal-port 3000",
+				},
 			},
 		},
 		{
 			name:   "a route for every port with nothing listening",
 			routes: map[string]api.Route{"all": {FromHost: &api.FromHost{ExternalIP: "0.0.0.0"}}},
-			want:   []string{},
+			want:   map[string][]string{"all": {}},
 		},
 		{
 			name: "the other kinds",
@@ -290,11 +295,13 @@ func TestRunningRoutes(t *testing.T) {
 					AllowedCIDRs: []string{"0.0.0.0/0", "::/0"},
 				}},
 			},
-			want: []string{
-				"db: to-host --internal-port 5432 --external-port 5432",
-				"docker: to-docker --docker-host unix:///var/run/docker.sock " +
-					"--external-ip 127.0.0.2 --internal-port 2375",
-				"web: to-internet --allowed-cidr 0.0.0.0/0 --allowed-cidr ::/0",
+			want: map[string][]string{
+				"db": {"to-host --internal-port 5432 --external-port 5432"},
+				"docker": {
+					"to-docker --docker-host unix:///var/run/docker.sock " +
+						"--external-ip 127.0.0.2 --internal-port 2375",
+				},
+				"web": {"to-internet --allowed-cidr 0.0.0.0/0 --allowed-cidr ::/0"},
 			},
 		},
 	}
@@ -305,12 +312,15 @@ func TestRunningRoutes(t *testing.T) {
 
 			running := runningRoutes(spec, test.names, test.listening, docker)
 
-			got := make([]string, 0, len(running))
-			for _, r := range running {
-				got = append(got, r.RouteName+": "+r.String())
+			got := map[string][]string{}
+			for name, routes := range running {
+				got[name] = []string{}
+				for _, route := range routes {
+					got[name] = append(got[name], route.String())
+				}
 			}
 
-			if !slices.Equal(got, test.want) {
+			if !maps.EqualFunc(got, test.want, slices.Equal) {
 				t.Errorf("running routes = %q, want %q", got, test.want)
 			}
 		})
@@ -338,10 +348,9 @@ func TestForwardEveryPort(t *testing.T) {
 
 	internal := uint16(listener.Addr().(*net.TCPAddr).Port)
 
-	running := d.Get().Status.Routes
-	if len(running) != 1 || running[0].RouteName != "all" ||
-		running[0].FromHost.InternalPort != internal {
-		t.Fatalf("status.routes = %q, want port %d from route all", running, internal)
+	running := d.Get().Status.Routes["all"]
+	if len(running) != 1 || running[0].FromHost.InternalPort != internal {
+		t.Fatalf("status.routes.all = %q, want port %d", running, internal)
 	}
 
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(running[0].FromHost.ExternalPort)))
@@ -364,8 +373,8 @@ func TestForwardEveryPort(t *testing.T) {
 		t.Errorf("host port %s still listens after the port inside stopped", address)
 	}
 
-	if running := d.Get().Status.Routes; len(running) != 0 {
-		t.Errorf("status.routes = %q after the port stopped, want none", running)
+	if running, ok := d.Get().Status.Routes["all"]; !ok || len(running) != 0 {
+		t.Errorf("status.routes.all = %q after the port stopped, want an empty list", running)
 	}
 }
 
@@ -399,9 +408,9 @@ func TestAddRouteOnForwardedPort(t *testing.T) {
 			}
 			defer listener.Close()
 
-			running := d.Get().Status.Routes
+			running := d.Get().Status.Routes["all"]
 			if len(running) != 1 {
-				t.Fatalf("status.routes = %q, want one forwarded port", running)
+				t.Fatalf("status.routes.all = %q, want one forwarded port", running)
 			}
 
 			taken := api.Route{FromHost: &api.FromHost{
@@ -717,9 +726,9 @@ func TestDockerRollback(t *testing.T) {
 		t.Fatal("Replace onto a taken port succeeded")
 	}
 
-	got := d.Get().Status.Routes
-	if len(got) != 1 || got[0].RouteName != "docker" || got[0].ToDocker == nil {
-		t.Fatalf("status.routes after the rollback = %q, want the route to Docker", got)
+	got := d.Get().Status.Routes["docker"]
+	if len(got) != 1 || got[0].ToDocker == nil {
+		t.Fatalf("status.routes.docker after the rollback = %q, want the route to Docker", got)
 	}
 
 	if docker := *got[0].ToDocker; docker.InternalPort != 2375 || docker.ExternalIP == "" {

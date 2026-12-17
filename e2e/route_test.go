@@ -78,7 +78,7 @@ func TestFromHostDefaultIP(t *testing.T) {
 		t.Errorf("routes show an external_ip the route didn't give")
 	}
 
-	if ip := namespace.Status.Routes[0].FromHost.ExternalIP; ip != "127.0.0.1" {
+	if ip := namespace.Status.Routes["from-host-3000"][0].FromHost.ExternalIP; ip != "127.0.0.1" {
 		t.Errorf("from-host listens on %q, want 127.0.0.1", ip)
 	}
 }
@@ -501,7 +501,7 @@ func TestRouteAllowedCIDR(t *testing.T) {
 		t.Errorf("routes show %q, want the route as given", given)
 	}
 
-	blocked := namespace.Status.Routes[0].ToInternet.BlockedCIDRs
+	blocked := namespace.Status.Routes["to-internet"][0].ToInternet.BlockedCIDRs
 	for _, cidr := range []string{"10.0.0.0/8", "192.168.0.0/16", "192.168.1.0/24"} {
 		if slices.Contains(blocked, cidr) {
 			t.Errorf("blocked_cidrs %q has %s, which --allowed-cidr allows", blocked, cidr)
