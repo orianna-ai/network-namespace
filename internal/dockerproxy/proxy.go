@@ -267,6 +267,12 @@ func (p *Proxy) Close() {
 	p.watching.Wait()
 }
 
+// Discard drops a proxy that was never started, closing the idle connections to the Docker daemon
+// its own calls left open, as nothing else would.
+func (p *Proxy) Discard() {
+	p.transport.CloseIdleConnections()
+}
+
 // daemonHost is the host in the URLs of requests to the Docker daemon, which its transport
 // ignores.
 const daemonHost = "docker"
@@ -974,7 +980,7 @@ func (p *Proxy) containerOwner(id string) (string, error) {
 	return inspected.Labels[Label], err
 }
 
-// removeTimeout bounds how long Remove takes.
+// removeTimeout bounds how long Objects and RemoveObjects each take.
 const removeTimeout = time.Minute
 
 // objectKind is a kind of Docker object a namespace creates.
@@ -989,7 +995,7 @@ type objectKind struct {
 	ids func(answer []byte) ([]string, error)
 }
 
-// objectKinds are the kinds of Docker objects Remove removes, in the order it removes them:
+// objectKinds are the kinds of Docker objects RemoveObjects removes, in the order it removes them:
 // containers with their anonymous volumes, then volumes, then networks.
 var objectKinds = []objectKind{
 	{list: "/containers/json?all=1&filters=", remove: "/containers/%s?force=1&v=1", ids: objectIDs},
@@ -997,20 +1003,44 @@ var objectKinds = []objectKind{
 	{list: "/networks?filters=", remove: "/networks/%s", ids: objectIDs},
 }
 
+// Objects are the IDs, or for volumes the names, of a namespace's Docker objects of each kind, in
+// the order of objectKinds.
+type Objects [][]string
+
 // Remove removes the namespace's containers with their anonymous volumes, then its volumes, then
-// its networks, as a namespace ends. It logs what it can't remove.
+// its networks, as a namespace ends. It logs what it can't list or remove.
 func (p *Proxy) Remove() {
+	p.RemoveObjects(p.Objects())
+}
+
+// Objects lists the namespace's containers, volumes and networks. It logs a kind it can't list,
+// and lists none of that kind.
+func (p *Proxy) Objects() Objects {
 	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 	defer cancel()
 
-	for _, kind := range objectKinds {
+	objects := make(Objects, len(objectKinds))
+
+	for i, kind := range objectKinds {
 		ids, err := p.listIDs(ctx, kind)
 		if err != nil {
 			slog.Error("list the namespace's Docker objects", "path", kind.list, "err", err)
-			continue
 		}
 
-		for _, id := range ids {
+		objects[i] = ids
+	}
+
+	return objects
+}
+
+// RemoveObjects removes `objects`, as Objects listed them: containers with their anonymous
+// volumes, then volumes, then networks. It logs what it can't remove.
+func (p *Proxy) RemoveObjects(objects Objects) {
+	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+	defer cancel()
+
+	for i, kind := range objectKinds {
+		for _, id := range objects[i] {
 			path := fmt.Sprintf(kind.remove, url.PathEscape(id))
 			if err := p.call(ctx, http.MethodDelete, path, nil, nil); err != nil {
 				slog.Error("remove the namespace's Docker object", "path", path, "err", err)

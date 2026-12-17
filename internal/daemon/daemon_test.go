@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1119,9 +1120,9 @@ func TestDockerRollback(t *testing.T) {
 	}
 }
 
-// TestRemoveDocker checks that removing the route to Docker, or moving it to another Docker daemon,
-// removes the namespace's containers, volumes and networks from the daemon it used, and that a
-// change that keeps the daemon removes nothing.
+// TestRemoveDocker checks that removing the route to Docker, or moving it to another Docker daemon
+// or external IP, removes the namespace's containers, volumes and networks from the daemon it
+// used, and that a change that keeps both removes nothing.
 func TestRemoveDocker(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1144,6 +1145,18 @@ func TestRemoveDocker(t *testing.T) {
 			change: func(d *Daemon, dockerHost string) error {
 				return d.replace(api.NamespaceSpec{Routes: map[string]api.Route{
 					"docker": {ToDocker: &api.ToDocker{DockerHost: dockerHost + "-other"}},
+				}})
+			},
+			removes: true,
+		},
+		{
+			name: "another external_ip",
+			change: func(d *Daemon, dockerHost string) error {
+				return d.replace(api.NamespaceSpec{Routes: map[string]api.Route{
+					"docker": {ToDocker: &api.ToDocker{
+						ExternalIP: "127.0.0.9",
+						DockerHost: dockerHost,
+					}},
 				}})
 			},
 			removes: true,
@@ -1188,6 +1201,67 @@ func TestRemoveDocker(t *testing.T) {
 	}
 }
 
+// TestMoveExternalIP checks that moving the route to Docker to another external IP on the same
+// Docker daemon removes the objects the namespace had on the old IP once the change has succeeded,
+// but not objects created after the move, and that a move that fails removes nothing.
+func TestMoveExternalIP(t *testing.T) {
+	tests := []struct {
+		name string
+
+		// takenPort is a port taken inside, which the move fails to listen on.
+		takenPort uint16
+
+		wantErr bool
+		want    []string
+	}{
+		{
+			name: "objects created after the move stay",
+			want: []string{"/containers/c1", "/volumes/v1", "/networks/n1"},
+		},
+		{name: "a failed move", takenPort: 2376, wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			docker := startRemoveDocker(t)
+			route := api.Route{ToDocker: &api.ToDocker{DockerHost: docker.host}}
+
+			d, err := Start(paths.RootDir(t.TempDir()), "moved", api.NamespaceSpec{
+				Routes: map[string]api.Route{"docker": route},
+			})
+			if err != nil {
+				t.Skipf("can't start a namespace here: %v", err)
+			}
+			defer d.Close()
+
+			if test.takenPort != 0 {
+				taken, err := d.ns.Listen(fmt.Sprintf("127.0.0.1:%d", test.takenPort))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer taken.Close()
+			}
+
+			docker.onList = func() { docker.addContainer("c2") }
+
+			moved := api.Route{ToDocker: &api.ToDocker{
+				InternalPort: 2376,
+				ExternalIP:   "127.0.0.9",
+				DockerHost:   docker.host,
+			}}
+
+			err = d.replace(api.NamespaceSpec{Routes: map[string]api.Route{"docker": moved}})
+			if (err != nil) != test.wantErr {
+				t.Errorf("replace: %v, want an error: %t", err, test.wantErr)
+			}
+
+			if got := docker.removed(); !slices.Equal(got, test.want) {
+				t.Errorf("removed %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // removeDocker is a fake Docker daemon with one container, volume and network, which records
 // what's removed.
 type removeDocker struct {
@@ -1199,6 +1273,12 @@ type removeDocker struct {
 
 	// deleted are the paths of the objects removed.
 	deleted []string
+
+	// containers are the IDs of the containers it lists.
+	containers []string
+
+	// onList, if set, is called once it has listed the containers.
+	onList func()
 }
 
 // startRemoveDocker serves a fake Docker daemon on a Unix socket until the test ends.
@@ -1212,7 +1292,7 @@ func startRemoveDocker(t *testing.T) *removeDocker {
 		t.Fatal(err)
 	}
 
-	docker := &removeDocker{host: "unix://" + socket}
+	docker := &removeDocker{host: "unix://" + socket, containers: []string{"c1"}}
 	server := &http.Server{Handler: docker, ReadHeaderTimeout: time.Minute}
 
 	go func() { _ = server.Serve(listener) }()
@@ -1229,7 +1309,7 @@ func (f *removeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.deleted = append(f.deleted, r.URL.Path)
 		f.mu.Unlock()
 	case r.URL.Path == "/containers/json":
-		_, _ = io.WriteString(w, `[{"Id":"c1"}]`)
+		f.listContainers(w)
 	case r.URL.Path == "/volumes":
 		_, _ = io.WriteString(w, `{"Volumes":[{"Name":"v1"}]}`)
 	case r.URL.Path == "/networks":
@@ -1237,6 +1317,32 @@ func (f *removeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// listContainers answers a list of the containers, then calls onList.
+func (f *removeDocker) listContainers(w http.ResponseWriter) {
+	f.mu.Lock()
+
+	listed := make([]map[string]string, 0, len(f.containers))
+	for _, id := range f.containers {
+		listed = append(listed, map[string]string{"Id": id})
+	}
+
+	f.mu.Unlock()
+
+	_ = json.NewEncoder(w).Encode(listed)
+
+	if f.onList != nil {
+		f.onList()
+	}
+}
+
+// addContainer adds the container `id` to those it lists.
+func (f *removeDocker) addContainer(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.containers = append(f.containers, id)
 }
 
 // removed is the paths of the objects removed so far.

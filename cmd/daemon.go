@@ -17,7 +17,9 @@ import (
 	"github.com/orianna-ai/network-namespace/internal/server"
 )
 
-// daemonCmd is the daemon command.
+// daemonCmd is the daemon command. However it ends, the namespace has ended, with its Docker
+// objects removed, before its API sockets go, as create starts a namespace of the same name once
+// they're gone, and the namespace's own clean-up mustn't touch the new one's.
 var daemonCmd = &cobra.Command{
 	Use:    client.DaemonCommand + " NAME",
 	Hidden: true,
@@ -32,8 +34,8 @@ var daemonCmd = &cobra.Command{
 			_, _ = fmt.Fprint(status, err)
 			return err
 		}
-		defer d.Close()
 		defer closeAPI()
+		defer d.Close()
 
 		status.Close()
 

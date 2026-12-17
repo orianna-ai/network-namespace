@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1136,4 +1137,42 @@ func readResponse(t *testing.T, conn net.Conn, reader *bufio.Reader) {
 
 	_, _ = io.Copy(io.Discard, response.Body)
 	response.Body.Close()
+}
+
+// TestDiscardClosesConnections checks that Discard closes the connections to the Docker daemon a
+// proxy that never started left open, as when a change to the route to Docker fails after listing
+// the namespace's objects.
+func TestDiscardClosesConnections(t *testing.T) {
+	var open atomic.Int32
+
+	answer := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "[]") }
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(answer))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			open.Add(-1)
+		}
+	}
+	server.Start()
+	t.Cleanup(server.Close)
+
+	proxy, err := New("a", netip.Addr{}, "tcp://"+server.Listener.Addr().String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxy.Objects()
+	proxy.Discard()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for open.Load() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if n := open.Load(); n != 0 {
+		t.Errorf("%d connections to the daemon open after Discard, want 0", n)
+	}
 }
