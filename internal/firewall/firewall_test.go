@@ -74,6 +74,36 @@ func TestTarget(t *testing.T) {
 			want:        "",
 		},
 		{
+			name:        "another namespace's port via gateway",
+			routes:      []string{"to-host"},
+			destination: "192.168.127.1:6380",
+			want:        "",
+		},
+		{
+			name:        "another namespace's port via fallback",
+			routes:      []string{"to-host"},
+			destination: "192.168.127.3:6380",
+			want:        "",
+		},
+		{
+			name:        "another namespace's port, named",
+			routes:      []string{"to-host --internal-port 6380"},
+			destination: "192.168.127.1:6380",
+			want:        "",
+		},
+		{
+			name:        "another namespace's port, mapped to",
+			routes:      []string{"to-host --internal-port 5432 --external-port 6380"},
+			destination: "192.168.127.1:5432",
+			want:        "",
+		},
+		{
+			name:        "maybe another namespace's port",
+			routes:      []string{"to-host"},
+			destination: "192.168.127.1:6390",
+			want:        "",
+		},
+		{
 			name:        "internet",
 			routes:      []string{"to-internet"},
 			destination: "8.8.8.8:443",
@@ -301,7 +331,8 @@ func TestReadResolvers(t *testing.T) {
 }
 
 // policy is the policy of a namespace on 192.168.127.0/24 with `routes` out of it, whose host has
-// the addresses 127.0.0.1 and 198.51.99.2, can't tell whether 198.51.99.9 is its, and has the
+// the addresses 127.0.0.1 and 198.51.99.2, can't tell whether 198.51.99.9 is its, where another
+// namespace forwards port 6380 and it can't tell whether one forwards 6390, and has the
 // resolvers 169.254.20.10 and either 203.0.113.53 or, with `loopbackResolver`, 127.0.0.53.
 func policy(t *testing.T, routes []string, loopbackResolver bool) *Policy {
 	t.Helper()
@@ -324,6 +355,13 @@ func policy(t *testing.T, routes []string, loopbackResolver bool) *Policy {
 			}
 
 			return slices.Contains(host, address), nil
+		},
+		IsForwarded: func(port uint16) (bool, error) {
+			if port == 6390 {
+				return false, errors.New("unreadable")
+			}
+
+			return port == 6380, nil
 		},
 	}
 

@@ -261,7 +261,7 @@ func (d *Daemon) Get() api.Namespace {
 			PID:            d.ns.PID(),
 			IP:             d.ip.String(),
 			GatewayIP:      d.gatewayIP.String(),
-			Dir:            string(d.root.Namespace(d.name)),
+			Dir:            string(d.dir()),
 			Routes:         running,
 			ListeningPorts: listening,
 		},
@@ -421,6 +421,10 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		return err
 	}
 
+	if err := writeForwards(d.dir().ForwardsFile(), listening); err != nil {
+		return fmt.Errorf("write the forwarded host ports: %w", err)
+	}
+
 	running := runningRoutes(spec, names, listening, d.dockerRoute)
 
 	if host := spec.HasRoute(api.KindToHost); host != d.localhostFallback {
@@ -438,6 +442,9 @@ func (d *Daemon) apply(spec api.NamespaceSpec) error {
 		DNS:       d.dnsIP,
 		Resolvers: firewall.ReadResolvers(resolvConf()),
 		IsHost:    firewall.IsHost,
+		IsForwarded: func(port uint16) (bool, error) {
+			return forwardedByOther(d.root, d.name, port)
+		},
 	})
 
 	d.running = running
@@ -578,6 +585,8 @@ func (d *Daemon) Close() {
 			d.inbound.Close()
 		}
 
+		_ = os.Remove(d.dir().ForwardsFile())
+
 		if d.docker != nil {
 			d.docker.Close()
 			d.docker.Remove()
@@ -598,6 +607,11 @@ func (d *Daemon) Close() {
 
 		close(d.done)
 	})
+}
+
+// dir is the namespace's folder.
+func (d *Daemon) dir() paths.NamespaceDir {
+	return d.root.Namespace(d.name)
 }
 
 // Done is closed when the namespace has ended.

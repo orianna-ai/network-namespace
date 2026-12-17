@@ -41,6 +41,10 @@ func (d NamespaceDir) LogFile() string { return filepath.Join(string(d), "log") 
 // it removes the namespace's folder, and list while it removes stale sockets.
 func (d NamespaceDir) LockFile() string { return filepath.Join(string(d), "lock") }
 
+// ForwardsFile lists the host ports the namespace's from_host routes listen on, as JSON, which
+// other namespaces' routes to the host don't reach.
+func (d NamespaceDir) ForwardsFile() string { return filepath.Join(string(d), "forwards.json") }
+
 // IPDir is the folder of an IP a namespace's Docker containers publish ports on.
 type IPDir string
 

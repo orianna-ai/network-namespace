@@ -288,6 +288,88 @@ func TestToHost(t *testing.T) {
 	}
 }
 
+// TestToHostSkipsOtherNamespacesPorts checks that a route to the host doesn't reach a host port
+// another namespace forwards into its own commands, at the gateway or at 127.0.0.1, even when a
+// route names it, while it still reaches the host's own listeners.
+func TestToHostSkipsOtherNamespacesPorts(t *testing.T) {
+	c := newCLI(t)
+	needs(t, "python3")
+
+	out := c.namespace("b", "from-host --internal-port 3000")
+	c.start("exec", "b", "--", "python3", "-c", replyInside, "b")
+	waitListening(t, c, "b", 3000)
+
+	forwarded := hostPorts(t, out, "from-host-3000")[3000]
+	if got := readFrom(fmt.Sprintf("127.0.0.1:%d", forwarded)); got != "b" {
+		t.Fatalf("b's host port %d answered %q on the host, want %q", forwarded, got, "b")
+	}
+
+	host := listenOnHost(t, "host")
+	named := fmt.Sprintf("to-host --internal-port 5432 --external-port %d", forwarded)
+	c.namespace("a", "to-host", named)
+
+	tests := []struct {
+		name    string
+		address string
+		port    int
+		want    string
+	}{
+		{"b's port at the gateway", "192.168.127.1", forwarded, "error: ConnectionRefusedError"},
+		{"b's port at localhost", "127.0.0.1", forwarded, "error: ConnectionRefusedError"},
+		{"a route naming b's port", "127.0.0.1", 5432, "error: ConnectionRefusedError"},
+		{"the host's port at the gateway", "192.168.127.1", host, "host"},
+		{"the host's port at localhost", "127.0.0.1", host, "host"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, _ := c.with(t).run("exec", "a", "--", "python3", "-c", printReply, test.address,
+				strconv.Itoa(test.port))
+			if got = strings.TrimSpace(got); got != test.want {
+				t.Errorf("%s:%d answered %q, want %q", test.address, test.port, got, test.want)
+			}
+		})
+	}
+}
+
+// replyInside is a Python program that answers every connection to 127.0.0.1:3000 with its
+// argument.
+const replyInside = `
+import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 3000))
+s.listen()
+while True:
+    c, _ = s.accept()
+    c.sendall(sys.argv[1].encode())
+    c.close()
+`
+
+// printReply is a Python program that connects to the address and port it's given and prints what
+// it reads, or the error.
+const printReply = `
+import socket, sys
+try:
+    s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=3)
+    print(s.recv(100).decode())
+except OSError as e:
+    print("error: %s" % type(e).__name__)
+`
+
+// readFrom is what a connection to `address` on the host reads, or "" if it fails.
+func readFrom(address string) string {
+	conn, err := net.DialTimeout("tcp", address, 3*time.Second)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+
+	data, _ := io.ReadAll(conn)
+
+	return string(data)
+}
+
 // TestRouteToHost checks that a route to the host can be added to a running namespace and
 // removed, and that a route with a port reaches the host on that port only, mapped to its host
 // port.

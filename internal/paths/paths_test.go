@@ -14,7 +14,9 @@ func TestPaths(t *testing.T) {
 	for _, name := range []string{"x", "x.exec", "127.0.0.1"} {
 		dir := root.Namespace(name)
 
-		files := []string{dir.APISocket(), dir.ExecSocket(), dir.LogFile(), dir.LockFile()}
+		files := []string{
+			dir.APISocket(), dir.ExecSocket(), dir.LogFile(), dir.LockFile(), dir.ForwardsFile(),
+		}
 
 		for _, path := range files {
 			if seen[path] {
