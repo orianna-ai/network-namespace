@@ -1052,3 +1052,52 @@ func TestTunnelPassesOnlyUpgrades(t *testing.T) {
 		t.Errorf("the daemon got %q", passed)
 	}
 }
+
+// TestRewriteRequestLimitsTheBody checks that a body the proxy rewrites is read only up to
+// maxBody, so a command inside can't make it hold one of any size.
+func TestRewriteRequestLimitsTheBody(t *testing.T) {
+	tests := []struct {
+		name    string
+		size    int
+		wantErr bool
+	}{
+		{name: "a body of maxBody", size: maxBody},
+		{name: "a body over maxBody", size: maxBody + 1, wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			body := strings.NewReader(strings.Repeat("x", test.size))
+			request := httptest.NewRequest(http.MethodPost, "/containers/create", body)
+
+			err := rewriteRequest(request, func(body []byte) ([]byte, error) { return body, nil })
+			if (err != nil) != test.wantErr {
+				t.Errorf("rewriteRequest: %v, want an error: %t", err, test.wantErr)
+			}
+		})
+	}
+}
+
+// TestSilentConnectionEnds checks that the proxy closes a connection that sends no request
+// within requestTimeout, so a command inside can't hold connections open forever.
+func TestSilentConnectionEnds(t *testing.T) {
+	defer func(timeout time.Duration) { requestTimeout = timeout }(requestTimeout)
+
+	requestTimeout = 100 * time.Millisecond
+
+	proxy, _, _ := newProxy(t)
+	address := startProxy(t, proxy)
+
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	_, err = io.Copy(io.Discard, conn)
+	if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+		t.Errorf("the connection didn't end: %v", err)
+	}
+}

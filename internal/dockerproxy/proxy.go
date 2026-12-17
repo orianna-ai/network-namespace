@@ -175,9 +175,10 @@ func (p *Proxy) Start(listener net.Listener) {
 	}
 
 	p.server = &http.Server{
-		Handler:     p.handler(reverse),
-		BaseContext: func(net.Listener) context.Context { return p.ctx },
-		ErrorLog:    slog.NewLogLogger(slog.Default().Handler(), slog.LevelError),
+		Handler:           p.handler(reverse),
+		BaseContext:       func(net.Listener) context.Context { return p.ctx },
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelError),
+		ReadHeaderTimeout: requestTimeout,
 	}
 
 	p.watching.Go(p.watchEvents)
@@ -268,6 +269,10 @@ func (p *Proxy) Close() {
 // daemonHost is the host in the URLs of requests to the Docker daemon, which its transport
 // ignores.
 const daemonHost = "docker"
+
+// requestTimeout is how long a command inside has to send a request's header once it connects, or
+// once its last request has ended, so one that sends nothing doesn't hold its connection forever.
+var requestTimeout = 10 * time.Second
 
 // daemonTimeout bounds the proxy's own calls to the Docker daemon, so one that hangs can't hold up
 // a container's start forever.
@@ -396,9 +401,13 @@ func (p *Proxy) rewriteCreate(r *http.Request) error {
 	})
 }
 
-// rewriteRequest replaces `r`'s body with what `rewrite` makes of it.
+// maxBody is the largest request body the proxy reads to rewrite.
+const maxBody = 16 << 20
+
+// rewriteRequest replaces `r`'s body with what `rewrite` makes of it. A body over maxBody is an
+// error, so a command inside can't make the proxy hold one of any size.
 func rewriteRequest(r *http.Request, rewrite func([]byte) ([]byte, error)) error {
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxBody))
 	r.Body.Close()
 
 	if err != nil {
