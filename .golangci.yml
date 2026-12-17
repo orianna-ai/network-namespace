@@ -1,0 +1,30 @@
+version: "2"
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/orianna-ai/network-namespace
+  exclusions:
+    generated: lax
+linters:
+  enable:
+    - errorlint
+    - gocritic
+    - lll
+    - modernize
+    - nilnil
+    - perfsprint
+    - prealloc
+    - thelper
+    - wsl_v5
+  settings:
+    lll:
+      line-length: 100
+      tab-width: 4
+  exclusions:
+    generated: lax
+    presets:
+      - std-error-handling

@@ -1,0 +1,19 @@
+version: 2
+builds:
+  - env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X github.com/orianna-ai/network-namespace/internal/api.release={{ .Version }}
+archives:
+  - formats:
+      - tar.gz
+    name_template: '{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}'
+checksum:
+  name_template: checksums.txt
+changelog:
+  use: github-native

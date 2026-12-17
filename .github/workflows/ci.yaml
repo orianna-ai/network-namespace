@@ -1,0 +1,60 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash -euo pipefail {0}
+jobs:
+  go:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: sudo chmod 666 /dev/net/tun
+      - run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
+      - run: go build ./...
+      - run: GOOS=darwin go build ./...
+      - run: go test -race -v -bench . -benchtime 1x ./...
+  pre-commit:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: 3.14
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml', 'go.mod') }}
+      - run: python -m pip install pre-commit
+      - run: pre-commit run --show-diff-on-failure --color=always ${{ env.BASE_SHA && format('--from-ref {0} --to-ref HEAD', env.BASE_SHA) || '--all-files' }}
+        env:
+          SKIP: no-commit-to-branch
+      - if: failure()
+        uses: stefanzweifel/git-auto-commit-action@v7
+        with:
+          commit_message: 'chore: run pre-commit'

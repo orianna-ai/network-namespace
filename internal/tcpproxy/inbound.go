@@ -1,0 +1,268 @@
+//go:build linux
+
+// Package tcpproxy carries TCP connections across the namespace's boundary: Inbound listens on
+// host ports and connects to ports inside, and Outbound listens on ports inside and connects to the
+// host.
+package tcpproxy
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"strconv"
+	"sync"
+
+	"github.com/orianna-ai/network-namespace/internal/api"
+)
+
+// Network is the network inside a namespace, which the proxies dial and listen in.
+type Network interface {
+	// Dial connects to `port` on localhost inside.
+	Dial(port uint16) (net.Conn, error)
+
+	// Listen listens on the TCP `address` inside.
+	Listen(address string) (net.Listener, error)
+}
+
+// inboundPort is a host port that reaches a port inside the namespace.
+type inboundPort struct {
+	// route is the route the port carries, with the host port it listens on.
+	route api.FromHost
+
+	// port listens on the host port, and holds the connections open through it.
+	*port
+}
+
+// Inbound carries a namespace's from_host routes: host ports that reach ports inside.
+type Inbound struct {
+	// network is the network inside the namespace, which the routes reach.
+	network Network
+
+	// mu guards ports.
+	mu sync.Mutex
+
+	// ports are the host ports listening, by address and port.
+	ports map[netip.AddrPort]*inboundPort
+}
+
+// NewInbound returns an inbound proxy into `network`.
+func NewInbound(network Network) *Inbound {
+	return &Inbound{network: network, ports: map[netip.AddrPort]*inboundPort{}}
+}
+
+// Set makes the proxied ports `routes`, and returns them as they listen, in the same order. A port
+// that stays keeps listening, with its connections, and a port removed closes its connections. A
+// route with no host port keeps the host port it had before for the same port inside. When a new
+// one can't listen, nothing changes, but the ports it would remove stop accepting for a moment, and
+// if one of them can't listen again, the error says so.
+func (p *Inbound) Set(routes []api.FromHost) ([]api.FromHost, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	plan := p.plan(routes)
+
+	opened, err := p.listenAll(plan)
+	if err != nil {
+		return nil, err
+	}
+
+	p.commit(plan, opened)
+
+	return plan.listening, nil
+}
+
+// inboundPlan is how Set changes the ports: the routes as they'll listen, and which ports are new,
+// stay or go.
+type inboundPlan struct {
+	// listening are the routes as they'll listen, in Set's order.
+	listening []api.FromHost
+
+	// added are the indexes in listening of the routes that need a port of their own.
+	added []int
+
+	// retarget maps each port that stays to the port inside it reaches from now on.
+	retarget map[netip.AddrPort]uint16
+
+	// removed are the ports that go, by address and port.
+	removed map[netip.AddrPort]*inboundPort
+}
+
+// plan matches `routes` with the ports listening: a route keeps a port that already carries it,
+// and the ports no route keeps are removed.
+func (p *Inbound) plan(routes []api.FromHost) *inboundPlan {
+	plan := &inboundPlan{
+		listening: make([]api.FromHost, len(routes)),
+		retarget:  map[netip.AddrPort]uint16{},
+		removed:   map[netip.AddrPort]*inboundPort{},
+	}
+
+	kept := map[netip.AddrPort]bool{}
+
+	for i, route := range routes {
+		route.ExternalIP = cmp.Or(route.ExternalIP, api.DefaultFromHostExternalIP)
+
+		existing := p.match(route, kept)
+		if existing == nil {
+			plan.listening[i] = route
+			plan.added = append(plan.added, i)
+
+			continue
+		}
+
+		key := existing.route.HostAddress()
+		kept[key] = true
+		plan.retarget[key] = route.InternalPort
+		plan.listening[i] = existing.route
+		plan.listening[i].InternalPort = route.InternalPort
+	}
+
+	for key, existing := range p.ports {
+		if !kept[key] {
+			plan.removed[key] = existing
+		}
+	}
+
+	return plan
+}
+
+// listenAll opens the ports `plan` adds, and returns them. It first closes the listeners of the
+// ports `plan` removes, but not their connections, so a new route can take the port of one it
+// replaces. If one can't listen, it closes the ports it opened, listens again on those it closed,
+// and returns why.
+func (p *Inbound) listenAll(plan *inboundPlan) ([]*inboundPort, error) {
+	for _, existing := range plan.removed {
+		_ = existing.listener.Close()
+	}
+
+	var opened []*inboundPort
+
+	for _, i := range plan.added {
+		o, err := listen(plan.listening[i])
+		if err != nil {
+			for _, o := range opened {
+				_ = o.listener.Close()
+			}
+
+			return nil, errors.Join(err, p.reopen(plan.removed))
+		}
+
+		plan.listening[i] = o.route
+		opened = append(opened, o)
+	}
+
+	return opened, nil
+}
+
+// commit closes the ports `plan` removes, retargets those that stay, and serves `opened`.
+func (p *Inbound) commit(plan *inboundPlan, opened []*inboundPort) {
+	for key, existing := range plan.removed {
+		existing.close()
+
+		delete(p.ports, key)
+	}
+
+	for key, port := range plan.retarget {
+		p.ports[key].route.InternalPort = port
+	}
+
+	for _, o := range opened {
+		key := o.route.HostAddress()
+		p.ports[key] = o
+
+		go serve(o.listener, o.handler(p.dialer(key)))
+	}
+}
+
+// reopen listens again on the host ports `removed`, which a failed Set closed, and returns what it
+// couldn't reopen.
+func (p *Inbound) reopen(removed map[netip.AddrPort]*inboundPort) error {
+	var errs []error
+
+	for key, existing := range removed {
+		o, err := listen(existing.route)
+		if err != nil {
+			delete(p.ports, key)
+			existing.close()
+
+			errs = append(errs, fmt.Errorf("the route it replaced is gone: %w", err))
+
+			continue
+		}
+
+		existing.listener = o.listener
+
+		go serve(o.listener, existing.handler(p.dialer(key)))
+	}
+
+	return errors.Join(errs...)
+}
+
+// listen listens on the host port of `route`, and returns it with the port it listens on.
+func listen(route api.FromHost) (*inboundPort, error) {
+	listener, err := net.Listen(
+		"tcp",
+		net.JoinHostPort(route.ExternalIP, strconv.Itoa(int(route.ExternalPort))),
+	)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"route %s:%d -> %d: %w",
+			route.ExternalIP,
+			route.ExternalPort,
+			route.InternalPort,
+			err,
+		)
+	}
+
+	route.ExternalPort = uint16(listener.Addr().(*net.TCPAddr).Port)
+
+	return &inboundPort{route: route, port: newPort(listener)}, nil
+}
+
+// match finds the existing port `route` describes that isn't already kept: the one on its host
+// address and port, or with no host port, one on its address to the same port.
+func (p *Inbound) match(route api.FromHost, kept map[netip.AddrPort]bool) *inboundPort {
+	if route.ExternalPort != 0 {
+		key := route.HostAddress()
+		if existing, ok := p.ports[key]; ok && !kept[key] {
+			return existing
+		}
+
+		return nil
+	}
+
+	for key, existing := range p.ports {
+		if !kept[key] && key.Addr() == route.HostAddress().Addr() &&
+			existing.route.InternalPort == route.InternalPort {
+			return existing
+		}
+	}
+
+	return nil
+}
+
+// dialer dials the port inside that the host address `key` reaches now.
+func (p *Inbound) dialer(key netip.AddrPort) func() (net.Conn, error) {
+	return func() (net.Conn, error) {
+		p.mu.Lock()
+		existing, ok := p.ports[key]
+
+		var internalPort uint16
+		if ok {
+			internalPort = existing.route.InternalPort
+		}
+		p.mu.Unlock()
+
+		if !ok {
+			return nil, net.ErrClosed
+		}
+
+		return p.network.Dial(internalPort)
+	}
+}
+
+// Close closes every port.
+func (p *Inbound) Close() {
+	_, _ = p.Set(nil)
+}
