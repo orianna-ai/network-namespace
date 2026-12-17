@@ -28,7 +28,12 @@ func writeForwards(path string, forwards []api.FromHost) error {
 		return err
 	}
 
-	return renameio.WriteFile(path, data, 0o600)
+	return writeFile(path, data, 0o600)
+}
+
+// writeFile replaces the file at a path with data in one step. Tests swap it to fail.
+var writeFile = func(path string, data []byte, perm os.FileMode) error {
+	return renameio.WriteFile(path, data, perm)
 }
 
 // readForwards reads the host ports a namespace's from_host routes listen on from `path`, its
