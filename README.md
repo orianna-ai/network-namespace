@@ -56,12 +56,13 @@ network-namespace delete a b
 | `route NAME --remove ROUTE...` | Removes routes by name |
 | `exec NAME -- COMMAND...` | Runs a command inside |
 | `wait NAME CONDITION... [--timeout DURATION]` | Waits until every condition holds, such as `--listening-tcp-port 3000`; exits 1 on timeout |
+| `port NAME [KIND PORT] [--timeout DURATION] [--json]` | Prints the address that reaches a port through a route, as `docker port` does |
 | `get NAME`, `list` | Print namespaces as JSON |
 | `delete NAME... [--ignore-not-found]` | Ends a namespace and everything running in it |
 
 `get` and `list` print JSON on stdout. `create`, `route`, `wait` and `delete` print nothing on
-success: `get`'s `status.routes` shows the host ports a route picked. Errors go to stderr, and
-every command but `exec` exits 125 on one; `wait` exits 1 when its timeout passes, so a script
+success: `port` prints the host ports a route picked. Errors go to stderr, and every command but
+`exec` exits 125 on one; `wait` and `port --timeout` exit 1 when their timeout passes, so a script
 can tell "not ready in time" from "something's wrong". `network-namespace COMMAND --help` covers
 each command in full.
 
@@ -99,20 +100,17 @@ a free host port, as Docker's `-P` does. It's for ports nobody knows in advance,
 ```sh
 network-namespace route web from-host        # named from-host
 network-namespace exec web -- chromium --headless --remote-debugging-port=0 &
-network-namespace wait web --listening-tcp-port "$PORT"   # the port inside, however you learn it
-network-namespace get web | jq --argjson p "$PORT" \
-  '.status.routes[][] | select(.from_host.internal_port == $p) | .from_host.external_port'
+network-namespace port web from-host "$PORT" --timeout 60s   # 127.0.0.1:41733
 ```
 
-A host port opens when a port starts listening inside and closes when it stops; a port that
-listens again may get another host port. Once `wait` sees a port, `get` has its host port. A
-`from-host` route for a port comes before the route for every port.
+`port` waits until `$PORT` listens inside, then prints the host address that reaches it; `port web`
+lists every mapping. A host port opens when a port starts listening inside and closes when it
+stops; a port that listens again may get another host port. A `from-host` route for a port comes before the route for every port.
 
 `get` shows two sets of routes. `routes` are exactly what was asked for. `status.routes` lists,
 under each route's name, what it runs, with everything the namespace picked filled in: host
 ports, addresses, and every range a `to-internet` route blocks. A `from-host` route for every
-port lists one route for each port it forwards. The query above finds the host port for a port
-inside, whichever route carries it.
+port lists one route for each port it forwards. `port` reads its addresses from there.
 
 A few things worth knowing:
 

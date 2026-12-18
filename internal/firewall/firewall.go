@@ -6,7 +6,6 @@ package firewall
 
 import (
 	"bufio"
-	"cmp"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -118,7 +117,7 @@ func (p *Policy) Target(network string, destination netip.AddrPort) (netip.AddrP
 // goes: to the host port a route to the host carries its port to, unless it's TCP and another
 // namespace forwards that port, as from_host routes forward TCP only.
 func (p *Policy) host(network string, destination netip.AddrPort) (netip.AddrPort, error) {
-	port, ok := p.externalPort(destination.Port())
+	port, ok := api.ToHostPort(p.Routes, destination.Port())
 	if !ok {
 		return netip.AddrPort{}, fmt.Errorf(
 			"%s is the host, on a port no route reaches",
@@ -198,24 +197,6 @@ func (p *Policy) checkNotHost(address netip.Addr) error {
 	}
 
 	return nil
-}
-
-// externalPort is the host port a route to the host carries `port` inside to, if one does. A route
-// for `port` comes before a route for every port.
-func (p *Policy) externalPort(port uint16) (uint16, bool) {
-	everyPort := false
-
-	for _, route := range p.Routes {
-		switch {
-		case route.ToHost == nil:
-		case route.ToHost.InternalPort == port:
-			return cmp.Or(route.ToHost.ExternalPort, port), true
-		case route.ToHost.InternalPort == 0:
-			everyPort = true
-		}
-	}
-
-	return port, everyPort
 }
 
 // hasInternet reports whether the namespace has a route to the internet, on any port.

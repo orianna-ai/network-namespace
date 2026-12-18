@@ -262,6 +262,25 @@ func (t ToHost) Realized() ToHost {
 	return t
 }
 
+// ToHostPort is the host port the to_host routes among `routes` carry `port` inside to, if one
+// does. The first route for `port` comes before the others, and before a route for every port,
+// which carries `port` to the same host port.
+func ToHostPort(routes []Route, port uint16) (uint16, bool) {
+	everyPort := false
+
+	for _, route := range routes {
+		switch {
+		case route.ToHost == nil:
+		case route.ToHost.InternalPort == port:
+			return cmp.Or(route.ToHost.ExternalPort, port), true
+		case route.ToHost.InternalPort == 0:
+			everyPort = true
+		}
+	}
+
+	return port, everyPort
+}
+
 // validate reports what's wrong with the route, if anything.
 func (t ToHost) validate() error {
 	if t.InternalPort == 0 && t.ExternalPort != 0 {

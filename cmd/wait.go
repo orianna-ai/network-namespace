@@ -71,7 +71,7 @@ wait replaces a loop of get, jq and sleep, as after starting a server in the bac
 			return err
 		}
 
-		return waitFor(cmd.Context(), args[0], ports)
+		return waitFor(cmd.Context(), args[0], ports, waitTimeout)
 	},
 }
 
@@ -86,10 +86,10 @@ func init() {
 }
 
 // waitFor waits until each of `ports` listens over TCP inside the namespace `name`, and exits
-// ExitTimeout if --timeout passes first.
-func waitFor(ctx context.Context, name string, ports []uint16) error {
-	ctx, cancel := context.WithTimeoutCause(ctx, waitTimeout,
-		fmt.Errorf("%w after %s", errWaitTimedOut, waitTimeout))
+// ExitTimeout if `timeout` passes first.
+func waitFor(ctx context.Context, name string, ports []uint16, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, timeout,
+		fmt.Errorf("%w after %s", errWaitTimedOut, timeout))
 	defer cancel()
 
 	err := client.New(rootDir, name).WaitListening(ctx, ports)
