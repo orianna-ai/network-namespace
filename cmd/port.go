@@ -31,63 +31,33 @@ var portCmd = &cobra.Command{
 	Use:   "port NAME [KIND PORT[/tcp]] [--timeout DURATION] [--json]",
 	Short: "Print the address that reaches a port through a network namespace's routes",
 	Long: `Print the address a client on one side of the running namespace NAME dials to reach a
-server on the other side, as the namespace's routes map it, as docker port does. port only
-reads the routes, as get's status.routes shows them: it never adds or changes one.
+server on the other side, as docker port does. port only reads the routes; it never changes them.
 
-  port NAME from-host PORT[/tcp] [--timeout DURATION]
-      For a server listening on PORT inside, print the host address that reaches it, as IP:PORT,
-      one line for each from-host route that carries PORT: the route's --external-ip (127.0.0.1
-      by default) and its host port, such as 127.0.0.1:49153. A from-host route for every port
-      maps PORT only while it listens inside. Without --timeout, port fails at once if no route
-      maps PORT. With --timeout, if a from-host route for every port could map it, port waits up
-      to DURATION for PORT to listen inside, as wait --listening-tcp-port does, then prints its
-      address.
-  port NAME to-host PORT[/tcp]
-      For a server listening on the host's localhost on PORT, print the address commands inside
-      dial to reach it, one line for each to-host route that reaches PORT: 127.0.0.1:INTERNAL
-      for a route with --internal-port INTERNAL --external-port PORT, and 127.0.0.1:PORT for a
-      route for PORT that doesn't remap it, or for a route for every port, unless a route for
-      PORT inside takes that port over. Of two routes for the same port inside, the first by
-      name carries it, so only its mapping is printed. 127.0.0.1 on the port inside reaches
-      something inside rather than the host if a command listens on it, if a to-docker route
-      serves its Docker API on it, and on port 53 it may reach DNS, if the host's resolver is on
-      127.0.0.1. So for those, and port 53 always, port prints status.gateway_ip in its place,
-      as 192.168.127.1:15432, which reaches the host on the same port. to-host routes map their
-      ports as soon as they're added, so there's nothing to wait for: --timeout is an error.
+  port NAME from-host PORT [--timeout DURATION]
+      The host address that reaches PORT inside: the route's external_ip (127.0.0.1 by default)
+      and its host port. --timeout waits up to DURATION for a from-host route for every port to
+      map PORT, which it does once PORT listens; without it, an unmapped PORT fails at once.
+  port NAME to-host PORT
+      The address commands inside dial to reach the host's PORT, normally 127.0.0.1:INTERNAL.
+      When 127.0.0.1 on that port would reach something inside instead (a listener, the Docker
+      API, or DNS on 53), it prints status.gateway_ip:INTERNAL, which reaches the host.
   port NAME
-      Print every mapping the routes make, one per line, sorted by kind, port and address:
-        from-host 3000/tcp -> 127.0.0.1:49153   the host reaches port 3000 inside at this address
-        to-host 5432/tcp <- 127.0.0.1:15432     commands inside reach the host's port 5432 here
-      A from-host route for every port shows the ports it forwards now: those listening inside.
-      A to-host route for every port maps each host port to the same port inside, too many to
-      list, so it shows nothing here: port NAME to-host PORT answers for it. --timeout is an
-      error.
+      Every mapping, one per line:
+        from-host 3000/tcp -> 127.0.0.1:49153
+        to-host 5432/tcp <- 127.0.0.1:15432
 
-PORT is from 1 to 65535, written PORT or PORT/tcp. Routes carry TCP only, so another protocol,
-such as 53/udp, is an error. --timeout is a duration such as 30s or 2m, and must be positive.
+Each address is on a line of its own. PORT may be written PORT/tcp; routes are TCP only, so
+other protocols are refused. --timeout is for from-host PORT only.
 
---json prints, for each form, a JSON array of the mappings in place of lines, sorted the same
-way, and [] if a listing has none:
+--json prints an array of mappings instead, indented, [] if there are none:
 
-  [
-    {
-      "kind": "from-host",
-      "port": 3000,
-      "protocol": "tcp",
-      "address": "127.0.0.1:49153"
-    }
-  ]
+  [{"kind": "from-host", "port": 3000, "protocol": "tcp", "address": "127.0.0.1:49153"}]
 
-kind is from-host or to-host. port is the port the server listens on: inside for from-host, on
-the host for to-host. protocol is always tcp. address is the IP:PORT to dial from the other
-side: on the host for from-host, inside for to-host; an IPv6 address is in brackets, as
-[::1]:49153.
+port is the server's port (inside for from-host, on the host for to-host), and address is what
+to dial from the other side.
 
-Exit status:
-  0    printed the mappings; with KIND PORT, at least one
-  1    --timeout passed before PORT listened inside; stderr says so
-  125  no route maps PORT (stderr says what to add or pass), NAME isn't running, or the
-       arguments are wrong`,
+Exit status: 0 on success; 1 if --timeout passed first; 125 if no route maps PORT (stderr says
+what to add), NAME isn't running, or the arguments are wrong.`,
 	DisableFlagsInUseLine: true,
 	Example: `  network-namespace port web from-host 3000      # 127.0.0.1:49153
   network-namespace route web from-host          # every port inside, each on a free host port

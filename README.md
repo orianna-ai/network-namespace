@@ -103,11 +103,9 @@ network-namespace exec web -- chromium --headless --remote-debugging-port=0 &
 network-namespace port web from-host "$PORT" --timeout 60s   # 127.0.0.1:41733
 ```
 
-`$PORT` is the port inside, however you learn it; `port` waits until it listens, then prints the
-host address that reaches it. `port web to-host 5432` prints the address commands inside dial to
-reach the host's port 5432, and `port web` lists every mapping. A host port opens when a port
-starts listening inside and closes when it stops; a port that listens again may get another host
-port. A `from-host` route for a port comes before the route for every port.
+`port` waits until `$PORT` listens inside, then prints the host address that reaches it; `port web`
+lists every mapping. A host port opens when a port starts listening inside and closes when it
+stops; a port that listens again may get another host port. A `from-host` route for a port comes before the route for every port.
 
 `get` shows two sets of routes. `routes` are exactly what was asked for. `status.routes` lists,
 under each route's name, what it runs, with everything the namespace picked filled in: host
