@@ -147,10 +147,36 @@ func findPort(cmd *cobra.Command, name, kind, port string) error {
 	})
 }
 
-// findMappings are the mappings of the kind `kind` for `port` in the namespace `name`. If there
-// are none, it waits up to --timeout for a from-host route for every port to map `port`, and is
-// otherwise an error that says what to add or pass.
+// findMappings are the mappings of the kind `kind` for `port` in the namespace `name`, as
+// lookupMappings finds them, within --timeout, if it's given, for every read and the wait alike.
+// It exits ExitTimeout if --timeout passes first.
 func findMappings(ctx context.Context, name, kind string, port uint16) ([]api.PortMapping, error) {
+	if portTimeout == 0 {
+		return lookupMappings(ctx, name, kind, port)
+	}
+
+	ctx, cancel := context.WithTimeoutCause(ctx, portTimeout,
+		fmt.Errorf("%w after %s", errWaitTimedOut, portTimeout))
+	defer cancel()
+
+	mappings, err := lookupMappings(ctx, name, kind, port)
+	if _, exited := errors.AsType[*exitError](err); err == nil || exited ||
+		!errors.Is(context.Cause(ctx), errWaitTimedOut) {
+		return mappings, err
+	}
+
+	return nil, &exitError{code: api.ExitTimeout,
+		err: fmt.Errorf("%s didn't map port %d: %w", name, port, context.Cause(ctx))}
+}
+
+// lookupMappings are the mappings of the kind `kind` for `port` in the namespace `name`. If there
+// are none, it waits for a from-host route for every port to map `port` when --timeout is given,
+// and is otherwise an error that says what to add or pass.
+func lookupMappings(
+	ctx context.Context,
+	name, kind string,
+	port uint16,
+) ([]api.PortMapping, error) {
 	c := client.New(rootDir, name)
 
 	namespace, err := c.Get(ctx)
