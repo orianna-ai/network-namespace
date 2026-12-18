@@ -92,12 +92,11 @@ func FindPortMappings(status NamespaceStatus, kind string, port uint16) []PortMa
 }
 
 // toHostMapping is the mapping of the host port `hostPort` from `internalPort` inside: on
-// localhost, or on the gateway if something listens on `internalPort` inside, which then takes
-// localhost's port over.
+// localhost, or on the gateway if localhost's `internalPort` is taken inside.
 func toHostMapping(status NamespaceStatus, hostPort, internalPort uint16) PortMapping {
 	ip := Localhost
 	if gateway, err := netip.ParseAddr(status.GatewayIP); err == nil &&
-		slices.Contains(status.ListeningPorts, internalPort) {
+		takenInside(status, internalPort) {
 		ip = gateway
 	}
 
@@ -107,6 +106,16 @@ func toHostMapping(status NamespaceStatus, hostPort, internalPort uint16) PortMa
 		Protocol: "tcp",
 		Address:  netip.AddrPortFrom(ip, internalPort).String(),
 	}
+}
+
+// takenInside reports whether something inside answers on localhost's `port`, which a connection
+// there then reaches in place of the host: a command listening on it, or the Docker API of a
+// to_docker route, which status.listening_ports leaves out.
+func takenInside(status NamespaceStatus, port uint16) bool {
+	return slices.Contains(status.ListeningPorts, port) ||
+		slices.ContainsFunc(inOrder(status.Routes), func(route Route) bool {
+			return route.ToDocker != nil && route.ToDocker.InternalPort == port
+		})
 }
 
 // inOrder are `routes`, status.routes, in the order the namespace checks them: by name.

@@ -151,10 +151,13 @@ func TestFindPortMappings(t *testing.T) {
 	}
 }
 
-// TestFindPortMappingsListeningInside checks that a to-host address is on the gateway, not
-// localhost, when a command inside listens on its port, which then takes localhost's port over.
-func TestFindPortMappingsListeningInside(t *testing.T) {
+// TestFindPortMappingsTakenInside checks that a to-host address is on the gateway, not
+// localhost, when something inside takes localhost's port over: a command listening on it, or
+// the Docker API of a to-docker route, which status.listening_ports leaves out.
+func TestFindPortMappingsTakenInside(t *testing.T) {
 	routes := map[string][]Route{
+		"to-docker":    {{ToDocker: &ToDocker{InternalPort: 2375}}},
+		"to-host-2375": {{ToHost: &ToHost{InternalPort: 2375}}},
 		"to-host-5432": {{ToHost: &ToHost{InternalPort: 15432, ExternalPort: 5432}}},
 		"to-host-6379": {{ToHost: &ToHost{InternalPort: 6379}}},
 	}
@@ -169,6 +172,7 @@ func TestFindPortMappingsListeningInside(t *testing.T) {
 		{"a remapped port listening inside", []uint16{15432}, 5432, "192.168.127.1:15432"},
 		{"a port nothing listens on inside", []uint16{15432}, 6379, "127.0.0.1:6379"},
 		{"a port listening inside", []uint16{6379}, 6379, "192.168.127.1:6379"},
+		{"the Docker API's port", nil, 2375, "192.168.127.1:2375"},
 	}
 
 	for _, test := range tests {

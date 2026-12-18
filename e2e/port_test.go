@@ -83,6 +83,16 @@ func TestPort(t *testing.T) {
 			dial:   "from inside",
 		},
 		{
+			name: "to-host for the port of the Docker API",
+			routes: []string{
+				"to-docker --docker-host tcp://127.0.0.1:1",
+				"to-host --internal-port 2375 --external-port " + host,
+			},
+			args:   []string{"to-host", host},
+			stdout: exact("192.168.127.1:2375\n"),
+			dial:   "from inside",
+		},
+		{
 			name:   "every mapping",
 			routes: []string{fromHost, toHost, "to-internet"},
 			stdout: exact(fmt.Sprintf("from-host 3000/tcp -> 127.0.0.1:%s\n"+

@@ -49,8 +49,9 @@ reads the routes, as get's status.routes shows them: it never adds or changes on
       route for PORT that doesn't remap it, or for a route for every port, unless a route for
       PORT inside takes that port over. Of two routes for the same port inside, the first by
       name carries it, so only its mapping is printed. If a command inside listens on the port
-      inside, it takes 127.0.0.1's port over, so port prints status.gateway_ip in its place, as
-      192.168.127.1:15432, which reaches the host on the same port. to-host routes map their
+      inside, or a to-docker route serves its Docker API there, it takes 127.0.0.1's port over,
+      so port prints status.gateway_ip in its place, as 192.168.127.1:15432, which reaches the
+      host on the same port. to-host routes map their
       ports as soon as they're added, so there's nothing to wait for: --timeout is an error.
   port NAME
       Print every mapping the routes make, one per line, sorted by kind, port and address:
