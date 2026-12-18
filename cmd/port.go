@@ -47,8 +47,11 @@ reads the routes, as get's status.routes shows them: it never adds or changes on
       dial to reach it, one line for each to-host route that reaches PORT: 127.0.0.1:INTERNAL
       for a route with --internal-port INTERNAL --external-port PORT, and 127.0.0.1:PORT for a
       route for PORT that doesn't remap it, or for a route for every port, unless a route for
-      PORT inside takes that port over. to-host routes map their ports as soon as they're added,
-      so there's nothing to wait for: --timeout is an error.
+      PORT inside takes that port over. Of two routes for the same port inside, the first by
+      name carries it, so only its mapping is printed. If a command inside listens on the port
+      inside, it takes 127.0.0.1's port over, so port prints status.gateway_ip in its place, as
+      192.168.127.1:15432, which reaches the host on the same port. to-host routes map their
+      ports as soon as they're added, so there's nothing to wait for: --timeout is an error.
   port NAME
       Print every mapping the routes make, one per line, sorted by kind, port and address:
         from-host 3000/tcp -> 127.0.0.1:49153   the host reaches port 3000 inside at this address
@@ -144,7 +147,7 @@ func listPorts(cmd *cobra.Command, name string) error {
 		return err
 	}
 
-	mappings := api.PortMappings(statusRoutes(namespace))
+	mappings := api.PortMappings(statusOf(namespace))
 
 	return printPorts(cmd.OutOrStdout(), mappings, api.PortMapping.String)
 }
@@ -183,7 +186,7 @@ func findMappings(ctx context.Context, name, kind string, port uint16) ([]api.Po
 		return nil, err
 	}
 
-	if found := api.FindPortMappings(statusRoutes(namespace), kind, port); len(found) > 0 {
+	if found := api.FindPortMappings(statusOf(namespace), kind, port); len(found) > 0 {
 		return found, nil
 	}
 
@@ -207,7 +210,7 @@ func findMappings(ctx context.Context, name, kind string, port uint16) ([]api.Po
 		return nil, err
 	}
 
-	if found := api.FindPortMappings(statusRoutes(namespace), kind, port); len(found) > 0 {
+	if found := api.FindPortMappings(statusOf(namespace), kind, port); len(found) > 0 {
 		return found, nil
 	}
 
@@ -233,13 +236,13 @@ func everyPortFromHost(namespace api.Namespace) bool {
 	return false
 }
 
-// statusRoutes are the routes `namespace` runs, as its status.routes lists them.
-func statusRoutes(namespace api.Namespace) map[string][]api.Route {
+// statusOf is what `namespace` is while it runs, or nothing if get gave no status.
+func statusOf(namespace api.Namespace) api.NamespaceStatus {
 	if namespace.Status == nil {
-		return nil
+		return api.NamespaceStatus{}
 	}
 
-	return namespace.Status.Routes
+	return *namespace.Status
 }
 
 // printPorts prints `mappings` to `w` as a JSON array with --json, and otherwise each on a line of

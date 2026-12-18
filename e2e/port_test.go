@@ -19,7 +19,8 @@ func TestPort(t *testing.T) {
 	needs(t, "python3", "curl")
 
 	published := strconv.Itoa(freePort(t))
-	host := strconv.Itoa(listenOnHost(t, "host"))
+	hostPort := listenOnHost(t, "host")
+	host := strconv.Itoa(hostPort)
 	fromHost := "from-host --internal-port 3000 --external-port " + published
 	toHost := "to-host --internal-port 15432 --external-port " + host
 
@@ -29,6 +30,7 @@ func TestPort(t *testing.T) {
 		name   string
 		routes []string
 		serve  []string
+		bind   []string
 		args   []string
 		stdout string
 		dial   string
@@ -70,6 +72,14 @@ func TestPort(t *testing.T) {
 			routes: []string{"to-host"},
 			args:   []string{"to-host", host},
 			stdout: exact("127.0.0.1:" + host + "\n"),
+			dial:   "from inside",
+		},
+		{
+			name:   "to-host for a port a command inside listens on too",
+			routes: []string{"to-host"},
+			bind:   []string{"tcp:" + host},
+			args:   []string{"to-host", host},
+			stdout: exact("192.168.127.1:" + host + "\n"),
 			dial:   "from inside",
 		},
 		{
@@ -180,6 +190,12 @@ func TestPort(t *testing.T) {
 					test.serve...)...)
 			}
 
+			if test.bind != nil {
+				c.start(append([]string{"exec", "port", "--", "python3", "-c", bind},
+					test.bind...)...)
+				waitListening(t, c, "port", hostPort)
+			}
+
 			out, stderr, code := c.runWithStderr(append([]string{"port", "port"}, test.args...)...)
 			if code != test.code || !regexp.MustCompile(test.stdout).MatchString(out) ||
 				!strings.Contains(stderr, test.stderr) {
@@ -203,9 +219,11 @@ func dialPort(t *testing.T, c cli, from, address string) {
 	case "from the host":
 		waitFor(t, "http://"+address, "inside")
 	case "from inside":
-		_, port, _ := strings.Cut(address, ":")
-		if _, code := c.run("exec", "port", "--", "python3", "-c", probe, port); code != 0 {
-			t.Errorf("%s didn't reach the host's server from inside", address)
+		ip, port, _ := strings.Cut(address, ":")
+
+		got, _ := c.run("exec", "port", "--", "python3", "-c", printReply, ip, port)
+		if strings.TrimSpace(got) != "host" {
+			t.Errorf("%s answered %q from inside, want the host's server", address, got)
 		}
 	}
 }

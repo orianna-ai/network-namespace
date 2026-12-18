@@ -58,7 +58,7 @@ func TestPortMappings(t *testing.T) {
 		"to-host 6379/tcp <- 127.0.0.1:6379",
 	}
 
-	mappings := PortMappings(routes)
+	mappings := PortMappings(NamespaceStatus{Routes: routes})
 
 	got := make([]string, 0, len(mappings))
 	for _, mapping := range mappings {
@@ -69,8 +69,9 @@ func TestPortMappings(t *testing.T) {
 		t.Errorf("PortMappings() = %q, want %q", got, want)
 	}
 
-	if none := PortMappings(nil); none == nil || len(none) != 0 {
-		t.Errorf("PortMappings(nil) = %#v, want an empty list, which is [] in JSON", none)
+	if none := PortMappings(NamespaceStatus{}); none == nil || len(none) != 0 {
+		t.Errorf("PortMappings() of no routes = %#v, want an empty list, which is [] in JSON",
+			none)
 	}
 }
 
@@ -92,6 +93,10 @@ func TestFindPortMappings(t *testing.T) {
 	toEveryHostPort := map[string][]Route{
 		"to-host":      {{ToHost: &ToHost{}}},
 		"to-host-5432": {{ToHost: &ToHost{InternalPort: 5432, ExternalPort: 5433}}},
+	}
+	samePortInside := map[string][]Route{
+		"a": {{ToHost: &ToHost{InternalPort: 15432, ExternalPort: 5432}}},
+		"b": {{ToHost: &ToHost{InternalPort: 15432, ExternalPort: 6379}}},
 	}
 
 	tests := []struct {
@@ -118,13 +123,18 @@ func TestFindPortMappings(t *testing.T) {
 			[]string{"127.0.0.1:5432", "127.0.0.1:5433"}},
 		{"a host port whose port inside a route takes over", toEveryHostPort, PortKindToHost, 5432,
 			nil},
+		{"the host port of the first route for a port inside", samePortInside, PortKindToHost, 5432,
+			[]string{"127.0.0.1:15432"}},
+		{"the host port of a route another route for its port inside hides", samePortInside,
+			PortKindToHost, 6379, nil},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			var got []string
 
-			for _, mapping := range FindPortMappings(test.routes, test.kind, test.port) {
+			status := NamespaceStatus{Routes: test.routes}
+			for _, mapping := range FindPortMappings(status, test.kind, test.port) {
 				if mapping.Kind != test.kind || mapping.Port != test.port ||
 					mapping.Protocol != "tcp" {
 					t.Errorf("found %+v for %s %d/tcp", mapping, test.kind, test.port)
@@ -135,6 +145,43 @@ func TestFindPortMappings(t *testing.T) {
 
 			if !slices.Equal(got, test.want) {
 				t.Errorf("FindPortMappings(%s, %d) = %q, want %q", test.kind, test.port, got,
+					test.want)
+			}
+		})
+	}
+}
+
+// TestFindPortMappingsListeningInside checks that a to-host address is on the gateway, not
+// localhost, when a command inside listens on its port, which then takes localhost's port over.
+func TestFindPortMappingsListeningInside(t *testing.T) {
+	routes := map[string][]Route{
+		"to-host-5432": {{ToHost: &ToHost{InternalPort: 15432, ExternalPort: 5432}}},
+		"to-host-6379": {{ToHost: &ToHost{InternalPort: 6379}}},
+	}
+
+	tests := []struct {
+		name      string
+		listening []uint16
+		port      uint16
+		want      string
+	}{
+		{"a remapped port nothing listens on inside", []uint16{3000}, 5432, "127.0.0.1:15432"},
+		{"a remapped port listening inside", []uint16{15432}, 5432, "192.168.127.1:15432"},
+		{"a port nothing listens on inside", []uint16{15432}, 6379, "127.0.0.1:6379"},
+		{"a port listening inside", []uint16{6379}, 6379, "192.168.127.1:6379"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			status := NamespaceStatus{
+				GatewayIP:      "192.168.127.1",
+				Routes:         routes,
+				ListeningPorts: test.listening,
+			}
+
+			found := FindPortMappings(status, PortKindToHost, test.port)
+			if len(found) != 1 || found[0].Address != test.want {
+				t.Errorf("FindPortMappings(to-host, %d) = %+v, want %s", test.port, found,
 					test.want)
 			}
 		})
