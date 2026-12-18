@@ -90,7 +90,7 @@ that route. So the host port that reaches port P inside is
 
   .status.routes[][] | select(.from_host.internal_port == P) | .from_host.external_port
 
-whichever route carries it.
+whichever route carries it, which port NAME from-host P prints.
 
 status.listening_ports are the TCP ports listening inside on any address, sorted: commands' and
 those the namespace's containers publish, but not the port of a to-docker route's Docker API.

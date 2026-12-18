@@ -66,14 +66,14 @@ host's files and processes as the same user.
 
 A NAME is up to 63 letters, digits, '.', '_' and '-', starting with a letter or digit.
 
-get and list print JSON on stdout. create, route, wait and delete print nothing on success: run
-get to see what they did. exec's stdout and stderr are its command's. Errors go to stderr, each line
-starting with "network-namespace: ".
+get and list print JSON on stdout, and port prints addresses. create, route, wait and delete
+print nothing on success: run get or port to see what they did. exec's stdout and stderr are its
+command's. Errors go to stderr, each line starting with "network-namespace: ".
 
 Exit status: exec exits with its command's status, or 128+N if signal N ended it. If the command
 doesn't start, exec exits 127 if it wasn't found and 126 if it couldn't be run. If exec itself
-fails, as when the namespace isn't running, it exits 125. wait exits 1 if its timeout passes. The
-other commands exit 0, or 125 on an error.`,
+fails, as when the namespace isn't running, it exits 125. wait and port exit 1 if their timeout
+passes. The other commands exit 0, or 125 on an error.`,
 	SilenceErrors:     true,
 	SilenceUsage:      true,
 	Version:           api.Version(),
