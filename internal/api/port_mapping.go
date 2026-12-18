@@ -6,6 +6,8 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+
+	"github.com/orianna-ai/network-namespace/internal/dnsfilter"
 )
 
 // The kinds of route a port mapping can come from, as port names them.
@@ -108,11 +110,12 @@ func toHostMapping(status NamespaceStatus, hostPort, internalPort uint16) PortMa
 	}
 }
 
-// takenInside reports whether something inside answers on localhost's `port`, which a connection
-// there then reaches in place of the host: a command listening on it, or the Docker API of a
-// to_docker route, which status.listening_ports leaves out.
+// takenInside reports whether something inside may answer on localhost's `port`, which a
+// connection there then reaches in place of the host: a command listening on it, the Docker API of
+// a to_docker route, which status.listening_ports leaves out, or, on port 53, the namespace's DNS,
+// which takes over the host's loopback resolvers, such as 127.0.0.1, which status doesn't show.
 func takenInside(status NamespaceStatus, port uint16) bool {
-	return slices.Contains(status.ListeningPorts, port) ||
+	return port == dnsfilter.Port || slices.Contains(status.ListeningPorts, port) ||
 		slices.ContainsFunc(inOrder(status.Routes), func(route Route) bool {
 			return route.ToDocker != nil && route.ToDocker.InternalPort == port
 		})
