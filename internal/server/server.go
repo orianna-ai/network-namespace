@@ -158,7 +158,9 @@ func handler(d *daemon.Daemon) http.Handler {
 // where ServeMux would redirect it with an HTML page.
 func cleanPaths(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if clean := path.Clean("/" + r.URL.Path); clean != r.URL.Path {
+		// Cleans the path to match API routes, not to read files.
+		// nosemgrep: go.lang.security.filepath-clean-misuse.filepath-clean-misuse
+		if clean := path.Clean(r.URL.Path); clean != r.URL.Path {
 			replyError(
 				w,
 				http.StatusNotFound,
