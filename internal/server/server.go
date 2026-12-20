@@ -158,7 +158,8 @@ func handler(d *daemon.Daemon) http.Handler {
 // where ServeMux would redirect it with an HTML page.
 func cleanPaths(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// nosemgrep: go.lang.security.filepath-clean-misuse.filepath-clean-misuse -- cleans the path to match API routes, not to read files
+		// Cleans the path to match API routes, not to read files.
+		// nosemgrep: go.lang.security.filepath-clean-misuse.filepath-clean-misuse
 		if clean := path.Clean(r.URL.Path); clean != r.URL.Path {
 			replyError(
 				w,
@@ -243,7 +244,8 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set(api.VersionHeader, api.Version())
 	w.WriteHeader(status)
-	// nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- the body is JSON, sent as application/json
+	// The body is JSON, sent as application/json.
+	// nosemgrep
 	_, _ = w.Write(append(data, '\n'))
 }
 
