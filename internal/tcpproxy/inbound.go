@@ -141,8 +141,8 @@ func (p *Inbound) listenAll(plan *inboundPlan) ([]*inboundPort, error) {
 	for _, i := range plan.added {
 		o, err := listen(plan.listening[i])
 		if err != nil {
-			for _, o := range opened {
-				_ = o.listener.Close()
+			for _, port := range opened {
+				_ = port.listener.Close()
 			}
 
 			return nil, errors.Join(err, p.reopen(plan.removed))

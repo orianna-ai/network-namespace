@@ -147,6 +147,8 @@ func (n *names) resolveVolume(name string) string {
 // scopeRequest translates the names in `r` for the daemon, and limits a list, prune or events
 // request to the namespace's own objects.
 func (n *names) scopeRequest(r *http.Request) error {
+	// Cleans the path to match Docker API routes, not to read files.
+	// nosemgrep: go.lang.security.filepath-clean-misuse.filepath-clean-misuse
 	clean := path.Clean(r.URL.Path)
 	query := r.URL.Query()
 	given := query.Get("name")
@@ -574,6 +576,8 @@ func (n *names) unscopeResponse(response *http.Response) error {
 // responseEdit is how to translate the names in the daemon's answer to `request`, or nil if it
 // has none to translate.
 func (n *names) responseEdit(request *http.Request) func(any) {
+	// Cleans the path to match Docker API routes, not to read files.
+	// nosemgrep: go.lang.security.filepath-clean-misuse.filepath-clean-misuse
 	clean := versionPrefix.ReplaceAllString(path.Clean(request.URL.Path), "")
 	get := request.Method == http.MethodGet
 

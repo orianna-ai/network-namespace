@@ -119,6 +119,8 @@ func Start(options Options) (*Namespace, error) {
 // caller's uid and gid, and the helper gets SIGTERM, which ends the namespace, if the thread that
 // starts it exits.
 func helperCommand(self string, arg []byte, child *os.File) *exec.Cmd {
+	// Runs this binary (os.Executable) again as the helper.
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
 	helper := exec.Command(self, HelperCommand, string(arg))
 	helper.Stdout, helper.Stderr = os.Stderr, os.Stderr
 	helper.ExtraFiles = []*os.File{child}

@@ -158,6 +158,8 @@ func handler(d *daemon.Daemon) http.Handler {
 // where ServeMux would redirect it with an HTML page.
 func cleanPaths(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Cleans the path to match API routes, not to read files.
+		// nosemgrep: go.lang.security.filepath-clean-misuse.filepath-clean-misuse
 		if clean := path.Clean(r.URL.Path); clean != r.URL.Path {
 			replyError(
 				w,
@@ -242,7 +244,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set(api.VersionHeader, api.Version())
 	w.WriteHeader(status)
-	_, _ = w.Write(append(data, '\n'))
+	_ = json.NewEncoder(w).Encode(json.RawMessage(data))
 }
 
 // replyDecodeError says why the request's body couldn't be read: 413 if it's too large, and 400
