@@ -244,9 +244,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set(api.VersionHeader, api.Version())
 	w.WriteHeader(status)
-	// The body is JSON, sent as application/json.
-	// nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter
-	_, _ = w.Write(append(data, '\n'))
+	_ = json.NewEncoder(w).Encode(json.RawMessage(data))
 }
 
 // replyDecodeError says why the request's body couldn't be read: 413 if it's too large, and 400
