@@ -28,7 +28,3 @@ linters:
     generated: lax
     presets:
       - std-error-handling
-    rules:
-      - linters:
-          - lll
-        source: "// nosemgrep: "
