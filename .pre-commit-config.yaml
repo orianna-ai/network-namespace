@@ -41,6 +41,13 @@ repos:
       - id: pretty-format-json
         args:
           - --autofix
+  # Security
+  - repo: https://github.com/semgrep/pre-commit
+    rev: v1.190.0
+    hooks:
+      - id: semgrep
+        exclude: _test\.go$
+        args: ["scan", "--config", "p/default", "--error", "--metrics=off", "--disable-version-check", "--quiet", "--skip-unknown-extensions"]
   # YAML
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0

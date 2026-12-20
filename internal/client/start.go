@@ -177,6 +177,7 @@ func spawn(name string, spec api.NamespaceSpec, log *os.File) (*os.Process, <-ch
 		return nil, nil, err
 	}
 
+	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- runs this binary (os.Executable) again as the daemon
 	daemon := exec.Command(self, DaemonCommand, "--", name)
 	daemon.Stdin = bytes.NewReader(specJSON)
 	daemon.Stdout, daemon.Stderr = log, log
