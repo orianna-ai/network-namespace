@@ -167,19 +167,12 @@ func spawn(name string, spec api.NamespaceSpec, log *os.File) (*os.Process, <-ch
 		return nil, nil, err
 	}
 
-	self, err := os.Executable()
-	if err != nil {
-		return nil, nil, err
-	}
-
 	statusReader, statusWriter, err := os.Pipe()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	// Runs this binary (os.Executable) again as the daemon.
-	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
-	daemon := exec.Command(self, DaemonCommand, "--", name)
+	daemon := exec.Command("/proc/self/exe", DaemonCommand, "--", name)
 	daemon.Stdin = bytes.NewReader(specJSON)
 	daemon.Stdout, daemon.Stderr = log, log
 	daemon.ExtraFiles = []*os.File{statusWriter}

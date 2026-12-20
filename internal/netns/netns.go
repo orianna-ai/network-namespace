@@ -89,14 +89,8 @@ func Start(options Options) (*Namespace, error) {
 	child := os.NewFile(uintptr(fds[1]), "helper")
 	defer child.Close()
 
-	self, err := os.Executable()
-	if err != nil {
-		conn.Close()
-		return nil, err
-	}
-
 	n := &Namespace{
-		helper: helperCommand(self, arg, child),
+		helper: helperCommand(arg, child),
 		conn:   conn,
 		done:   make(chan struct{}),
 	}
@@ -114,14 +108,12 @@ func Start(options Options) (*Namespace, error) {
 	return n, nil
 }
 
-// helperCommand runs the helper, `self` with `arg`, its options as JSON, in new user, network, IPC
-// and UTS namespaces, with `child` as its first extra file. The user namespace maps only the
+// helperCommand runs the helper, this binary with `arg`, its options as JSON, in new user, network,
+// IPC and UTS namespaces, with `child` as its first extra file. The user namespace maps only the
 // caller's uid and gid, and the helper gets SIGTERM, which ends the namespace, if the thread that
 // starts it exits.
-func helperCommand(self string, arg []byte, child *os.File) *exec.Cmd {
-	// Runs this binary (os.Executable) again as the helper.
-	// nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command
-	helper := exec.Command(self, HelperCommand, string(arg))
+func helperCommand(arg []byte, child *os.File) *exec.Cmd {
+	helper := exec.Command("/proc/self/exe", HelperCommand, string(arg))
 	helper.Stdout, helper.Stderr = os.Stderr, os.Stderr
 	helper.ExtraFiles = []*os.File{child}
 	helper.SysProcAttr = &syscall.SysProcAttr{
