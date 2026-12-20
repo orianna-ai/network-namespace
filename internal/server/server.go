@@ -245,7 +245,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set(api.VersionHeader, api.Version())
 	w.WriteHeader(status)
 	// The body is JSON, sent as application/json.
-	// nosemgrep
+	// nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter
 	_, _ = w.Write(append(data, '\n'))
 }
 
